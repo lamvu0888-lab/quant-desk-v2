@@ -179,7 +179,7 @@ def test_webull_footprint_and_futures_mark_the_environment(sandbox):
     api = SimpleNamespace(request=request, data=SimpleNamespace(market_data=market, futures_market_data=futures,
                                                                instrument=instrument))
     host = "api.sandbox.webull.com" if sandbox else "api.webull.com"
-    store = SimpleNamespace(_client=lambda:api,settings=SimpleNamespace(endpoint=host, category="US_ETF"),budget=None)
+    store = SimpleNamespace(_client=lambda:api,settings=SimpleNamespace(endpoint=host, category="US_ETF"),budget=None,_category_hints={})
     stock = WebullFeedStore._read_footprint(store,"SPY")["SPY"]
     proxy = WebullFeedStore._read_futures(store,("ES",str(DAY)))["ES",str(DAY)]
     assert simulated_feed(Feed(stock)) is sandbox

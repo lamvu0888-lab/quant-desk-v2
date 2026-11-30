@@ -10,20 +10,13 @@ from data_utils import DataError, field, utc
 from market_session import ET, active_session, rth_bounds, session_state
 from tradytics_feed import Feed, FeedError, Snapshot
 
-INDICES = {"SPX", "NDX", "RUT", "DJI", "VIX"}
+from instrument_universe import INDEX_SYMBOLS as INDICES, ticker_symbol
 GREEK_UNITS = {
     "usd_per_1pct_move": "$ per 1% spot move",
     "shares": "shares",
     "usd_per_vol_point": "$ per IV point",
     "shares_per_day": "shares per day",
 }
-
-
-def ticker_symbol(value):
-    symbol = value.strip().upper()
-    if not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,11}", symbol):
-        raise DataError("Enter a ticker such as SPY, SPX or NVDA.")
-    return symbol
 
 
 def numeric(value):

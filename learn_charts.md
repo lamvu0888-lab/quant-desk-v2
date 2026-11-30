@@ -321,3 +321,9 @@ Choose an actual listed series and a target time. Each dashed line is the result
 ### Daily learning evidence
 
 The worker records original observations when recording is enabled. Reports compare V2 entry decisions and V3 movement warnings at the same observable origins. A label requires contiguous forward observations. A candle that touches both barriers first is ambiguous. Multiple horizons may overlap, so origin counts do not represent independent trades. Candidate performance and model feedback are research outputs.
+
+## Paper Trading
+
+### Open positions and trade history
+
+The ticker in the header selects the paper positions, fills and learning reports shown here. A closed trade uses its recorded exit fills. Open P/L depends on a fresh bid. Account-wide loss limits apply across all tickers.

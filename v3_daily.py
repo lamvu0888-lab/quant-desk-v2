@@ -1,13 +1,15 @@
 """Post-close research pipeline driven by the existing monitor worker. Can also run locally."""
+from instrument_universe import DEFAULT_MONITORED, is_security
 from v3_provenance import live_record, display_plan
 from datetime import datetime, timezone
+from itertools import permutations
 import os
 from market_session import active_session, calendar, rth_bounds
 from v3_challenger import delayed_online, lead_lag, profile, replay_proposal, threshold_search
 import json
 from v3_feedback import claim_stage, finish_stage, feedback
 from v3_movement import enabled, HORIZONS, VERSION, active_mode
-from v3_research import SYMBOLS, archive, benchmark, matured, summary, pricing_errors, event_summary, market_events, training_records, same_model
+from v3_research import archive, benchmark, matured, summary, pricing_errors, event_summary, market_events, training_records, same_model
 
 
 def paper_results(journal,scope):
@@ -24,7 +26,7 @@ def paper_results(journal,scope):
     for (raw,) in rows:
         trade=json.loads(raw)
         symbol=trade.get("symbol")
-        if symbol not in SYMBOLS or display_plan(trade) or display_plan(trade.get("plan")):continue
+        if not is_security(symbol) or display_plan(trade) or display_plan(trade.get("plan")):continue
         group=stats.setdefault(symbol,{}).setdefault(trade.get("track","baseline"),{"closed":0,"skipped":0,"net":0.})
         if trade.get("state")=="CLOSED":
             group["closed"]+=1
@@ -33,14 +35,14 @@ def paper_results(journal,scope):
     return stats
 
 
-def send_daily(journal, scope, webhook, *, sender=None):
+def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
     from discord_monitor import post_message, webhook_url, WebhookError
     latest=journal.records("DESK","v3_report",scope=scope,limit=1)
     if not webhook or not latest:
         return {"status":"Missing report or webhook"}
     endpoint=webhook_url(webhook)
     lines=[f"Quant Desk shadow research · {scope}"]
-    for sym in SYMBOLS:
+    for sym in (s for s in latest[0]["payload"] if is_security(s) and (allowed is None or s in allowed)):
         block=latest[0]["payload"].get(sym,{})
         episodes=block.get("episodes",{})
         paper=block.get("paper",{})
@@ -66,7 +68,13 @@ def send_daily(journal, scope, webhook, *, sender=None):
     return {"status":"HTTP acknowledged"}
 
 
-def daily(journal,now,*,webhook=None):
+def daily(journal,now,*,webhook=None,permissions=None):
+    if permissions is None:
+        settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
+        permissions = settings[0]["payload"] if settings else {k: DEFAULT_MONITORED for k in ("history","ai","ml","discord")}
+    symbols = tuple(permissions.get("history", ()))
+    if not symbols:
+        return
     if not enabled("RECORD"): return
     day=active_session(now)
     days=calendar().sessions_in_range(calendar().session_offset(day.isoformat(),-2),day.isoformat())
@@ -78,12 +86,13 @@ def daily(journal,now,*,webhook=None):
         mode = active_mode()
         for stage,delay in (("report",15),("training",30),("feedback",45),("replay",60),("discord",65)):
             if elapsed<delay or not enabled("ML") and stage=="training" or not enabled("OPENAI") and stage in ("feedback","replay"):continue
-            if stage=="discord" and (not enabled("DISCORD_REPORT") or not webhook):continue
+            if stage=="feedback" and not set(symbols).intersection(permissions["ai"]):continue
+            if stage=="discord" and (not enabled("DISCORD_REPORT") or not webhook or not permissions["discord"]):continue
             if stage in ("feedback","discord") and d!=day:continue
             if journal.records("DESK","v3_"+stage,scope=scope,limit=1):continue
             if stage == "report":
                 coverage = {(s,kind): [r for r in journal.records(s,kind,scope=scope,limit=6000) if live_record(r)]
-                            for s in SYMBOLS for kind in ("v3_scan","v3_health")}
+                            for s in symbols for kind in ("v3_scan","v3_health")}
                 if not any(coverage.values()):break
             else:
                 reports = journal.records("DESK","v3_report",scope=scope,limit=1)
@@ -93,7 +102,7 @@ def daily(journal,now,*,webhook=None):
             if not lease:continue
             if stage=="report":
                 value={"research_config":{"version":VERSION, "mode":mode}}
-                tracks={s:[r for r in coverage[s,"v3_scan"] if same_model(r,VERSION,mode)] for s in SYMBOLS}
+                tracks={s:[r for r in coverage[s,"v3_scan"] if same_model(r,VERSION,mode)] for s in symbols}
                 paper=paper_results(journal,scope)
                 for s,rows in tracks.items():
                     labels=matured(rows)
@@ -111,10 +120,15 @@ def daily(journal,now,*,webhook=None):
                         value[s]["futures_cvd"] = hourly.get("futures_cvd", {"status":"No matched futures observations"})
                     root=os.getenv("QD_V3_ARCHIVE_DIR")
                     if root:archive([*coverage[s,"v3_scan"],*coverage[s,"v3_health"]],root,s,d)
-                value["cross_market"]={a+"/"+b:lead_lag(tracks,a,b) for a,b in (("SPY","SPX"),("QQQ","SPY"),("SPX","SPY"))}
+                value["cross_market"] = {
+                    f"{leader}/{follower}": lead_lag(tracks, leader, follower)
+                    for leader, follower in permutations(tracks, 2)
+                }
             elif stage=="training":
                 value={}
-                for s in SYMBOLS:
+                for s in symbols:
+                    if s not in permissions["ml"]:
+                        continue
                     labels=matured(training_records(journal,s,scope))
                     value[s]=benchmark(labels)
                     value[s]["threshold_search"]=threshold_search(labels)
@@ -123,28 +137,28 @@ def daily(journal,now,*,webhook=None):
                 reports=journal.records("DESK","v3_report",scope=scope,limit=1)
                 if not reports:continue
                 training=journal.records("DESK","v3_training",scope=scope,limit=1)
-                aggregate=dict(reports[0]["payload"])
+                aggregate={s:reports[0]["payload"][s] for s in symbols if s in permissions["ai"] and s in reports[0]["payload"]}
                 if training:
-                    for sym in SYMBOLS:
+                    for sym in list(aggregate):
                         model=training[0]["payload"].get(sym,{})
                         aggregate[sym]=dict(aggregate.get(sym,{}),model_metrics={
                             k:model[k] for k in ("status","sessions","target","online","threshold_search") if k in model},
                             heldout=model.get("folds",[])[-1:] )
                 value=feedback(journal,d,aggregate)
             elif stage=="discord":
-                value=send_daily(journal,scope,webhook)
+                value=send_daily(journal,scope,webhook,allowed=permissions["discord"])
             else:
                 previous=journal.records("DESK","v3_feedback",scope=scope,limit=1)
                 proposal=previous[0]["payload"].get("proposal") if previous else None
                 if not proposal:
                     value={"status":"No proposal to evaluate"}
                 else:
-                    symbols=SYMBOLS if proposal["ticker"]=="ALL" else [proposal["ticker"]]
+                    candidates=[s for s in symbols if s in permissions["ml"] and proposal["ticker"] in ("ALL",s)]
                     if proposal["parameter"] == "contract_rank_profile":
                         from rank_research import replay_rank_proposal
-                        value = {s:replay_rank_proposal(journal,s,scope,proposal) for s in symbols}
+                        value = {s:replay_rank_proposal(journal,s,scope,proposal) for s in candidates}
                     else:
-                        value={s:replay_proposal(matured(training_records(journal,s,scope)),proposal) for s in symbols}
+                        value={s:replay_proposal(matured(training_records(journal,s,scope)),proposal) for s in candidates}
             journal.insert("v3:"+stage+":"+scope,"DESK","v3_"+stage,scope,now,value)
             finish_stage(journal,d,stage,lease)
 

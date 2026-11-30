@@ -27,7 +27,7 @@ def train(rows):
     return center, scale, weights, float(y.mean())
 
 
-def day_report(rows, session):
+def _ticker_report(rows, session):
     _, cutoff = rth_bounds(session)
     day = str(session)
     settled = [t for t in rows if t["state"] == "CLOSED" and t["session"] <= day
@@ -70,7 +70,7 @@ def day_report(rows, session):
         recommendation = "Keep the current entry rules. The model filter has no clear advantage in the replay."
 
     model = None
-    if settled:
+    if len(settled) >= 60 and len(sessions) >= 8:
         _, _, weights, _ = train(settled)
         model = [{"Input": name, "Estimated return change (pp per std. dev.)": round(100 * float(w), 3)}
                  for name, w in sorted(zip(FEATURES, weights), key=lambda pair: -abs(pair[1]))]
@@ -79,3 +79,21 @@ def day_report(rows, session):
             "cohorts": cohorts, "skips": dict(skips), "recommendation": recommendation,
             "test_sessions": len(effects), "seen": seen, "kept": kept,
             "baseline": round(baseline, 2), "selected": round(selected, 2)}
+
+
+def day_report(rows, session, *, ml_symbols=None):
+    """Keep research cohorts independent while retaining session-wide accounting."""
+    symbols = sorted({t["symbol"] for t in rows if t.get("symbol")})
+    reports = {}
+    for symbol in symbols:
+        if ml_symbols is not None and symbol not in ml_symbols:
+            continue
+        eligible = [t for t in rows if t["symbol"] == symbol and "ml" in t["plan"].get("monitor_features", ("ml",))]
+        if eligible:
+            reports[symbol] = _ticker_report(eligible, session)
+    result = _ticker_report([],session)
+    result["by_symbol"] = reports
+    day = str(session)
+    today = [t for t in rows if t["state"]=="CLOSED" and t["session"]==day]
+    result.update(closed=len(today),pnl=round(sum(realized(t) for t in today),2))
+    return result

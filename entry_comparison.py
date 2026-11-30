@@ -43,7 +43,7 @@ def summarize(signals, trades, group, slip):
     for (mode, bucket), values in sorted(groups.items()):
         cohort = values["trades"]
         closed = [t for t in cohort if t["state"] == "CLOSED"]
-        net = [sum(f["pnl"] for f in t["fills"]) - 200 * slip * t["qty"] for t in closed]
+        net = [sum(f["pnl"] for f in t["fills"]) - 2 * t.get("multiplier",100) * slip * t["qty"] for t in closed]
         def avg_field(field):
             samples = [t[field] for t in closed if t.get(field) is not None]
             return round(mean(samples), 2) if samples else None
@@ -93,6 +93,6 @@ def paired_entries(signals, trades):
                       "Early lead (seconds)": round(delta, 1),
                       "Early spot improvement (points)": round(side * (spot_b - spot_a), 3)
                       if spot_a is not None and spot_b is not None else None,
-                      "Early premium improvement ($/contract)": round(100*(b["entry_ask"]-a["entry_ask"]),2)
+                      "Early premium improvement ($/contract)": round(a.get("multiplier",100)*(b["entry_ask"]-a["entry_ask"]),2)
                       if same else None})
     return pairs

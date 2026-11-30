@@ -49,7 +49,7 @@ def new_fill_quantity(row, quote, remaining_risk, budget, fee):
     per_stop = positive(row.get("risk_per_contract"))
     if not per_stop:
         return 0
-    qty = min(amount, floor(budget / (ask * 100 + fee)), floor(max(0., remaining_risk) / per_stop))
+    qty = min(amount, floor(budget / (ask * row.get("multiplier",100) + fee)), floor(max(0., remaining_risk) / per_stop))
     visible = quote.get("ask_size")
     return min(qty, floor(visible) if visible is not None else 1)
 
@@ -63,7 +63,7 @@ def open_risk(trade, fee):
     entry = trade["entry_ask"]
     stop = max(0., numeric(trade.get("stressed_fill_bid", ranked.get("stressed_stop_premium"))) or 0.)
     mark = positive(trade.get("mark_bid")) or entry
-    return trade["remaining"] * (max(0., mark - stop) * 100 + 2 * fee)
+    return trade["remaining"] * (max(0., mark - stop) * trade.get("multiplier",100) + 2 * fee)
 
 
 def movement_context(ctx, opened, original):
@@ -124,15 +124,15 @@ def reprice(trade, ctx, quote, fee):
     target = max(0., float(value(spec, plan["tp1"], remaining, iv, rate, dividend)) - concession)
     stop = max(0., float(value(spec, trade.get("current_stop", plan["stop"]), remaining, iv, rate, dividend)) - concession)
     theta = float(greeks(spec, spot, years, iv, rate, dividend)["theta"])
-    upside = (target - bid) * 100 * trade["remaining"]
-    downside = max(0., bid - stop) * 100 * trade["remaining"]
+    upside = (target - bid) * spec.multiplier * trade["remaining"]
+    downside = max(0., bid - stop) * spec.multiplier * trade["remaining"]
     sig = movement_context(ctx, time_or_none(trade["opened"]), plan.get("movement_v3")) or {}
     start_iv = positive(selected.get("iv"))
     return dict(at=at.isoformat(), underlying_at=underlying["at"].isoformat(), bid=bid, basis="Observed bid and midpoint-fitted IV",
                 target_bid=target, stop_bid=stop, theta_per_day=theta, iv=iv,
                 iv_change=iv - start_iv if start_iv else None, remaining_upside=upside,
                 reward_risk=upside / downside if downside > 0 else None,
-                net_at_target=(target - trade["entry_ask"]) * 100 * trade["remaining"] - 2 * fee * trade["remaining"],
+                net_at_target=(target - trade["entry_ask"]) * spec.multiplier * trade["remaining"] - 2 * fee * trade["remaining"],
                 continuation=(sig.get("scores") or {}).get("continuation"),
                 exhaustion=(sig.get("scores") or {}).get("exhaustion"), movement=sig.get("state"),
                 movement_at=sig.get("at"), forecast_at=end.isoformat())

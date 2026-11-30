@@ -222,9 +222,9 @@ def comparable(record):
             return None
         entry = ask
         sell = max(0, bid - .01)
-        net = 100 * (sell-entry) - 2*fee
+        net = c.get("multiplier",100) * (sell-entry) - 2*fee
         rows.append(dict(code=code, dte=c["dte"], per_contract=net, position_net=qty*net,
-                         ret=net/(100*entry+fee), features=c.get("features") or {}, score=c.get("score"),
+                         ret=net/(c.get("multiplier",100)*entry+fee), features=c.get("features") or {}, score=c.get("score"),
                          profile_inputs=profile_inputs(c, rec),
                          price_error=_conditional_error(c,mark,outcome.get("underlying"),rec)))
         stamps.append(observed)

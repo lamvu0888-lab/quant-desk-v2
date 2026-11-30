@@ -1,5 +1,6 @@
 """Read-only, fail-closed Quant Desk monitoring service; never submits orders."""
 from __future__ import annotations
+from instrument_universe import FEATURES, feature_map
 import argparse
 import json
 import os
@@ -145,9 +146,12 @@ def deliver(journal, shared, webhook, alert_id, alert, *, deadline=None):
     print(json.dumps({"sent": alert["status"], "symbol": alert["symbol"], "at": alert["triggered_at_utc"]}), flush=True)
 
 
-def monitor_dte(store, symbol, session, now):
+def monitor_dte(store, symbol, session, now, schwab=None):
     expirations = store.get("expirations", symbol=symbol)
-    return first_listed_dte(expirations, symbol, session, now) or 0
+    first = first_listed_dte(expirations, symbol, session, now)
+    if first is None and schwab:
+        first = first_listed_dte(schwab.get("option_expirations", symbol=symbol), symbol, session, now)
+    return first
 
 
 class MonitorScan:
@@ -159,13 +163,14 @@ class MonitorScan:
         self.move_closes = {}
         self.last_status = {}
 
-    def run(self, symbols, now, interval, *, dry_run=False):
+    def run(self, symbols, now, interval, *, dry_run=False, permissions=None):
+        permissions = permissions if permissions is not None else {s: FEATURES for s in symbols}
         session = session_state(now)
         market_open = session["status"] == "OPEN"
         close = time_or_none(session["close_utc"])
         closeout = close and close <= now <= close + timedelta(minutes=20)
         if self.scenarios and not dry_run and session["status"] == "PREMARKET":
-            self.scenarios.premarket(symbols,now)
+            self.scenarios.premarket([s for s in symbols if "ai" in permissions.get(s, ())],now)
         if not (market_open or closeout or dry_run):
             return [], []
         day = active_session(now)
@@ -178,12 +183,15 @@ class MonitorScan:
         alerts, diagnostics = [], []
         for symbol in symbols:
             try:
-                dte = monitor_dte(self.store, symbol, day, now)
+                dte = monitor_dte(self.store, symbol, day, now, self.schwab)
                 ctx = Desk(symbol, now, self.store, False, False, dte, True, sources[symbol],
                            journal=self.journal, webull_store=self.webull, webull_prices=snapshots.get(symbol), schwab_store=self.schwab)
+                ctx.expiry_waiting = dte is None
                 ctx, prices = route_price(ctx, self.preference)
+                flags = permissions.get(symbol, ())
+                ctx.monitor_features = tuple(flags)
                 provisional_move = None
-                if market_open and not dry_run:
+                if market_open and not dry_run and "history" in flags:
                     from v3_movement import provisional
                     try:
                         provisional_move = provisional(self.journal,ctx,prices)
@@ -250,12 +258,13 @@ class MonitorScan:
                 alerts.extend(candidates)
                 try:
                     from rank_research import record_rank_scan
-                    record_rank_scan(self.journal, ctx, plan)
+                    if "history" in flags:
+                        record_rank_scan(self.journal, ctx, plan)
                 except Exception as exc:
                     print(f"Contract comparison recording unavailable ({type(exc).__name__}).", flush=True)
-                if self.scenarios and market_open and not display_plan(plan):
+                if self.scenarios and "ai" in flags and market_open and not display_plan(plan):
                     self.scenarios.submit(plan, read, now, ctx=ctx)
-                delay = min(interval, 5) if plan["status"] == "GET READY" else interval
+                delay = min(interval, 5) if plan["status"] == "GET READY" or plan.get("awaiting_ranked_quote") else interval
                 self.scans[symbol] = state, now + timedelta(seconds=delay)
                 blocker = next(iter(plan["data_reasons"] or plan["blocks"] or plan["missing"]), None)
                 status_key = (day, ctx.price_provider, ctx.price_fallback, plan["status"])
@@ -305,8 +314,8 @@ def main():
     def secret(k, default=""):
         return os.getenv(k) or local.get(k) or default
     key, webhook = secret("TRADYTICS_API_KEY"), secret("DISCORD_WEBHOOK_URL")
-    if not key or (not webhook and not args.dry_run):
-        raise SystemExit("Set TRADYTICS_API_KEY and DISCORD_WEBHOOK_URL in environment or .env")
+    if not key:
+        raise SystemExit("Set TRADYTICS_API_KEY in the environment or .env")
     if args.interval < 30:
         raise SystemExit("Minimum interval is 30 seconds.")
     preference = secret("MONITOR_PRICE_SOURCE", "Auto").strip().lower()
@@ -340,6 +349,8 @@ def main():
     from v3_daily import daily as v3_daily
     research_job = None
     next_research = 0.
+    published_permissions = None
+    watchlist_loaded = False
     next_watchlist = 0.
     watchlist = {"enabled": False, "symbols": [], "interval_seconds": args.interval}
     config_read = snapshot_write = delivery = None
@@ -356,18 +367,26 @@ def main():
                 except Exception as exc:
                     print(f"Shared watchlist unavailable ({type(exc).__name__}). Alerts paused.", flush=True)
                     watchlist = {"enabled": False, "symbols": [], "interval_seconds": args.interval}
+                watchlist_loaded = True
                 config_read = None
                 next_watchlist = started + 30
             interval = max(args.interval, watchlist["interval_seconds"])
             now = datetime.now(UTC)
-            symbols = watchlist["symbols"] if watchlist["enabled"] else []
+            permissions = feature_map(watchlist)
+            symbols = [s for s, flags in permissions.items() if "monitor" in flags]
+            allowed = {feature: [s for s in symbols if feature in permissions[s]] for feature in FEATURES}
+            if journal and watchlist_loaded and published_permissions != allowed:
+                journal.insert("watch-permissions:"+now.isoformat(),"DESK","watch_permissions","watchlist",now,allowed)
+                published_permissions = allowed
             if not args.dry_run and v3_enabled("RECORD") and started >= next_research and (research_job is None or research_job.done()):
                 if research_job is not None and research_job.exception():
                     print("V3 daily research will retry after its lease expires.", flush=True)
-                research_job = io.submit(v3_daily, journal, now, webhook=webhook)
+                research_job = io.submit(v3_daily, journal, now, webhook=webhook, permissions=allowed)
                 next_research = started + 300
-            alerts, diagnostics = scanner.run(symbols, now, interval, dry_run=args.dry_run)
+            alerts, diagnostics = scanner.run(symbols, now, interval, dry_run=args.dry_run, permissions=permissions)
             for alert_id, alert in alerts:
+                if alert.get("symbol") not in allowed["discord"]:
+                    continue
                 retry.setdefault(alert_id, (alert, alert_deadline(alert, now)))
             if delivery and delivery[1].done():
                 sent_id, result = delivery
@@ -378,9 +397,9 @@ def main():
                     resume_sends = time.monotonic() + delay
                 delivery = None
             for alert_id, (alert, deadline) in list(retry.items()):
-                if deadline <= now or alert["symbol"] not in symbols:
+                if deadline <= now or alert["symbol"] not in allowed["discord"]:
                     retry.pop(alert_id)
-            if retry and delivery is None and started >= resume_sends:
+            if webhook and retry and delivery is None and started >= resume_sends:
                 alert_id, (alert, deadline) = next(iter(retry.items()))
                 delivery = alert_id, io.submit(_send_pending, journal, shared, webhook, alert_id, alert, deadline)
 

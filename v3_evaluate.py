@@ -6,7 +6,8 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
-from v3_research import SYMBOLS, benchmark, matured, market_events, pricing_errors
+from instrument_universe import ticker_symbol
+from v3_research import benchmark, matured, market_events, pricing_errors
 from v3_challenger import threshold_search
 from v3_research import same_model
 from v3_movement import VERSION, THRESHOLDS, active_mode
@@ -43,6 +44,9 @@ def archive_rows(path):
 
 def evaluate(root,symbol,*,version=VERSION,mode=None):
     mode=mode or active_mode()
+    from instrument_universe import is_security
+    if not is_security(symbol):
+        raise ValueError("Equity and index archives require a canonical security symbol")
     files=sorted(Path(root).glob(f"*-{symbol}.parquet"))
     result={"symbol":symbol,"version":version,"mode":mode,"days":[]}
     labels=[];daily_counts=[]
@@ -74,7 +78,7 @@ def evaluate(root,symbol,*,version=VERSION,mode=None):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive_directory",type=Path)
-    parser.add_argument("--symbol",choices=SYMBOLS,required=True)
+    parser.add_argument("--symbol",type=ticker_symbol,required=True)
     parser.add_argument("--version", default=VERSION, help="Recorded movement build to evaluate")
     parser.add_argument("--mode", choices=THRESHOLDS, default=active_mode())
     args=parser.parse_args()

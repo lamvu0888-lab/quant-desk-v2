@@ -1,6 +1,9 @@
 """Quant Desk with integrated decision research and Discord monitoring."""
 from __future__ import annotations
 
+from gemini_advisor import plans_enabled
+from ticker_workspace import select as choose_ticker, initialize, favorites_panel, monitoring_form
+from instrument_universe import FUTURES
 import hashlib
 import os
 import threading
@@ -45,6 +48,7 @@ PAGES_LABEL = {
     "Scanner": ("Stock scanner", "Find names with active options, high relative volume or large off-exchange prints.", "⌕"),
     "TradingView": ("TradingView levels", "Export the current price levels as a Pine indicator.", "↗"),
     "Learn": ("Learn", "A practical guide to the tools on your desk.", "▤"),
+    "Paper Trading": ("Paper Trading", "Review simulated positions and fills for this ticker.", "◇"),
     "Data Health": ("Data health", "Connection, permissions and source timing across the desk.", "⊙"),
 }
 NAV_LABELS = {"Overview": "Market Overview", "Movement Detector": "Movement Intelligence",
@@ -134,11 +138,6 @@ def schwab_store(local):
         return registry["schwab"]
 
 
-def choose_ticker(symbol):
-    st.session_state["desk_ticker"] = symbol
-    st.session_state["desk_symbol_input"] = symbol
-
-
 def open_symbol():
     try:
         choose_ticker(ticker_symbol(st.session_state.get("desk_symbol_input", "")))
@@ -148,7 +147,7 @@ def open_symbol():
 
 
 PRIMARY_PAGES = ("Overview", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
-                 "Forecast", "Learning", "Data Health", "Learn")
+                 "Forecast", "Paper Trading", "Learning", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
 
@@ -165,19 +164,14 @@ def go_to(page):
 def refresh():
     registry = resources()
     if registry["store"]:
-        registry["store"].refresh()
+        registry["store"].refresh(st.session_state["desk_ticker"])
     if registry["webull"]:
-        registry["webull"].refresh()
+        registry["webull"].refresh(st.session_state["desk_ticker"])
     if registry["schwab"]:
-        registry["schwab"].refresh()
+        registry["schwab"].refresh(st.session_state["desk_ticker"])
 
 
-@st.cache_data(ttl=300, max_entries=64, show_spinner="Loading listed expirations…")
-def api_expirations(ticker, session, credential_tag, _client):
-    return listed_dtes(Feed(_client.get("expirations", symbol=ticker)), session)
-
-
-def expiration_picker(ticker, now, preview, paused, store):
+def expiration_picker(ticker, now, preview, paused, store, schwab=None):
     session = active_session(now)
     mode = st.selectbox("Options expiration", ["All DTE", "Nearest listed", "0 DTE", "Listed expiration", "Enter exact DTE"],
                         key="desk_expiry_mode")
@@ -187,8 +181,13 @@ def expiration_picker(ticker, now, preview, paused, store):
         try:
             if preview:
                 choices = listed_dtes(demo(ticker).get("expirations"), session)
-            elif store and not paused:
-                choices = api_expirations(ticker, session, resources()["token"], store.client)
+            else:
+                for source, endpoint in ((store, "expirations"), (schwab, "option_expirations")):
+                    if source:
+                        feed = source.get(endpoint, symbol=ticker, paused=paused)
+                        if first_listed_dte(feed, ticker, session, now) is not None:
+                            choices = listed_dtes(feed, session)
+                            break
         except FeedError as exc:
             st.caption(str(exc))
         if choices:
@@ -197,8 +196,8 @@ def expiration_picker(ticker, now, preview, paused, store):
                                          format_func=lambda expiry: f"{dates[expiry]} DTE · {expiry}")
             dte = dates[selected_date]
         else:
-            st.caption("Listed dates are unavailable. You can enter a DTE.")
-    if mode == "Enter exact DTE" or (mode == "Listed expiration" and dte is None):
+            st.caption(f"No verified listed expiration for {ticker}. Check the option-chain feed in Data Health.")
+    if mode == "Enter exact DTE":
         dte = st.number_input("Calendar days to expiry", min_value=0, max_value=36500,
                               value=0, step=1, key="desk_manual_dte")
     if mode == "0 DTE":
@@ -212,17 +211,11 @@ def header(page):
     title = PAGES_LABEL[page][0]
     left, right = st.container(key="qd_page_header").columns([2.7, 1.2], vertical_alignment="bottom")
     left.markdown(f'<div class="qd-page"><h1>{esc(title)}</h1></div>', unsafe_allow_html=True)
-    if page in ("Movement Detector", "Contracts"):
-        with right.container(horizontal=True, gap="small", vertical_alignment="center"):
-            for symbol in ("SPY", "SPX", "QQQ"):
-                st.button(symbol, key=f"watch_{symbol}", type="primary" if symbol == st.session_state["desk_ticker"] else "secondary",
-                          on_click=choose_ticker, args=(symbol,))
-    else:
-        with right.form("command_symbol", border=False):
-            a, b = st.columns([2.7, 1], vertical_alignment="center")
-            a.text_input("Ticker", placeholder="SPY, SPX, NVDA…", max_chars=12,
-                         label_visibility="collapsed", key="desk_symbol_input")
-            b.form_submit_button("Open", type="primary", on_click=open_symbol, width="stretch")
+    with right.form("command_symbol", border=False):
+        a, b = st.columns([2.7, 1], vertical_alignment="center")
+        a.text_input("Ticker", placeholder="SPY, SPX, NVDA…", max_chars=12,
+                     label_visibility="collapsed", key="desk_symbol_input")
+        b.form_submit_button("Open", type="primary", on_click=open_symbol, width="stretch")
     if st.session_state.get("desk_symbol_error"):
         st.warning(st.session_state["desk_symbol_error"])
 
@@ -256,19 +249,14 @@ def market_strip(ctx):
     index_feed = ctx.get("indices")
     if not index_feed.rows:
         return
-    chunks = [f'<span class="qd-eyebrow">{"DEMO INDEX TAPE" if ctx.preview else "INDEX TAPE · TRADYTICS"}</span>']
-    for name in ("SPX", "NDX", "RUT", "VIX"):
-        quote = quote_row(index_feed, name)
-        if not quote:
-            continue
-        n = numeric(quote.get("change_pct"))
-        cls = "qd-positive" if n is not None and n > 0 else "qd-negative" if n is not None and n < 0 else ""
-        quote_time = et_time(quote.get("time") or quote.get("price_at"))
-        chunks.append(f'<span title="{esc(quote_time)}"><b>{name}</b>{amount(quote.get("price"))} '
-                      f'<span class="{cls}">{signed_pct(n)}</span></span>')
-    if index_feed.error:
-        chunks.append(tag("CACHED", "warn"))
-    st.markdown('<div class="qd-market-strip">' + ''.join(chunks) + '</div>', unsafe_allow_html=True)
+    st.caption("Demo index tape" if ctx.preview else "Index tape · Tradytics" + (" · cached" if index_feed.error else ""))
+    with st.container(horizontal=True, gap="small"):
+        for name in ("SPX", "NDX", "RUT", "VIX"):
+            quote = quote_row(index_feed, name)
+            if quote:
+                label = f"{name}   {amount(quote.get('price'))}   {signed_pct(numeric(quote.get('change_pct')))}"
+                st.button(label, key="index_tape_"+name, on_click=choose_ticker, args=(name,),
+                          help=et_time(quote.get("time") or quote.get("price_at")))
 
 
 def main():
@@ -292,11 +280,7 @@ def main():
     except FeedError as exc:
         store = None
         config_error = str(exc)
-    if "desk_ticker" not in st.session_state:
-        try:
-            choose_ticker(ticker_symbol(config_value(local, "DEFAULT_TICKER", "SPY")))
-        except DataError:
-            choose_ticker("SPY")
+    initialize(config_value(local, "DEFAULT_TICKER", "SPY"))
     st.session_state.setdefault("desk_mode", "Live" if key or webull_configured or schwab_configured else "Preview")
     st.session_state.setdefault("desk_price_provider", "Auto")
     st.session_state.setdefault("desk_expiry_mode", "Nearest listed" if key and webull_configured else "All DTE")
@@ -313,33 +297,29 @@ def main():
             for tool in RESEARCH_TOOLS:
                 st.button(NAV_LABELS.get(tool, tool), key=f"open_tool_{tool}", on_click=go_to, args=(tool,), width="stretch")
             st.button("Dealer heat map", key="desk_map", on_click=open_heatmap, width="stretch")
-        if page not in ("Contracts", "Movement Detector"):
-            with st.container(horizontal=True, gap="small"):
-                for symbol in ("SPY", "SPX", "QQQ"):
-                    st.button(symbol, key=f"watch_{symbol}", on_click=choose_ticker, args=(symbol,),
-                              type="primary" if symbol == ticker else "secondary")
+        with st.container(horizontal=True, gap="small"):
+            for symbol in st.session_state["desk_favorites"][:3]:
+                st.button(symbol, key=f"watch_{symbol}", on_click=choose_ticker, args=(symbol,),
+                          type="primary" if symbol == ticker else "secondary")
+        favorites_panel(ticker, schwab_store(local) if schwab_configured else None)
         mode = st.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
-        if page == "Contracts":
+        if page in ("Contracts", "Paper Trading") or ticker in FUTURES:
             # The contract workspace selects an actual series from its own listed expirations.
             # Preserve the global scope selection for the other workspaces.
             st.session_state["desk_expiry_mode"] = st.session_state["desk_expiry_mode"]
             dte, expiry_mode = None, "All DTE"
         else:
             dte, expiry_mode = expiration_picker(ticker, DEMO_AT if mode == "Preview" else datetime.now(UTC),
-                                                 mode == "Preview", st.session_state.get("desk_paused", False), store)
+                                                 mode == "Preview", st.session_state.get("desk_paused", False), store, resources()["schwab"])
         with st.expander("Feed controls"):
-            providers = ["Auto", "Webull", "Tradytics"]
-            if ticker == "SPX":
-                providers.insert(1, "Schwab")
-            elif st.session_state.get("desk_price_provider") == "Schwab":
-                st.session_state["desk_price_provider"] = "Auto"
+            providers = ["Auto", "Webull", "Schwab", "Tradytics"]
             selected_provider = st.selectbox("Price and candle source", providers, key="desk_price_provider",
                                              disabled=mode == "Preview",
-                                             help="Auto tries Schwab for cash SPX when configured. Webull and Tradytics supply the other supported price feeds.")
+                                             help="Auto selects a source for this asset. Choose a provider to inspect its own data and permissions.")
             if ticker == "SPX" and mode != "Preview":
                 st.caption("Auto checks Schwab $SPX, then Webull SPX and Tradytics SPX. Data Health shows each source.")
             elif ticker in INDEX_SYMBOLS and mode != "Preview":
-                st.caption("This index price uses Tradytics. Exact-expiry SPXW option quotes can use Webull for SPX.")
+                st.caption("Index prices require a matching cash-index series from Schwab or Tradytics.")
             paused = st.toggle("Pause requests", key="desk_paused", disabled=mode == "Preview")
             st.button("Refresh feeds", key="desk_refresh", on_click=refresh, disabled=mode == "Preview", width="stretch")
             with st.expander("Discord ticker monitoring", expanded=False, on_change="rerun", key="qd25_watchlist") as watch:
@@ -347,22 +327,7 @@ def main():
                     try:
                         watchlist, revision = shared.watchlist()
                         st.caption("Cloud watchlist (shared with Render). Up to 12 tickers; 30-second minimum polling.")
-                        with st.form("discord_monitor_form"):
-                            names = st.text_input("Tickers (comma-separated)", value=", ".join(watchlist["symbols"]))
-                            enabled = st.checkbox("Enable alerts", value=watchlist["enabled"])
-                            interval = st.number_input("Polling interval (seconds)", min_value=30, max_value=3600,
-                                                       value=watchlist["interval_seconds"], step=30)
-                            saved = st.form_submit_button("Save cloud monitor settings")
-                        if saved:
-                            symbols = normalize_symbols([v.strip() for v in names.split(",") if v.strip()])
-                            if enabled and not symbols:
-                                st.error("Choose at least one ticker before enabling alerts.")
-                            else:
-                                shared.write('monitor_data/discord_watchlist.json',
-                                             {'symbols': symbols, 'enabled': enabled,
-                                              'interval_seconds': int(interval)}, revision,
-                                             'Update Discord watchlist from dashboard')
-                                st.success("Saved to GitHub. Render worker will read the update on its next scan.")
+                        monitoring_form(shared,watchlist,revision)
                     except ValueError as exc:
                         st.error(str(exc))
                     except Exception:
@@ -389,9 +354,13 @@ def main():
         learn_page(go_to, NAV_LABELS, PAGES_LABEL)
         return
     header(page)
+    if page == "Paper Trading":
+        from paper_dashboard import dashboard
+        dashboard(ticker, preview=preview, paused=paused)
+        return
     if config_error and not preview:
         st.warning(config_error)
-    if not preview and not key and price_provider == "Tradytics":
+    if ticker not in FUTURES and not preview and not key and price_provider == "Tradytics":
         st.info("Connect a market-data provider in your host settings, or select Preview for synthetic data.")
     webull = None
     if not preview and webull_configured:
@@ -401,7 +370,11 @@ def main():
             st.warning(str(exc))
     if price_provider == "Webull" and webull is None and not webull_configured:
         st.info("Add WEBULL_APP_KEY and WEBULL_APP_SECRET in .env or Streamlit Secrets.")
-    schwab = schwab_store(local) if ticker == "SPX" and not preview and schwab_configured else None
+    if ticker in FUTURES:
+        from ticker_futures import futures_workspace
+        futures_workspace(ticker,page,webull,preview,paused)
+        return
+    schwab = schwab_store(local) if not preview and schwab_configured else None
     if price_provider == "Schwab" and not schwab:
         st.info("Set SCHWAB_CLIENT_ID and SCHWAB_CLIENT_SECRET privately, then run AUTHORIZE_SCHWAB_SPX.cmd.")
     journal = None
@@ -411,22 +384,28 @@ def main():
     fast_quotes = bool(not paused and page in WEBULL_CHART_PAGES and
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
     fast_open = fast_quotes and session_state(datetime.now(UTC))["status"] == "OPEN"
-    refresh_seconds = (1 if fast_open else 4) if not preview and not paused else None
+    refresh_seconds = (1 if fast_open else 4 if session_state(datetime.now(UTC))["status"] == "OPEN" else 60) if not preview and not paused else None
 
     @st.fragment(run_every=refresh_seconds)
     def workspace():
+        if ticker != st.session_state["desk_ticker"] or page != st.session_state["desk_page"]:
+            st.rerun(scope="app")
         if fast_quotes and fast_open != (session_state(datetime.now(UTC))["status"] == "OPEN"):
             st.rerun()
         prices = (webull.prices([ticker], paused=paused).get(ticker) if webull and
                   (price_provider == "Webull" or page == "Data Health") else None)
         ctx = Desk(ticker, DEMO_AT if preview else datetime.now(UTC), demo(ticker) if preview else store,
                    preview, paused, dte, bool(key), price_provider, config_error=config_error, journal=journal,
-                   shared=shared, webull_store=webull, webull_prices=prices, schwab_store=schwab)
+                   shared=shared, webull_store=webull, webull_prices=prices, schwab_store=schwab,
+                   ai_plans_enabled=plans_enabled(lambda name, default="": config_value(local, name, default)))
         ctx, _ = route_price(ctx, selected_provider)
         if ctx.price_fallback:
             st.caption(f"Using {ctx.price_provider} {ticker} price data. {ctx.price_fallback}")
+        if expiry_mode == "Listed expiration" and dte is None:
+            ctx.expiry_waiting = True
         if expiry_mode == "Nearest listed":
-            listing = ctx.get("expirations", symbol=ticker)
+            from contract_sources import contract_expirations
+            listing = contract_expirations(ctx)
             ctx.dte = first_listed_dte(listing, ticker, ctx.session, ctx.now)
             ctx.expiry_waiting = ctx.dte is None
         symbol_bar(ctx, show_scope=page != "Contracts")

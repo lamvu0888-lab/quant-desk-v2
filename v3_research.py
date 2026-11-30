@@ -12,7 +12,7 @@ from terminal_data import time_or_none
 from v3_movement import HORIZONS, MINUTE, VERSION, active_mode
 
 FEATURES=("price_z","acceleration","persistence","range_position","net_pressure","footprint_pressure","relative_volume")
-SYMBOLS=("SPY","SPX","QQQ")
+
 
 
 def same_model(row, version, mode):

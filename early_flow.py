@@ -1,4 +1,5 @@
 """Paper-only pressure test. All minute observations must end at the same price close."""
+from instrument_universe import INDEX_SYMBOLS, is_security
 from statistics import median
 from market_session import ET
 from datetime import timedelta
@@ -101,7 +102,7 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
     source = cvd_label
     five_source = source
     estimated = False
-    if (not five_delta or None in five_delta) and five_close and plan.get("symbol") in ("SPY", "QQQ"):
+    if (not five_delta or None in five_delta) and five_close and is_security(plan.get("symbol")) and plan["symbol"] not in INDEX_SYMBOLS:
         estimates = share_cvd(candles, five_close.astimezone(ET).date())
         five_delta = window(estimates, "delta", [five_close - i * MINUTE for i in range(4,-1,-1)])
         estimated = bool(five_delta and None not in five_delta)

@@ -38,8 +38,10 @@ def run_worker(once=False):
     key = config("TRADYTICS_API_KEY")
     app_key, secret = config("WEBULL_APP_KEY"), config("WEBULL_APP_SECRET")
     settings = Settings.load(config)
-    if not all((key, app_key, secret)) or settings.endpoint != "api.webull.com":
-        raise SystemExit("Set Tradytics and production Webull market-data keys. No brokerage orders are used.")
+    schwab = make_schwab_store(config)
+    webull_ready = bool(app_key and secret and settings.endpoint == "api.webull.com")
+    if not key or not (webull_ready or schwab):
+        raise SystemExit("Paper simulation requires Tradytics and a production Webull or Schwab market-data connection.")
     journal = Journal(path=config("MONITOR_JOURNAL_PATH"), dsn=config("MONITOR_JOURNAL_DSN"))
     advisor = client = None
     try:
@@ -51,9 +53,8 @@ def run_worker(once=False):
         print(f"AI advisor setup unavailable ({type(exc).__name__}). Check the model and journal permissions.", flush=True)
         advisor = client = None
     ledger = PaperLedger(journal, advisor)
-    webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us"))
+    webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us")) if webull_ready else None
     tradytics = FeedStore(TradyticsClient(key, config("TRADYTICS_AUTH_MODE", "query")))
-    schwab = make_schwab_store(config)
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab)
     last_review = None
     reviews = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-paper") if advisor else None
@@ -81,7 +82,9 @@ def run_worker(once=False):
                             review_key = "review:" + str(session)
                             if ledger.meta(db, review_key) is None:
                                 baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
-                                ledger.set_meta(db, review_key, day_report(baseline, session))
+                                permissions = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
+                                ml = set(permissions[0]["payload"]["ml"]) if permissions else None
+                                ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
                         last_review = session
                 except Exception as exc:
                     print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
@@ -100,7 +103,8 @@ def run_worker(once=False):
     finally:
         if reviews:
             reviews.shutdown(wait=True, cancel_futures=False)
-        webull.close()
+        if webull:
+            webull.close()
         if schwab:
             schwab.close()
         tradytics.close()
@@ -139,13 +143,17 @@ def demo():
     return rows, [day_report(rows, day)], now, now, False
 
 
-def dashboard():
+def dashboard(selected_symbol=None, *, preview=None, paused=False):
     import pandas as pd
     import streamlit as st
 
-    st.set_page_config(page_title="Quant Desk · Paper Trading", layout="wide")
-    st.title("Quant Desk · Paper Trading")
-    is_demo = st.toggle("Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger.")
+    if selected_symbol is None:
+        st.set_page_config(page_title="Quant Desk · Paper Trading", layout="wide")
+        st.title("Quant Desk · Paper Trading")
+        is_demo = st.toggle("Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger.")
+    else:
+        st.subheader(f"{selected_symbol} paper ledger")
+        is_demo = preview
     st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
 
     def read_connection():
@@ -204,7 +212,7 @@ def dashboard():
         finally:
             db.close()
 
-    @st.fragment(run_every=5)
+    @st.fragment(run_every=None if paused else 5)
     def view():
         if is_demo:
             trades, reports, now, heartbeat, halted = demo()
@@ -220,6 +228,8 @@ def dashboard():
                 st.warning("The paper worker has not reported in the last minute.")
         if halted:
             st.warning("Daily paper loss stop reached. New entries are paused.")
+        if selected_symbol:
+            trades = [t for t in trades if t["symbol"] == selected_symbol]
         all_trades = trades
         trades = [t for t in trades if t.get("track", BASELINE) == BASELINE]
         opened = [t for t in trades if t["state"] == "OPEN"]
@@ -269,8 +279,10 @@ def dashboard():
                     for trade in managed:
                         position_panel(trade, now)
         with history:
-            ticker = st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in trades}))
-            results = [t for t in reversed(trades) if ticker in ("All", t["symbol"])]
+            results = list(reversed(trades))
+            if selected_symbol is None:
+                ticker = st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in trades}))
+                results = [t for t in results if ticker in ("All", t["symbol"])]
             table_data = table(results)
             if not table_data.empty:
                 st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
@@ -287,12 +299,12 @@ def dashboard():
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             else:
-                paper_comparison([t for t in all_trades if t.get("track") != EARLY], table, read_reviews, realized, active_session(now), shadow_halted)
+                paper_comparison([t for t in all_trades if t.get("track") != EARLY], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
         if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
             group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
             slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
             try:
-                signals = comparison_signals()
+                signals = [row for row in comparison_signals() if not selected_symbol or row["symbol"] == selected_symbol]
             except Exception:
                 st.warning("Comparison journal unavailable.")
             else:
@@ -309,7 +321,7 @@ def dashboard():
         if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
             from contextlib import closing
             from exit_performance import replay_premium_baseline, summarize as exit_summary
-            group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime"])
+            group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime","entry score","confirmation","stop method","contract selection"])
             slip = st.number_input("Exit research slippage per side, dollars per option share",
                                    min_value=0.,value=.01,step=.01)
             try:
@@ -318,6 +330,8 @@ def dashboard():
             except Exception:
                 experiments = []
                 st.caption("Budget-trial journal unavailable.")
+            if selected_symbol:
+                experiments = [t for t in experiments if t["symbol"] == selected_symbol]
             st.dataframe(exit_summary(all_trades+experiments, group, slip),hide_index=True)
             with st.expander("Matched fixed-stop research replay"):
                 from collections import defaultdict
@@ -358,6 +372,8 @@ def dashboard():
             except Exception:
                 st.info("Adaptive comparison unavailable. Check the paper worker version and journal connection.")
             else:
+                if selected_symbol:
+                    pairs = [(a, b) for a, b in pairs if a["symbol"] == selected_symbol]
                 closed_pairs = [(a, b) for a, b in pairs if a["state"] == b["state"] == "CLOSED"]
                 skipped = sum(b["state"] == "SKIPPED" for _, b in pairs)
                 sessions = len({a["session"] for a, _ in closed_pairs})
@@ -387,7 +403,15 @@ def dashboard():
                 return
             chosen = st.selectbox("Session", [report["day"] for report in reports])
             review = next(report for report in reports if report["day"] == chosen)
+            if selected_symbol:
+                review = review.get("by_symbol", {}).get(selected_symbol)
+                if not review:
+                    st.caption(f"No per-ticker learning report for {selected_symbol} in this session.")
+                    return
             st.metric("Realized P/L of that session's setups", f"${review['pnl']:,.2f}")
+            if review.get("by_symbol"):
+                ticker = st.selectbox("Learning ticker", sorted(review["by_symbol"]), key="learning_ticker")
+                review = review["by_symbol"][ticker]
             st.write(review["recommendation"])
             st.caption(f"{review['trades']} closed trades across {review['sessions']} sessions · {review['test_sessions']} evaluation sessions")
             if review["cohorts"]:

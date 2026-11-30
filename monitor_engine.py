@@ -1,6 +1,7 @@
 """Monitoring lifecycle shared across worker polling cycles."""
 from __future__ import annotations
 
+from instrument_universe import FEATURES
 import hashlib
 from datetime import timedelta
 
@@ -125,6 +126,8 @@ def process_scan(journal, ctx, read, *, check_move=True):
     if display_plan(plan) or simulated_context(ctx, read):
         plan["demo"] = True
         return [], plan
+    flags = getattr(ctx, "monitor_features", FEATURES)
+    plan["monitor_features"] = list(flags)
     scope, symbol, now = plan_scope(plan), ctx.ticker, ctx.now
     market_open = session_state(now)["status"] == "OPEN"
     alerts = []
@@ -167,7 +170,7 @@ def process_scan(journal, ctx, read, *, check_move=True):
         alerts.append(move_alert)
 
     modes = plan.get("confirmation_modes") or {}
-    if modes.get("status") == "EARLY PAPER CANDIDATE":
+    if "paper" in flags and modes.get("status") == "EARLY PAPER CANDIDATE":
         early = {**plan, "status": "ENTER LONG" if plan["direction"] > 0 else "ENTER SHORT"}
         prior_early = journal.records(symbol, "early_paper_entry", scope=scope, limit=1)
         if not prior_early or now - utc(prior_early[0]["origin"]) >= ENTRY_COOLDOWN:
@@ -220,7 +223,8 @@ def process_scan(journal, ctx, read, *, check_move=True):
                 signal_bar = box["rejection_at"] if box else plan["bar"]
                 alert_id = event_id("entry", scope, symbol, signal_bar, plan["setup"])
                 is_entry = plan["status"] in ENTRY_STATES
-                payload = {"plan": strategy_record(candidate), "model": model, "decision_status": plan["status"]}
+                payload = {"plan": strategy_record(candidate), "model": model, "decision_status": plan["status"],
+                           "paper_only": "paper" in flags and "discord" not in flags}
                 inserted, reserved = journal.record_candidate(candidate_id, symbol, scope, now, payload,
                                                                alert_id=alert_id if is_entry else None,
                                                                cooldown=ENTRY_COOLDOWN)
@@ -272,11 +276,11 @@ def process_scan(journal, ctx, read, *, check_move=True):
         decision_id = event_id("decision", scope, symbol, now.isoformat(), fingerprint)
         payload = {**notification(plan), "semantic": semantic, "quality": reason_key}
         journal.insert(decision_id, symbol, "decision", scope, now, payload)
-    if plan.get("movement_v3"):
+    if ("history" in flags or "discord" in flags) and plan.get("movement_v3"):
         from v3_movement import enabled, record, scan_key, transition
         try:
             sig = plan["movement_v3"]
-            ident = record(journal, ctx, read, plan)
+            ident = record(journal, ctx, read, plan) if "history" in flags else None
             # Flow can arrive just after a completed price bar. Preserve its first
             # observation for research and still journal an updated lifecycle state.
             if ident is None and enabled("RECORD") and sig.get("price") is not None and sig.get("at"):

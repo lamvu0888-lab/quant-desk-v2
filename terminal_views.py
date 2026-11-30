@@ -1,6 +1,8 @@
 """Terminal views. Fetch only the feeds needed by the page on screen."""
 from __future__ import annotations
 
+from ticker_workspace import selectable_table
+from instrument_universe import is_security
 import json
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
@@ -65,6 +67,7 @@ class Desk:
     expiry_waiting: bool = False
     price_fallback: str | None = None
     schwab_store: object | None = None
+    ai_plans_enabled: bool = False
 
     def get(self, name, **params):
         params = {key: value for key, value in params.items() if value is not None}
@@ -104,9 +107,9 @@ class Desk:
         return self._quote_feed
 
     def schwab_feed(self, name, **params):
-        if self.preview or self.ticker != "SPX" or not self.schwab_store:
-            return Feed(error=FeedError("NOT CONFIGURED", "Configure Schwab for cash SPX in the private app settings."))
-        return self.schwab_store.get(name, paused=self.paused, **params)
+        if self.preview or not self.schwab_store:
+            return Feed(error=FeedError("NOT CONFIGURED", "Configure Schwab market data in the private app settings."))
+        return self.schwab_store.get(name, symbol=self.ticker, paused=self.paused, **params)
 
     @cached_property
     def schwab_quote(self):
@@ -171,7 +174,7 @@ class Desk:
     def history(self, daily=False, *, session=None, symbol=None):
         if not daily and session is None and symbol is None:
             return self._current_history
-        if self.price_provider == "Schwab" and symbol in (None, "SPX"):
+        if self.price_provider == "Schwab" and symbol in (None, self.ticker):
             if not daily and session in (None, self.session):
                 return self._current_history
             feed = self.schwab_feed("daily") if daily else self.schwab_feed("history", session=str(session))
@@ -318,12 +321,20 @@ def read_price(ctx):
 def route_price(ctx, preference):
     """Share Auto price selection between the dashboard and the Discord worker."""
     prices = read_price(ctx)
-    if preference == "Schwab" and ctx.ticker != "SPX":
-        preference = "Auto"
     if ctx.price_provider == "Schwab" and preference == "Auto" and not ctx.preview and not ctx.paused:
-        return route_schwab_spx(ctx, prices)
-    if (ctx.price_provider != "Webull" or preference != "Auto" or ctx.preview or ctx.paused or not ctx.store
+        return route_schwab(ctx, prices)
+    if (ctx.price_provider != "Webull" or preference != "Auto" or ctx.preview or ctx.paused
             or prices["bars_ready"]):
+        return ctx, prices
+    if ctx.schwab_store:
+        broker = replace(ctx, price_provider="Schwab")
+        candidate = read_price(broker)
+        _, closed = rth_bounds(ctx.session)
+        if candidate["bars_ready"] or (candidate["bars_usable"] and candidate["minute_close"] == closed
+                                       and broker.schwab_quote_state == "SESSION CLOSE"):
+            broker.price_fallback = f"Waiting for current Webull {ctx.ticker} candles."
+            return broker, candidate
+    if not ctx.store:
         return ctx, prices
     fallback = replace(ctx, price_provider="Tradytics")
     alternate = read_price(fallback)
@@ -344,7 +355,7 @@ def route_price(ctx, preference):
     return fallback, alternate
 
 
-def route_schwab_spx(ctx, prices):
+def route_schwab(ctx, prices):
     opened, closed = rth_bounds(ctx.session)
     regular = opened <= ctx.now < closed
     first_minute = regular and ctx.now < opened + MINUTE
@@ -361,7 +372,7 @@ def route_schwab_spx(ctx, prices):
             continue
         fallback = replace(ctx, price_provider=source)
         if source == "Webull" and fallback.webull_prices is None:
-            fallback.webull_prices = store.prices(["SPX"]).get("SPX")
+            fallback.webull_prices = store.prices([ctx.ticker]).get(ctx.ticker)
         alternate = read_price(fallback)
         if regular:
             valid = (alternate["bars_ready"] or first_minute) and fallback.chart_quote
@@ -382,7 +393,7 @@ def route_schwab_spx(ctx, prices):
                 reason = "Quote status · " + ctx.schwab_quote_state
             else:
                 reason = "Waiting for a current completed one-minute candle."
-            fallback.price_fallback = f"Schwab $SPX · {reason}"
+            fallback.price_fallback = f"Schwab {ctx.ticker} · {reason}"
             return fallback, alternate
     return ctx, prices
 
@@ -575,7 +586,7 @@ def price_panel(ctx, read):
                            "amplifier may extend it in either direction. See Dealer Positioning → Heat map for all levels.")
             if ctx.price_provider == "Schwab" and daily:
                 last = time_or_none(rows[-1]["time_utc"]).date() if rows else "—"
-                st.caption(f"Schwab $SPX · latest completed daily candle {last}")
+                st.caption(f"Schwab {ctx.ticker} · latest completed daily candle {last}")
             elif using_webull or ctx.price_provider == "Schwab":
                 close = read["minute_close"]
                 st.caption(f"{ctx.price_provider} · latest completed minute {et_time(close)} · {age_text(quote_age(close, ctx.now))} old.")
@@ -760,7 +771,11 @@ def overview_gamma(ctx, read, spot):
         panel_header("Nearest-expiry gamma exposure by strike", "gamma", "overview_0dte_gex",
                      f"{ctx.ticker} · 0DTE preferred · Net GEX")
         selected = None
-        for dte in range(0, 8):
+        from contract_sources import contract_expirations
+        from terminal_data import listed_dtes
+        listing = contract_expirations(ctx)
+        dtes = listed_dtes(listing, ctx.session) if first_listed_dte(listing, ctx.ticker, ctx.session, ctx.now) is not None else []
+        for dte in dtes[:3]:
             requested_expiry = expiration_date(ctx.session, dte)
             candidate_feed = ctx.get("exposure", symbol=ctx.ticker, greek="gamma",
                                      by="strike", expiry=requested_expiry)
@@ -1253,7 +1268,7 @@ def price_forecast_page(ctx):
         session = session_state(ctx.now)
         reasons = price_quote_issues(ctx, quote)
         if not read_price(ctx)["bars_ready"]:
-            reasons.append("Waiting for current completed Schwab SPX candles.")
+            reasons.append(f"Waiting for current completed Schwab {ctx.ticker} candles.")
         if len(candles) < 121:
             reasons.append("At least 121 completed one-minute candles are needed.")
     else:
@@ -1350,7 +1365,7 @@ def money_map(ctx):
     feeds = []
     pending = []
     if universe == "Watchlist":
-        value = st.text_input("Up to eight tickers, separated by commas", value="SPY, SPX, QQQ, NVDA, TSLA, AMD, AVGO, META",
+        value = st.text_input("Up to eight tickers, separated by commas", value=", ".join(st.session_state.get("desk_favorites", [ctx.ticker])[:8]),
                               max_chars=115, key="map_watchlist")
         try:
             tickers = list(dict.fromkeys(ticker_symbol(part) for part in value.split(",") if part.strip()))
@@ -1410,7 +1425,10 @@ def money_map(ctx):
     with st.expander("See the numbers"):
         data = [{"Name": row["label"], "Net premium": row["net"], "Total premium": row.get("gross"),
                  "Premium vs usual (×)": row.get("multiple")} for row in display]
-        table(data)
+        if universe == "Sectors":
+            table(data)
+        else:
+            selectable_table(data, "Name", "money_map_pick", 350)
         csv_export(data, ctx.title("money_map.csv"), "money_map_download")
 
 
@@ -1425,7 +1443,7 @@ def trade_plan(ctx):
     from contract_plan_view import contract_panel, pinned_positions, position_panel, rank_mode
     read = read_workspace(ctx)
     positions = pinned_positions(ctx, all_tracks=True)
-    mode = rank_mode() if not positions and v3_enabled("SELECTION", True) and ctx.ticker in ("SPY", "SPX", "QQQ") else None
+    mode = rank_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
     if positions:
         st.subheader("Manage open paper position")
@@ -1446,7 +1464,7 @@ def trade_plan(ctx):
     if decision.get("v3_input_issue"):
         st.caption(decision["v3_input_issue"])
     nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
-    journal_panel(ctx, shown)
+    journal_panel(ctx, shown, read=read)
     st.download_button("Download current trade plan (JSON)", json.dumps(shown, indent=2, allow_nan=False),
                        file_name=ctx.title("trade_plan_v26.json"), mime="application/json", key="qd25_plan_export")
     discord_history(ctx)
@@ -1583,9 +1601,9 @@ def scanner(ctx):
              "IV change (pts)": numeric(row.get("iv_change")), "Dark-pool value": numeric(row.get("dark_pool_value_usd"))}
             for row in result.rows]
     if rows:
-        table(rows, height=475)
+        selectable_table(rows, "Ticker", "scanner_pick",475)
         csv_export(rows, ctx.title("scan.csv"), "download_scan")
-        st.caption("Enter a ticker from the table in the symbol box to open its charts.")
+        st.caption("Select a row to use that ticker throughout the dashboard.")
     else:
         empty(result)
     if result.snapshot:
@@ -1690,7 +1708,7 @@ def replay_page(ctx):
     st.caption("Returns measure the underlying. Empty outcomes are outside the session, still forming, or missing a close.")
     if ctx.price_provider == "Schwab":
         close = utc(candles[-1]["time_utc"]) + MINUTE if candles else None
-        st.caption(f"Schwab cash SPX · latest completed minute {et_time(close)} · {bars.error or ''}")
+        st.caption(f"Schwab {ctx.ticker} · latest completed minute {et_time(close)} · {bars.error or ''}")
     else:
         feed_stamp("bars", bars, ctx)
 
@@ -1770,13 +1788,13 @@ def health_page(ctx):
                {"Source": "Webull", "Price": q.get("price"), "Quote time (ET)": et_time(q.get("price_time_utc")),
                 "Age": age_text(q.get("price_age_seconds")), "Status": webull_error.status if webull_error else webull_status,
                 "Note": q.get("price_kind", "")}]
-        if ctx.ticker == "SPX" and not ctx.preview:
+        if (ctx.schwab_store or ctx.ticker == "SPX") and not ctx.preview:
             sq, sb = ctx.schwab_quote, ctx.schwab_bars
             at = sq.obj.get("price_at")
             entitlement = {True: "Real-time", False: "Delayed"}.get(sq.obj.get("realtime"), "Unverified")
             comparison.append({"Source": "Schwab", "Price": sq.obj.get("price"), "Quote time (ET)": et_time(at),
                                "Age": age_text(quote_age(at, ctx.now)), "Status": ctx.schwab_quote_state,
-                               "Note": str(sq.error) if sq.error else f"Cash $SPX · {entitlement}"})
+                               "Note": str(sq.error) if sq.error else f"{ctx.ticker} · {entitlement}"})
             if ctx.schwab_store:
                 rows = sb.obj.get("candles", [])
                 last = utc(rows[-1]["time_utc"]) + MINUTE if rows else None
@@ -1785,7 +1803,7 @@ def health_page(ctx):
                     note = "Waiting for the first completed regular-session minute."
                 else:
                     note = "Latest completed regular-session minute " + et_time(last)
-                st.caption(f"Schwab $SPX candles · {note}" + (f" · {sb.error}" if sb.error else ""))
+                st.caption(f"Schwab {sq.obj.get('provider_symbol', ctx.ticker)} candles · {note}" + (f" · {sb.error}" if sb.error else ""))
         table(comparison, height=147 if len(comparison) > 2 else 112)
         if trad_age is not None and q.get("price_age_seconds") is not None:
             difference = trad_age - q["price_age_seconds"]

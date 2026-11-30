@@ -215,9 +215,10 @@ def test_missing_bars_and_normal_first_minute():
     idx = IndexFeeds(DEMO_AT, bars=[])
     ctx = Desk("SPX", DEMO_AT, DemoStore("SPX"), False, False, None, True, "Schwab", schwab_store=idx)
     assert route_price(ctx, "Auto")[0].price_provider == "Tradytics"
-    for symbol in ("SPY", "QQQ", "NDX"):
+    for symbol in ("SPY", "QQQ"):
         assert price_source(symbol, "Auto", True, True) == price_source(symbol, "Auto", True, False)
-        assert price_source(symbol, "Schwab", True, True) == price_source(symbol, "Auto", True, False)
+        assert price_source(symbol, "Schwab", True, True) == "Schwab"
+    assert price_source("NDX", "Auto", True, True) == "Schwab"
     assert price_source("SPX", "Auto", True, False) == "Webull"
 
 

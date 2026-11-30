@@ -26,7 +26,7 @@ def activity(bars_payload, footprint_payload, contract, now, day):
             continue
         if row.get("forming") or row.get("closed") is False:
             continue
-        prices[stamp] = positive(row.get("close"))
+        prices[stamp] = {key: positive(row.get(key)) for key in ("open", "high", "low", "close")}
         bars[stamp] = number(row.get('volume'), 'futures contracts', minimum=0)
     delta = {}
     if footprint_payload is not None and reported_delay(footprint_payload, contract) == 0:
@@ -44,7 +44,7 @@ def activity(bars_payload, footprint_payload, contract, now, day):
         if stamp in delta:
             cumulative += delta[stamp]
         points.append({'time': (stamp + timedelta(minutes=1)).isoformat(), 'volume': volume,
-                       'close': prices[stamp], 'delta': delta.get(stamp), 'cvd': cumulative if stamp in delta else None})
+                       **prices[stamp], 'delta': delta.get(stamp), 'cvd': cumulative if stamp in delta else None})
         previous = stamp
     return points
 

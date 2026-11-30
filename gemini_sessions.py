@@ -45,8 +45,8 @@ def session_context(symbol, now, webull, schwab):
         ticker = "SPY" if symbol == "SPX" and name != "RTH" else symbol
         stats = {}
         source = "Webull"
-        if name == "RTH" and symbol == "SPX" and schwab:
-            feed = schwab.get("history", session=str(prior))
+        if name == "RTH" and schwab:
+            feed = schwab.get("history", session=str(prior), symbol=symbol)
             stats = summarize(feed.obj.get("candles", []), start, end, FIVE/5)
             if stats["bars"] == stats["expected"]:
                 source = "Schwab"

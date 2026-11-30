@@ -1,6 +1,7 @@
 """Quote-anchored option valuation for paper scenarios and execution costs."""
 from __future__ import annotations
 
+from instrument_universe import OCC, root_matches
 import re
 from dataclasses import dataclass
 
@@ -49,7 +50,7 @@ def quoted_legs(rows, symbol, expiry, asof, *, session_time=None):
         if row.get("symbol") not in (None, symbol) or row.get("expiry") != expiry or row.get("standard") is False:
             continue
         contract = str(row.get("contract") or "").replace(" ", "").upper()
-        match = re.fullmatch(r"([A-Z][A-Z0-9.]{0,11})(\d{6})([CP])(\d{8})", contract)
+        match = OCC.fullmatch(contract)
         right = row.get("type")
         strike, bid, ask = (positive(row.get(key)) for key in ("strike", "bid", "ask"))
         iv, stamp = iv_value(row.get("iv")), time_or_none(row.get("updated_at"))
@@ -60,7 +61,7 @@ def quoted_legs(rows, symbol, expiry, asof, *, session_time=None):
         if not 0 <= (asof - stamp).total_seconds() <= 120:
             continue
         root = match[1]
-        if root not in ({symbol, "SPXW", "SPXO"} if symbol == "SPX" else {symbol}):
+        if not root_matches(root, symbol, row):
             continue
         explicit = time_or_none(row.get("expiry_utc") or row.get("expiration_time"))
         if explicit and explicit.astimezone(ET).date() != day:
@@ -72,10 +73,13 @@ def quoted_legs(rows, symbol, expiry, asof, *, session_time=None):
         expires = explicit or bounds[1]
         if expires <= (session_time or asof):
             continue
-        multiplier = positive(row.get("multiplier")) if row.get("multiplier") is not None else 100.
-        if multiplier != 100:
+        try:
+            from v3_options import contract_spec
+            spec = contract_spec(row, symbol)
+            multiplier = spec.multiplier
+        except (ValueError, TypeError):
             continue
-        accepted[contract] = OptionLeg(contract, right, strike, bid, ask, iv, multiplier, expires.isoformat())
+        accepted[contract] = OptionLeg(contract, right, strike, bid, ask, iv, multiplier, min(expires,spec.expires).isoformat())
     return sorted(accepted.values(), key=lambda leg: (leg.right, leg.strike, leg.contract))
 
 

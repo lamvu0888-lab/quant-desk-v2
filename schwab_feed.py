@@ -1,4 +1,7 @@
-"""Read-only cash SPX quotes and candles from Schwab Market Data Production."""
+"""Identity-checked underlying quotes and candles from Schwab Market Data Production."""
+from collections import OrderedDict
+from threading import Lock
+from instrument_universe import INDEX_SYMBOLS, is_security
 from datetime import datetime, timedelta, timezone
 import time
 
@@ -40,14 +43,21 @@ def quote_status(feed, now, paused=False):
     return "SESSION CLOSE" if at >= closed - 2 * MINUTE else "AGED"
 
 
-def normalize_quote(body, now):
-    obj = body.get(SYMBOL)
-    if (not isinstance(obj, dict) or obj.get("assetMainType") != "INDEX"
-            or obj.get("symbol", SYMBOL) != SYMBOL):
-        raise FeedError("SYMBOL UNAVAILABLE", "Schwab did not return the cash $SPX index.")
+def broker_symbol(symbol):
+    if not is_security(symbol):
+        raise FeedError("UNSUPPORTED", "This asset does not have a Schwab underlying route.")
+    return "$" + symbol if symbol in INDEX_SYMBOLS else symbol
+
+
+def normalize_quote(body, now, symbol="SPX"):
+    requested = broker_symbol(symbol)
+    obj = body.get(requested)
+    if (not isinstance(obj, dict) or obj.get("assetMainType") not in (("INDEX",) if symbol in INDEX_SYMBOLS else ("EQUITY","ETF","MUTUAL_FUND"))
+            or obj.get("symbol", requested) != requested):
+        raise FeedError("SYMBOL UNAVAILABLE", f"Schwab did not return the requested {requested} asset.")
     raw = obj.get("quote")
     if not isinstance(raw, dict) or positive(raw.get("lastPrice")) is None:
-        raise FeedError("NO QUOTE", "Schwab returned no cash index level.")
+        raise FeedError("NO QUOTE", f"Schwab returned no last price for {symbol}.")
     # A recently received response or a newer quote update cannot refresh an old last price.
     stamp = time_or_none(raw["tradeTime"]) if positive(raw.get("tradeTime")) else None
     if stamp is None and positive(raw.get("quoteTime")):
@@ -56,25 +66,28 @@ def normalize_quote(body, now):
     price, previous = positive(raw["lastPrice"]), positive(raw.get("closePrice"))
     realtime = obj.get("realtime") if isinstance(obj.get("realtime"), bool) else None
     change = numeric(raw.get("netPercentChange"))
-    quote = {"symbol": "SPX", "name": "S&P 500", "price": price, "price_at": stamp,
+    quote = {"symbol": symbol, "provider_symbol": requested, "name": (obj.get("reference") or {}).get("description") or symbol, "asset_type": obj["assetMainType"], "price": price, "price_at": stamp,
              "previous_close": previous, "realtime": realtime,
              "change_pct": change if change is not None else (100 * (price / previous - 1) if previous else None)}
-    return Snapshot(quote, {"symbol": "SPX", "source": "Schwab"}, now)
+    return Snapshot(quote, {"symbol": symbol, "source": "Schwab"}, now)
 
 
-def normalize_history(body, now, *, daily=False):
+def normalize_history(body, now, *, daily=False, symbol="SPX"):
+    requested = broker_symbol(symbol)
     identity = body.get("symbol")
-    if (identity != SYMBOL and not (identity == "SPX" and body.get("isIndex") is True)) or body.get("isIndex") is False:
-        raise FeedError("SYMBOL UNAVAILABLE", "Schwab history did not identify the requested cash $SPX series.")
+    index = symbol in INDEX_SYMBOLS
+    if ((identity != requested and not (index and identity == symbol and body.get("isIndex") is True))
+            or body.get("isIndex") is not None and body["isIndex"] != index):
+        raise FeedError("SYMBOL UNAVAILABLE", f"Schwab history did not identify the requested {requested} series.")
     if body.get("realtime") is False or (numeric(body.get("delay_minutes")) or 0) > 0:
-        raise FeedError("DELAYED", "Schwab marked the cash SPX history as delayed.")
+        raise FeedError("DELAYED", f"Schwab marked {symbol} history as delayed.")
     raw = body.get("candles")
     if not isinstance(raw, list) or body.get("empty") is True or not raw:
-        raise FeedError("NO CANDLES", "Schwab returned no cash $SPX candles for this request.", 15)
-    rows = [{**r, "symbol": "SPX", "time": r.get("datetime")} for r in raw
-            if isinstance(r, dict) and r.get("symbol", SYMBOL) == SYMBOL]
-    meta = {"symbol": "SPX", "source": "Schwab"}
-    return price_bars(Feed(Snapshot(rows, meta, now)), "SPX", now, daily=daily)
+        raise FeedError("NO CANDLES", f"Schwab returned no {symbol} candles for this request.", 15)
+    rows = [{**r, "symbol": symbol, "time": r.get("datetime")} for r in raw
+            if isinstance(r, dict) and r.get("symbol", requested) == requested]
+    meta = {"symbol": symbol, "source": "Schwab"}
+    return price_bars(Feed(Snapshot(rows, meta, now)), symbol, now, daily=daily)
 
 
 class SchwabMarketData:
@@ -85,8 +98,9 @@ class SchwabMarketData:
         self.tokens = tokens
         from schwab_futures import SampledFutures
         self._futures = SampledFutures()
-        self._history = []
-        self._full_read = 0
+        self._history = OrderedDict()
+        self._state_lock = Lock()
+        self._cooldown_until = 0.
 
     @staticmethod
     def refresh_delay(seconds):
@@ -94,6 +108,10 @@ class SchwabMarketData:
         return seconds
 
     def _get(self, endpoint, params):
+        with self._state_lock:
+            remaining = self._cooldown_until - time.monotonic()
+        if remaining > 0:
+            raise FeedError("COOLDOWN", "Schwab market data is rate limited.", remaining)
         token = self.tokens.access_token()
         for attempt in range(2):
             try:
@@ -111,7 +129,10 @@ class SchwabMarketData:
             raise FeedError("ACCESS DENIED", "Check Schwab Market Data Production access and index entitlements.", 60)
         if response.status_code == 429:
             wait = numeric(response.headers.get("Retry-After"))
-            raise FeedError("COOLDOWN", "Schwab market data is rate limited.", max(5, wait or 60))
+            delay = max(5, wait or 60)
+            with self._state_lock:
+                self._cooldown_until = max(self._cooldown_until, time.monotonic()+delay)
+            raise FeedError("COOLDOWN", "Schwab market data is rate limited.", delay)
         if response.status_code != 200:
             raise FeedError("UNAVAILABLE", f"Schwab market data returned HTTP {response.status_code}.")
         try:
@@ -123,6 +144,37 @@ class SchwabMarketData:
         return body
 
     def get(self, name, *, session=None, symbol=None, expiry=None, right=None):
+        if name == "paper_option_quotes":
+            from instrument_universe import OCC
+            codes = symbol.split(",")
+            if not 1 <= len(codes) <= 20 or not all(OCC.fullmatch(code) for code in codes):
+                raise FeedError("INVALID CONTRACT", "Invalid batch of option identifiers.")
+            padded = [code[:-15].ljust(6) + code[-15:] for code in codes]
+            payload = self._get("/quotes", {"symbols": ",".join(padded), "fields":"quote"})
+            seen = datetime.now(UTC)
+            entries = []
+            for key, record in payload.items():
+                code = str(key).replace(" ", "")
+                if (code not in codes or not isinstance(record, dict) or record.get("assetMainType") != "OPTION"
+                        or record.get("realtime") is not True or str(record.get("symbol",key)).replace(" ","") != code):
+                    continue
+                quote = record.get("quote") or {}
+                stamp = time_or_none(quote.get("quoteTime"))
+                if stamp:
+                    entries.append(dict(contract=code, at=stamp, bid=positive(quote.get("bidPrice")),
+                                        ask=positive(quote.get("askPrice")), bid_size=numeric(quote.get("bidSize")),
+                                        ask_size=numeric(quote.get("askSize"))))
+            return Snapshot(entries, {"source":"Schwab","delay_minutes":0}, seen)
+        if name == "instrument_search":
+            body = self._get("/instruments", {"symbol": symbol, "projection": "desc-search"})
+            matches = {}
+            for row in body.get("instruments") or []:
+                code = row.get("symbol") if isinstance(row, dict) else None
+                if isinstance(code, str) and code.startswith("$") and code[1:] in INDEX_SYMBOLS:
+                    code = code[1:]
+                if is_security(code) and row.get("assetType") in ("EQUITY","ETF","INDEX"):
+                    matches[code] = dict(symbol=code,name=str(row.get("description") or code))
+            return Snapshot(list(matches.values())[:12], {"source":"Schwab","query":symbol},datetime.now(UTC))
         if name == "futures_proxy":
             raw = self._get("/quotes", {"symbols": "/ES,/MES", "fields": "quote,reference"})
             received = datetime.now(UTC)
@@ -131,16 +183,20 @@ class SchwabMarketData:
         if name in ("option_expirations", "option_chain"):
             from contract_sources import read_schwab_contracts
             return read_schwab_contracts(self,name,symbol,expiry,right)
+        symbol = symbol or "SPX"
+        requested = broker_symbol(symbol)
         if name == "quote":
-            raw = self._get("/quotes", {"symbols": SYMBOL, "fields": "quote"})
-            return normalize_quote(raw, datetime.now(UTC))
+            raw = self._get("/quotes", {"symbols": requested, "fields": "quote"})
+            return normalize_quote(raw, datetime.now(UTC), symbol)
         if name not in {"history", "daily"}:
             raise ValueError("Unknown Schwab market-data feed")
         now = datetime.now(UTC)
-        params = {"symbol": SYMBOL, "frequency": 1, "needExtendedHoursData": "false"}
+        params = {"symbol": requested, "frequency": 1, "needExtendedHoursData": "false"}
         daily = name == "daily"
         rolling = not daily and session is None
-        incremental = rolling and bool(self._history) and time.monotonic() - self._full_read < 1800
+        with self._state_lock:
+            history, full_read = self._history.get(symbol, ([], 0))
+        incremental = rolling and bool(history) and time.monotonic() - full_read < 1800
         if daily:
             params.update(periodType="year", period=1, frequencyType="daily")
         else:
@@ -153,27 +209,33 @@ class SchwabMarketData:
                 end = now
                 start = now - timedelta(days=8)
                 if incremental:
-                    start = max(start, time_or_none(self._history[-1]["time_utc"]) - 2 * MINUTE)
+                    start = max(start, time_or_none(history[-1]["time_utc"]) - 2 * MINUTE)
             params.update(periodType="day", frequencyType="minute",
                           startDate=int(start.timestamp() * 1000), endDate=int(end.timestamp() * 1000))
         raw = self._get("/pricehistory", params)
         received = datetime.now(UTC)
-        rows = normalize_history(raw, received, daily=daily)
+        rows = normalize_history(raw, received, daily=daily, symbol=symbol)
         if not daily:
             rows = [r for r in rows if start <= time_or_none(r["time_utc"]) < end]
         if rolling:
             if incremental:
                 cutoff = (now - timedelta(days=8)).isoformat()
-                merged = {r["time_utc"]: r for r in self._history if r["time_utc"] >= cutoff}
+                merged = {r["time_utc"]: r for r in history if r["time_utc"] >= cutoff}
                 merged.update((r["time_utc"], r) for r in rows)
                 rows = [merged[t] for t in sorted(merged)]
             else:
-                self._full_read = time.monotonic()
-            self._history = rows
-        return Snapshot({"candles": rows}, {"symbol": "SPX", "source": "Schwab", "session": session}, received)
+                full_read = time.monotonic()
+            with self._state_lock:
+                self._history[symbol] = rows, full_read
+                self._history.move_to_end(symbol)
+                if len(self._history) > 32:
+                    self._history.popitem(last=False)
+        return Snapshot({"candles": rows}, {"symbol": symbol, "source": "Schwab", "session": session}, received)
 
 
 def cadence(name, snapshot):
+    if name == "instrument_search":
+        return 3600
     if name == "futures_proxy":
         return 3 if session_state(snapshot.received_at)["status"] == "OPEN" else 60
     if name in ("daily", "option_expirations") or snapshot.meta.get("session"):
@@ -181,7 +243,7 @@ def cadence(name, snapshot):
     state = session_state(snapshot.received_at)
     opened = time_or_none(state["open_utc"])
     if state["status"] == "OPEN" or (opened and 0 <= (opened - snapshot.received_at).total_seconds() <= 60):
-        return 5 if name == "quote" else 15
+        return 5 if name in ("quote", "paper_option_quotes") else 15
     return 60
 
 

@@ -4,7 +4,7 @@ from bisect import bisect_left
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
-import re
+from instrument_universe import OCC
 
 import numpy as np
 
@@ -12,13 +12,19 @@ from terminal_data import positive
 from v3_options import YEAR, calibrated_iv, contract_spec, value
 
 
-def source_spec(code):
-    match=re.fullmatch(r"(SPY|QQQ|SPXW|SPXO|SPX)(\d{6})([CP])(\d{8})",code)
+def source_spec(code, metadata=None):
+    match=OCC.fullmatch(code)
     if not match:
         return None
-    symbol="SPX" if match[1].startswith("SPX") else match[1]
-    return contract_spec(dict(contract=code,symbol=symbol,expiry=datetime.strptime(match[2],"%y%m%d").date().isoformat(),
-                              type="call" if match[3]=="C" else "put",strike=int(match[4])/1000),symbol)
+    symbol="SPX" if match[1] in ("SPX","SPXO","SPXW") else match[1]
+    metadata = metadata if isinstance(metadata, dict) else {}
+    symbol = metadata.get("symbol", symbol)
+    try:
+        return contract_spec({**metadata, "contract": code, "symbol": symbol,
+                              "expiry": datetime.strptime(match[2], "%y%m%d").date().isoformat(),
+                              "type": "call" if match[3] == "C" else "put", "strike": int(match[4])/1000}, symbol)
+    except (TypeError, ValueError):
+        return None
 
 
 def read_pairs(folder):
@@ -46,7 +52,7 @@ def read_pairs(folder):
         if elapsed<=10 and data[i].get("pairs")==data[j].get("pairs")==1:
             for side in ("call","put"):
                 code=starts[0].get(side)
-                spec=source_spec(code) if isinstance(code,str) else None
+                spec=source_spec(code, starts[0].get(side+"_metadata")) if isinstance(code,str) else None
                 mid=positive(data[i].get(side+"_mid")); next_mid=positive(data[j].get(side+"_mid"))
                 spot=positive(data[i].get("spot")); next_spot=positive(data[j].get("spot"))
                 if not (spec and mid and next_mid and spot and next_spot and stamps[j]<min(spec.last_trade,spec.expires)):
