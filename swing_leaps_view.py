@@ -9,6 +9,13 @@ import streamlit as st
 
 from swing_leaps import AI, SCAN, SYMBOL, after_close, scan
 from tradytics_feed import FeedError
+from market_session import ET
+from terminal_data import time_or_none
+
+
+def eastern_time(value):
+    at=time_or_none(value)
+    return at.astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p %Z") if at else ""
 
 
 def read_connection(dsn,path):
@@ -60,7 +67,7 @@ def decisions_panel(dsn,path,session,mode):
         return
     st.dataframe([{"Ticker":p["symbol"],"Paper book":p["variant"],"Decision":p["result"],
                    "Why":p["reason"] + (f" ({p['catalyst']})" if p.get("catalyst") else ""),
-                   "Last change (UTC)":p["evaluated"],"Simulated share fill":p.get("share_entry"),
+                   "Last change (ET)":eastern_time(p["evaluated"]),"Simulated share fill":p.get("share_entry"),
                    "Observed entry bar open":p.get("entry_open"),"LEAPS contract":p.get("option_code"),
                    "LEAPS check":p.get("option_check")} for p in records],hide_index=True,width="stretch")
 
@@ -97,11 +104,13 @@ def detail(p):
     st.caption(f"Upcoming earnings from scan: {p['earnings'] or 'not listed'}. The paper worker checks the calendar separately.")
     st.caption("Relative strength compares one-month return against SPY and available sector peers. Flow and dark-pool activity are context, not entry triggers.")
     if p.get("signals"):
-        st.dataframe(p["signals"],hide_index=True,width="stretch")
+        st.dataframe([{"Signal time (ET)":eastern_time(item.get("time")),
+                       "Side":item.get("side"),"Pattern":item.get("pattern")}
+                      for item in p["signals"]],hide_index=True,width="stretch")
     elif p.get("signals_status","available")!="available":
         st.caption("Tradytics signal coverage unavailable for this scan.")
     if p["news"]:
-        st.dataframe([{"Published (UTC)":n["time"],"Catalyst":n["category"],"Headline":n["title"],"Publisher":n["source"],
+        st.dataframe([{"Published (ET)":eastern_time(n["time"]),"Catalyst":n["category"],"Headline":n["title"],"Publisher":n["source"],
                        "Original":n["url"]} for n in p["news"]],hide_index=True,width="stretch",
                        column_config={"Original":st.column_config.LinkColumn("Original")})
     else:
@@ -189,7 +198,7 @@ def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,public_s
     st.caption(f"Screener session: {batch['session']} Â· {batch['screened']} rows checked")
     candidates=[p for p in batch["candidates"] if p["mode"]==mode]
     if not preview and batch.get("created"):
-        st.caption(f"Saved scan time (UTC): {batch['created']}")
+        st.caption(f"Saved scan time (ET): {eastern_time(batch['created'])}")
     if not candidates:
         st.info("No eligible setups for this horizon. No trade is a valid outcome.")
         if batch.get("facts") and (preview or not public_saved):
@@ -254,7 +263,10 @@ def paper_view(connect,symbol=None,*,preview=False):
                     st.caption(f"{mode} Â· {version}: {len(group)} entries; {len(closed)} share exits"
                                +(f", average share return {sum(closed)/len(closed):+.2f}%" if closed else "")
                                +(f"; {len(option)} matched option exits, average {sum(option)/len(option):+.2f}%" if option else ""))
-        st.dataframe([{"Ticker":p["symbol"],"Book":p["mode"],"Rule set":p["variant"],"State":p["state"],"Entry (UTC)":p["opened"],
-            "Shares entry":p["share_entry"],"Shares exit":p.get("share_exit"),"Shares return %":p.get("share_return_pct"),
-            "Option":p.get("option_code"),"Option net P/L":p.get("option_pnl"),"Exit reason":p.get("exit_reason")}
+        st.dataframe([{"Ticker":p["symbol"],"Book":p["mode"],"Rule set":p["variant"],"State":p["state"],"Share entry time (ET)":eastern_time(p["opened"]),
+            "Shares entry":p["share_entry"],"Share exit time (ET)":eastern_time(p.get("share_closed")),
+            "Shares exit":p.get("share_exit"),"Shares return %":p.get("share_return_pct"),
+            "Option":p.get("option_code"),"Option entry time (ET)":eastern_time(p.get("option_opened")),
+            "Option exit time (ET)":eastern_time(p.get("option_closed")),
+            "Option net P/L":p.get("option_pnl"),"Exit reason":p.get("exit_reason")}
             for p in sorted(records,key=lambda p:p["opened"],reverse=True)[:200]],hide_index=True,width="stretch")
