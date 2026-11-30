@@ -145,8 +145,7 @@ def test_ui_two_pages_preview(monkeypatch):
     assert any(x.label=="Swing & LEAPS paper experiments" for x in app.expander)
 
 
-def test_saved_research_owner_gate(tmp_path):
-    import hashlib
+def test_public_saved_research_without_unlock_or_vendor_payload(tmp_path):
     from streamlit.testing.v1 import AppTest
     from swing_leaps_view import demo
 
@@ -154,25 +153,18 @@ def test_saved_research_owner_gate(tmp_path):
     book=q.Book(j)
     book.start()
     scan={**demo(),"session":str(DAY)}
-    j.insert("owner-only","DESK",q.SCAN,str(DAY),CLOSE,scan)
+    scan["candidates"][0].update(news=[dict(title="Do not republish vendor headline", category="Regulatory/legal")],
+                                signals=[dict(label="Do not republish vendor signal")])
+    j.insert("published-summary","DESK",q.SCAN,str(DAY),CLOSE,scan)
     record=dict(symbol="DEMO",mode="Swing",variant="Baseline",session="2026-12-01",
                 evaluated=ENTRY.isoformat(),result="Entered",reason="Confirmed test fill",share_entry=102)
-    book.write_decisions([("owner-only",str(DAY),record)])
+    book.write_decisions([("published-summary",str(DAY),record)])
 
-    code="test-code-not-used-in-production-0123456789"
-    digest=hashlib.sha256(code.encode()).hexdigest()
     app=AppTest.from_string("from swing_leaps_view import workspace\n"
-        +f"workspace('DEMO',False,False,None,'',{str(j.path)!r},saved_only=True,owner_digest={digest!r})").run()
-    assert not app.exception
-    assert not app.dataframe and not app.subheader
-    app.text_input[0].set_value("wrong")
-    app.button[0].click().run()
-    assert app.error and not app.dataframe
-    app.text_input[0].set_value(code)
-    app.button[0].click().run()
+        +f"workspace('DEMO',False,False,None,'',{str(j.path)!r},public_saved=True,private_live=True)").run()
     assert not app.exception
     assert any("Paper entry decisions" in heading.value for heading in app.subheader)
     assert any("Decision" in table.value and "Entered" in table.value["Decision"].values for table in app.dataframe)
-    assert not app.radio
-    app.button(key="swing_lock").click().run()
-    assert not app.exception and not app.dataframe and app.text_input
+    assert any("Regulatory/legal" in caption.value for caption in app.caption)
+    assert not any("Do not republish" in table.value.to_string() for table in app.dataframe)
+    assert not app.radio and not app.text_input and not app.button
