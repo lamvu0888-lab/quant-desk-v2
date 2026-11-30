@@ -8,8 +8,9 @@ The optional background lane lives in the existing Render Paper worker.
 ## Try it before enabling the worker
 
 In Quant Desk choose Workspace -> Swing & LEAPS and Workspace mode -> Preview.
-The Paper Trading workspace also shows the new experiment section in Preview.
-Both are available without provider keys. Preview does not write results.
+The standalone Paper Trading app (entry point: paper_dashboard.py) shows the
+experiment section in demo mode. The main dashboard no longer duplicates the
+Paper Trading navigation. Both previews are available without provider keys. Preview does not write results.
 
 ## Private deployment
 

@@ -220,16 +220,23 @@ def test_webull_gap_falls_back_to_same_symbols_schwab_quote_and_history():
     assert selected.ticker == "AMD" and selected.price_provider == "Schwab" and prices["bars_ready"]
 
 
-def test_paper_workspace_filters_positions_history_and_learning_together():
+def test_removed_paper_page_restores_overview():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "terminal.py", default_timeout=20)
     app.session_state["desk_page"] = "Paper Trading"
     app.session_state["desk_mode"] = "Preview"
     app.run()
-    assert app.toggle(key="show_paper_ledger").value is False
-    app.toggle(key="show_paper_ledger").set_value(True).run()
+    assert not app.exception
+    workspace = app.selectbox(key="desk_page")
+    assert workspace.value == "Overview" and "Paper Trading" not in workspace.options
+
+
+def test_paper_view_filters_positions_history_and_learning_together():
     for symbol in ("SPY", "SPX", "AMD"):
-        app.text_input(key="desk_symbol_input").set_value(symbol)
-        app.button(key="FormSubmitter:command_symbol-Open").click().run()
+        app = AppTest.from_string(
+            f"from paper_dashboard import dashboard\ndashboard({symbol!r}, preview=True)", default_timeout=20
+        ).run()
+        assert app.toggle(key="show_paper_ledger").value is False
+        app.toggle(key="show_paper_ledger").set_value(True).run()
         assert not app.exception and app.subheader[0].value == f"{symbol} Paper Trading"
         displayed = [df.value for df in app.dataframe if "Ticker" in df.value.columns]
         if symbol == "AMD":
