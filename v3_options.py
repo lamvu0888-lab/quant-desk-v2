@@ -60,6 +60,13 @@ def contract_spec(row, symbol):
     if root=="SPXW":
         return Spec(code,strike,right,False,closed,closed,"PM · cash settlement",int(multiplier))
     style = (row.get("exercise_style") or "").upper()
+    if symbol == "XSP":
+        # Cboe XSP specification: standard and weekly series are PM cash-settled.
+        settlement = (row.get("settlement_type") or "").upper()
+        if (root != "XSP" or not standard_lot or multiplier != 100 or style not in ("", "E", "EUROPEAN")
+                or settlement not in ("", "P", "PM")):
+            raise ValueError("Unverified or inconsistent XSP contract specifications")
+        return Spec(code,strike,right,False,closed,closed,"PM · cash settlement",int(multiplier))
     if symbol in INDEX_SYMBOLS:
         settlement = (row.get("settlement_type") or "").upper()
         if settlement not in ("P","PM") or style not in ("E","EUROPEAN"):

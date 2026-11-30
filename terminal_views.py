@@ -196,10 +196,14 @@ class Desk:
     def option_max_age(self):
         return min(120, self.webull_store.settings.option_max_age) if self.webull_store else 120
 
-    def option_chain(self, expiry, *, provider=None, right=None, near=True):
-        spot = positive(self.quote().get("price"))
+    def option_chain(self, expiry, *, provider=None, right=None, near=True, browse=False):
+        if browse and self.ticker == "XSP":
+            spot = self.chart_quote["price"] if self.chart_quote else None
+        else:
+            spot = positive(self.quote().get("price"))
         if provider == "Webull" or (provider is None and expiry and self.has_webull_options):
-            feed = self.webull_store.options(self.ticker, expiry, spot, self.now, paused=self.paused) if self.has_webull_options else Feed()
+            feed = self.webull_store.options(self.ticker, expiry, spot, self.now, paused=self.paused,
+                                             **({"browse": True} if browse and self.ticker == "XSP" else {})) if self.has_webull_options else Feed()
             return feed, "Webull"
         # Stable query bounds preserve the cache while price moves within a small range.
         anchor = None
