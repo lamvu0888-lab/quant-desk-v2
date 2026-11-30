@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from data_utils import utc
+from structural_risk import entry_structure
 from desk_analytics import FIVE_MINUTES, MINUTE, candles_on, flow_read
 from ema_trend import EMA_LABEL, EMA_PULLBACK, ema_timing
 from movement_detector import (MIN_ENTRY_SCORE, MIN_RELATIVE_VOLUME, SETUP_ORDER,
@@ -67,7 +68,7 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
     prior_trend = ema_timing(history[:-1], FIVE_MINUTES)["direction"] if len(bars5) >= 2 else 0
     break_dir, break_level, break_at = range_break(bars5, noise)
     movement = price_movement(bars5, history, trend, prior_trend, atr, noise, regime.get("label"), break_dir, break_level)
-    box = range_context(bars5, bars3, bars1, atr, noise) if not movement["released"] else None
+    box = range_context(bars5, bars3, bars1, atr, noise, regime.get("label"), movement["accelerating"]) if not movement["released"] else None
     flow_confirmation = signed_flow_confirmation(flow_rows if flow_usable else [], flow, trend, stamp5)
     levels_by_name = {level.label: level.price for level in levels}
     hi, lo = levels_by_name.get("Range high"), levels_by_name.get("Range low")
@@ -212,9 +213,14 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
     # Pending geometry is anchored to the trigger plus its confirmation buffer.
     # Confirmed geometry uses a fresh quote and a distinct protective stop.
     entry = (spot or price) if confirmed else trigger + trend * noise
-    recent_swing = min(row["low"] for row in bars1[-3:]) if trend > 0 else max(row["high"] for row in bars1[-3:])
     invalidation = trigger
-    stop = (min(recent_swing, invalidation) if trend > 0 else max(recent_swing, invalidation)) - trend * max(noise, .13 * atr)
+    structure = entry_structure(setup, trend, trigger, bars1, bars3, atr, regime.get("label"), movement["accelerating"])
+    if not structure:
+        result.update(setup=setup, trigger=trigger)
+        missing.append("Waiting for a confirmed favorable swing to define the structural stop.")
+        return result
+    result["structural_risk"] = structure
+    stop = structure["stop"]
     entry, invalidation, stop, trigger = (round(value, 2) for value in (entry, invalidation, stop, trigger))
     risk = trend * (entry - stop)
     result.update(setup=setup, entry=entry, trigger=trigger, invalidation=invalidation, stop=stop,
@@ -329,7 +335,7 @@ def paper_outcome(plan, candles, now):
             touched_first = True
         else:
             touched_first |= direction * (favorable - plan["tp1"]) >= 0
-            if direction * (bar["close"] - plan["invalidation"]) < 0:
+            if not plan.get("structural_risk") and direction * (bar["close"] - plan["invalidation"]) < 0:
                 state, exit_price = "INVALIDATED", bar["close"]
             elif opened + MINUTE == deadline:
                 state, exit_price = "TIME LIMIT", bar["close"]

@@ -156,7 +156,9 @@ class WebullSDKAdapter:
         self._renew_at = self._next_check()
 
     def _next_check(self):
-        remaining = float("inf")
+        # Some accounts return a duration without an absolute expiry. Periodically
+        # revalidate the shared token through the existing serialized, read-only path.
+        remaining = 3600
         if self._auth.expires:
             remaining = max(60, (self._auth.expires - datetime.now(UTC)).total_seconds() - 300)
         return time.monotonic() + remaining

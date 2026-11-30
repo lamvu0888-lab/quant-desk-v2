@@ -41,25 +41,27 @@ def approved_series(trade, now):
     return spec, None
 
 
-def new_fill_quantity(row, quote, remaining_risk, budget, fee, premium_stop):
+def new_fill_quantity(row, quote, remaining_risk, budget, fee):
     ask = quote["ask"]
     if not ask or ask > row["ask"] or quote["bid"] <= 0:
         return 0
     amount = row["quantity"]
-    per_stop = max(ask * 100 * premium_stop, (ask - (positive(row.get("stop_premium")) or 0)) * 100) + fee * 2
+    per_stop = positive(row.get("risk_per_contract"))
+    if not per_stop:
+        return 0
     qty = min(amount, floor(budget / (ask * 100 + fee)), floor(max(0., remaining_risk) / per_stop))
     visible = quote.get("ask_size")
     return min(qty, floor(visible) if visible is not None else 1)
 
 
-def open_risk(trade, premium_stop, fee):
+def open_risk(trade, fee):
     """Remaining distance from the current mark to the protected stop, with entry and exit fees."""
     if trade.get("state") != "OPEN":
         return 0.
     rec = trade["plan"].get("contract_recommendation") or {}
     ranked = rec.get("selected") or {}
     entry = trade["entry_ask"]
-    stop = min(entry * (1 - premium_stop), positive(ranked.get("stop_premium")) or entry)
+    stop = max(0., numeric(trade.get("stressed_fill_bid", ranked.get("stressed_stop_premium"))) or 0.)
     mark = positive(trade.get("mark_bid")) or entry
     return trade["remaining"] * (max(0., mark - stop) * 100 + 2 * fee)
 
@@ -120,7 +122,7 @@ def reprice(trade, ctx, quote, fee):
     years = (spec.expires - ctx.now).total_seconds() / YEAR
     concession = (ask - bid) / 2
     target = max(0., float(value(spec, plan["tp1"], remaining, iv, rate, dividend)) - concession)
-    stop = max(0., float(value(spec, plan["stop"], remaining, iv, rate, dividend)) - concession)
+    stop = max(0., float(value(spec, trade.get("current_stop", plan["stop"]), remaining, iv, rate, dividend)) - concession)
     theta = float(greeks(spec, spot, years, iv, rate, dividend)["theta"])
     upside = (target - bid) * 100 * trade["remaining"]
     downside = max(0., bid - stop) * 100 * trade["remaining"]

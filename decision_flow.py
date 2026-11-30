@@ -320,6 +320,8 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
 def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     """An exact verified contract is required before an underlying setup can authorize a paper entry."""
     if not plan.get("rank_contracts"):
+        if ctx.ticker in ("SPY","SPX","QQQ") and plan.get("structural_risk") and plan["status"] in ENTRY_STATES:
+            return {**plan, "status":"WAIT","missing":["Enable contract comparison for stressed paper risk sizing."]}
         return plan
     from contract_recommendation import recommend
 
@@ -346,7 +348,7 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
             "ready": True,
         }
     if plan["status"] in ENTRY_STATES and (not selected or ranking["status"] != "qualified"):
-        plan["status"] = "GET READY"
+        plan["status"] = "WAIT" if plan.get("structural_risk") else "GET READY"
         plan["missing"] = [ranking["reason"], *plan.get("missing", [])]
     return plan
 

@@ -144,22 +144,37 @@ def path_outcomes(paths, plan, strategy):
     if strategy == "Breakout and retest" and plan.get("break_at") and plan.get("break_direction") == direction:
         broken = direction * (close[:, 0] - level) > 0
     pad = max(.02 * abs(plan["entry"] - stop), close[0, 0] * .00003)
+    structure = plan.get("structural_risk") or {}
+    width = 3 if plan.get("regime") == "Expanding" else 1
+    trailing = np.full(n, float(stop))
+    extremes = low if direction == 1 else high
+    offset = plan.get("simulation_minute", 0) % width
     for j in range(1, length):
         previous, current = close[:, j - 1], close[:, j]
         adverse, favorable = (low[:, j - 1], high[:, j - 1]) if direction > 0 else (high[:, j - 1], low[:, j - 1])
         active = (fill >= 0) & (exit_index < 0)
-        stopped = active & (direction * (adverse - stop) <= 0)
+        stopped = active & (direction * (adverse - trailing) <= 0)
         second = active & ~stopped & (direction * (favorable - tp2) >= 0)
         first |= active & ~stopped & (direction * (favorable - tp1) >= 0)
-        invalid = active & ~stopped & ~second & (direction * (current - invalidation) < 0)
+        invalid = active & ~stopped & ~second & (direction * (current - invalidation) < 0) & (not plan.get("structural_risk"))
         timed = active & ~stopped & ~second & ~invalid & (j == length - 1)
         exit_mask = stopped | second | invalid | timed
         exit_index[exit_mask] = j
         opened = paths["open"][:, j - 1] if "open" in paths else previous
-        exit_price[stopped] = np.where(direction * (opened[stopped] - stop) < 0, opened[stopped], stop)
+        exit_price[stopped] = np.where(direction * (opened[stopped] - trailing[stopped]) < 0, opened[stopped], trailing[stopped])
         exit_price[second] = tp2
         exit_price[invalid | timed] = current[invalid | timed]
         state[stopped], state[second], state[invalid], state[timed] = "STOP", "TP2", "INVALIDATED", "TIME LIMIT"
+        if structure.get("buffer") is not None and j >= 3 * width and (j + offset) % width == 0:
+            extreme = np.min if direction == 1 else np.max
+            left, middle, right = [extreme(extremes[:, j - k*width:j - (k-1)*width], axis=1) for k in (3,2,1)]
+            confirmed = (direction*(left-middle) > 0) & (direction*(right-middle) > 0)
+            entry_spot = close[np.arange(n), np.maximum(0,fill)]
+            candidate = np.round(middle - direction * structure["buffer"], 2)
+            tighten = (active & ~exit_mask & confirmed & (fill <= j - 3*width)
+                       & (direction*(current-entry_spot) >= np.abs(entry_spot-stop))
+                       & (direction*(candidate-trailing) > 0) & (direction*(current-candidate) > 0))
+            trailing[tighten] = candidate[tighten]
         if strategy != "Immediate" and j < length - 1:
             eligible &= (direction * (adverse - stop) > 0) & (direction * (favorable - tp2) < 0)
             held = broken if strategy == "Breakout and retest" else direction * (previous - level) > 0
@@ -259,7 +274,7 @@ def evaluate_plan(candles, plan, asof, *, n=2000, option=None, strategies=STRATE
                                flow_pressure=momentum, gamma_pressure=gamma_tilt, jump_fraction=jump)
         comparison = {}
         for strategy in strategies:
-            result = path_outcomes(paths, plan, strategy)
+            result = path_outcomes(paths, dict(plan, simulation_minute=first.minute), strategy)
             if result is not None:
                 comparison[strategy] = summarize_paths(paths, result, plan, option=option,
                                                        cost_bps=plan.get("underlying_cost_bps", 1.0))
@@ -271,5 +286,5 @@ def evaluate_plan(candles, plan, asof, *, n=2000, option=None, strategies=STRATE
     return {"version": MODEL_VERSION, "models": out, "training_minutes": fit["count"], "sessions": fit["sessions"],
             "horizon": hold, "mode": "option" if option else "underlying", "asof": asof.isoformat(),
             "plan": {k: plan.get(k) for k in ("symbol", "expiry", "setup", "direction", "status", "price", "trigger",
-                                               "entry", "invalidation", "stop", "tp1", "tp2", "bar", "demo", "underlying_cost_bps")},
+                                               "entry", "invalidation", "stop", "tp1", "tp2", "bar", "demo", "underlying_cost_bps", "structural_risk")},
             "option_position": option}

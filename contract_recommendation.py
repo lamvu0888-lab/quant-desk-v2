@@ -12,12 +12,13 @@ from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import quote_status, spread_fraction
+from structural_risk import BUDGETS, paper_budget
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
 from v3_provenance import display_plan, simulated_context, simulated_feed
 
-VERSION = "qd-contract-rank.1"
+VERSION = "qd-contract-rank.structural.2"
 DEFAULT_MODE = "risk_adjusted"
 MODES = {"risk_adjusted": "Risk-adjusted opportunity", "net_profit": "Expected position profit",
          "probability": "Validated cohort probability of a positive fixed-time net markout",
@@ -72,7 +73,7 @@ def _terminal_market(paths, spot, side, target, stop):
     return first+1, end_spot, float(reached.mean())
 
 
-def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, premium_stop):
+def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, emergency_per_contract):
     """Price common 1-minute paths on a compact spot/time grid; every contract sees the same paths."""
     paths, stop_idx, end_spot, years, spot, target, stop = args
     closes = paths["close"]
@@ -102,7 +103,7 @@ def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, premium_s
         bid = np.maximum(0., np.interp(obs, anchors, curve)-half_spread)
         net = (bid-ask)*spec.multiplier-2*fee
         mae = np.where(active, np.minimum(mae,net), mae)
-        exit_now = active & (structural | (bid <= ask*(1-premium_stop)))
+        exit_now = active & (structural | (net <= -emergency_per_contract))
         out[exit_now] = net[exit_now]
         exit_spot[exit_now] = obs[exit_now]
         exit_minute[exit_now] = minute
@@ -125,7 +126,6 @@ def _suitability(delta, plan, hold):
 
 
 def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
-    from paper_engine import PREMIUM_STOP
     spot, target, stop, hold = (base[key] for key in ("spot","target","stop","hold"))
     fee, rate, dividend, budget, remaining_loss = settings
     bid, ask = row["bid"], row["ask"]
@@ -138,17 +138,20 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     marks = value(spec, xs, remaining, np.array([iv,iv,iv,stress_iv]), rate, dividend)
     target_bid, stop_bid, flat_bid, stress_bid = np.maximum(0., marks-half)
     debit = ask*spec.multiplier + fee
-    benchmark_loss = max(0., (ask-stop_bid)*spec.multiplier+2*fee, ask*spec.multiplier*PREMIUM_STOP+2*fee)
+    stressed_stop = max(0., float(value(spec, stop, remaining, stress_iv, rate, dividend)) - 1.5*half - .01)
+    benchmark_loss = max(.01, (ask-min(stressed_stop, stop_bid))*spec.multiplier + 2*fee)
+    target2_bid = max(0., float(value(spec, plan.get("tp2") or target, remaining, iv, rate, dividend)) - half)
     size = numeric(row.get("ask_size"))
     size_cap = 1 if size is None else max(0,floor(size))
-    qty = min(2, size_cap, floor(budget/debit), floor(remaining_loss/max(.01,benchmark_loss)))
+    cap = min(2, size_cap, floor(budget/debit), floor(remaining_loss/benchmark_loss))
+    qty = min(cap, floor(paper_budget()/benchmark_loss))
     if qty < 1:
         raise ValueError("Ask size, buying budget or remaining modeled loss capacity cannot cover one contract.")
     g = greeks(spec, spot, years, iv, rate, dividend)
     delta, gamma, theta, vega = [float(g[key]) for key in ("delta","gamma","theta","vega")]
     paths, end_idx, end_spot, p_target = shared
     net, mae, exit_spot, exit_minute = _path_marks(spec, (paths,end_idx,end_spot,years,spot,target,stop),
-                           iv,rate,dividend,half,ask,fee,PREMIUM_STOP)
+                           iv,rate,dividend,half,ask,fee,paper_budget()/qty)
     avg = float(np.mean(net))
     # Monte Carlo numerical precision only. It excludes uncertainty in historical fit, execution and IV.
     mc_se = float(np.std(net, ddof=1) / np.sqrt(len(net)))
@@ -183,6 +186,8 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
         rejection = "Expected net profit or target reward is nonpositive after spread and fees."
     elif sampling_floor <= 0:
         rejection = "The modeled gain is within Monte Carlo sampling noise."
+    elif plan.get("structural_risk") and rr < 1.35:
+        rejection = "Target reward is below 1.35 times stressed stop loss after costs."
     elif base["mode"] == "conservative" and stressed_avg <= 0:
         rejection = "Expected net turns negative under IV contraction and wider exit spreads."
     explanation = (f"Modeled net ${avg*qty:,.2f} for {qty} contract(s), quoted spread {spread:.1%}, "
@@ -193,6 +198,9 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
                 greek_basis="Modeled at synchronized quote IV",
                 iv=iv, iv_basis=calibration.basis, provider_iv=calibration.provider_iv, midpoint_iv=calibration.midpoint_iv,
                 target_premium=float(target_bid), stop_premium=float(stop_bid),
+                stressed_stop_premium=stressed_stop, risk_per_contract=benchmark_loss,
+                target2_net=round(((target2_bid-ask)*spec.multiplier-2*fee)*qty,2),
+                paper_sizes={str(b):min(cap,floor(b/benchmark_loss)) for b in BUDGETS},
                 target_net=round(target_net*qty,2), stop_net=round(stop_net*qty,2),
                 expected_per_contract=round(avg,4),expected_net=round(avg*qty,4), expected_return=avg/debit,
                 fee_per_side=fee, rate=rate, dividend=dividend, model_fair=float(value(spec,spot,years,iv,rate,dividend)),

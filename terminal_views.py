@@ -541,10 +541,12 @@ def price_panel(ctx, read):
                     label = f"{chart_levels.pop(same)[0]} · {label}"
                 chart_levels.append((label, strike, TEAL if net > 0 else VIOLET))
         levels_by_close = intraday_levels(candles, ctx.session, ctx.now) if OPENING in studies or ANCHOR in studies else {}
+        from contract_plan_view import pinned_positions
+        paper_positions = pinned_positions(ctx, all_tracks=True) if not daily and not ctx.preview else ()
         fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies,
                             oscillator=oscillator, levels_by_close=levels_by_close, chart_type=chart_type,
                             five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
-                            overlays=overlays and not daily, orders=marks, order_labels=labels,
+                            overlays=overlays and not daily, orders=marks, order_labels=labels, paper_positions=paper_positions,
                             quote=ctx.chart_quote if not daily else None, show_ema=show_ema) if rows else None)
         if not daily:
             chart_quote_caption(ctx)
@@ -1422,7 +1424,7 @@ def movement_page(ctx):
 def trade_plan(ctx):
     from contract_plan_view import contract_panel, pinned_positions, position_panel, rank_mode
     read = read_workspace(ctx)
-    positions = pinned_positions(ctx)
+    positions = pinned_positions(ctx, all_tracks=True)
     mode = rank_mode() if not positions and v3_enabled("SELECTION", True) and ctx.ticker in ("SPY", "SPX", "QQQ") else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
     if positions:

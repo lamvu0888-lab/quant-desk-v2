@@ -5,6 +5,7 @@ from data_utils import utc
 from desk_analytics import FIVE_MINUTES, MINUTE
 from ema_trend import ema_timing
 from movement_detector import MIN_ENTRY_SCORE, MIN_RELATIVE_VOLUME, signed_flow_confirmation
+from structural_risk import buffered
 from terminal_data import numeric
 
 LOOKBACK = 12
@@ -43,7 +44,7 @@ def established_range(bars):
             "as_of": (utc(bars[-1]["time_utc"]) + FIVE_MINUTES).isoformat()}
 
 
-def range_context(bars5, bars3, bars1, atr, noise):
+def range_context(bars5, bars3, bars1, atr, noise, regime="Normal", accelerating=False):
     """Find a fresh 3m rejection against boundaries fixed before that candle."""
     if not bars1 or not atr:
         return None
@@ -83,7 +84,9 @@ def range_context(bars5, bars3, bars1, atr, noise):
             continue
         # A stopped or completed rotation cannot be entered again on a return to the edge.
         following = [b for b in after if utc(b["time_utc"]) >= closed]
-        stop = (min(edge, wick) if lower else max(edge, wick)) - direction * max(noise, .13 * atr)
+        structure = buffered(min(edge, wick) if lower else max(edge, wick), direction, atr, regime, accelerating)
+        structure["reason"] = "Confirmed 3m reversal wick or outer range edge"
+        stop = structure["stop"]
         if lower:
             invalidated = any(b["close"] <= edge or b["low"] <= stop or b["high"] >= box["midpoint"] for b in following)
         else:
@@ -92,7 +95,7 @@ def range_context(bars5, bars3, bars1, atr, noise):
             continue
         confirmed = bool(following and direction * (price - trigger) >= noise)
         candidate = {**box, "direction": direction, "edge": edge, "stop": stop, "trigger": trigger,
-                     "rejection_at": closed.isoformat(), "follow_through": confirmed}
+                     "structural_risk": structure, "rejection_at": closed.isoformat(), "follow_through": confirmed}
         if confirmed:
             return candidate
         if pending is None:
@@ -130,6 +133,7 @@ def reversal_plan(plan, box, *, minutes, threes, flow_rows, flow_usable, levels,
         missing.append("Wait for a completed rejection at support or resistance.")
         return plan
     edge, trigger, stop = (round(box[k], 2) for k in ("edge", "trigger", "stop"))
+    plan["structural_risk"] = box.get("structural_risk")
     spot = plan["price"]
     entry = round(spot or price, 2)
     location = "support" if side > 0 else "resistance"

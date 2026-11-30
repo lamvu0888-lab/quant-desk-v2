@@ -246,6 +246,8 @@ def dashboard():
                                    "Plan version": (t["plan"].get("gemini") or {}).get("revision"), "Qty": t.get("qty"), "Remaining": t.get("remaining"),
                                    "Entry ask": t.get("entry_ask"), "Last bid": t.get("mark_bid"),
                                    "Bid ET": display_time(t.get("mark_at")), "Stop": t["plan"].get("stop"),
+                                   "Trailing stop": t.get("current_stop"), "Management": t.get("exit_status"),
+                                   "Estimated risk $": t.get("estimated_risk"), "Emergency limit $": t.get("risk_limit"),
                                    "TP1": t["plan"].get("tp1"), "TP2": t["plan"].get("tp2"),
                                    "Realized $": realized(t), "Unrealized $": unrealized(t, now),
                                    "Details": t["reason"]} for t in rows])
@@ -306,6 +308,48 @@ def dashboard():
                     st.dataframe(pairs, hide_index=True)
         if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
             from contextlib import closing
+            from exit_performance import replay_premium_baseline, summarize as exit_summary
+            group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime"])
+            slip = st.number_input("Exit research slippage per side, dollars per option share",
+                                   min_value=0.,value=.01,step=.01)
+            try:
+                with closing(read_connection()) as db:
+                    experiments = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_budget_trial")]
+            except Exception:
+                experiments = []
+                st.caption("Budget-trial journal unavailable.")
+            st.dataframe(exit_summary(all_trades+experiments, group, slip),hide_index=True)
+            with st.expander("Matched fixed-stop research replay"):
+                from collections import defaultdict
+                tapes = defaultdict(list)
+                try:
+                    with closing(read_connection()) as db:
+                        for ident, raw in db.execute("SELECT trade_id,body FROM qd_exit_observation ORDER BY trade_id,observed"):
+                            tapes[ident].append(json.loads(raw))
+                except Exception:
+                    st.caption("Waiting for recorded bid and underlying observations.")
+                matched = []
+                stopped = recovered = 0
+                for t in all_trades:
+                    if t.get("state") != "CLOSED" or t["id"] not in tapes:
+                        continue
+                    tape = tapes[t["id"]]
+                    replay = replay_premium_baseline(t,tape)
+                    if replay:
+                        matched.extend([t,replay])
+                    if t.get("exit_status")=="STRUCTURAL STOP HIT":
+                        later = [p for p in tape if time_or_none(t["closed"]) < time_or_none(p["spot_at"]) <= time_or_none(t["deadline"])]
+                        if later:
+                            stopped += 1
+                            recovered += any(t["plan"]["direction"]*(p["spot"]-t["plan"]["tp1"])>=0 for p in later)
+                st.caption(f"{len(matched)//2} completed pairs · {recovered}/{stopped} observed stopped positions later reached TP1. "
+                           "Replay uses the same entry, original underlying stop, targets and deadline plus the historical premium rule. "
+                           "Observed quotes only; intervals longer than 90 seconds censor the comparison.")
+                if matched:
+                    st.dataframe(exit_summary(matched,group,slip),hide_index=True)
+            st.caption("Budget books compare identical admitted series. Historical paper results cover a different period. "
+                       "Stop before TP1 is a proxy. A premature exit requires later target observations. "
+                       "Drawdown uses realized fills. Peak potential uses observed bids.")
             try:
                 with closing(read_connection()) as db:
                     pairs = [(json.loads(a), json.loads(b)) for a, b in db.execute(

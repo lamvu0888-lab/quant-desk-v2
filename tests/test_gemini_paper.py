@@ -177,6 +177,8 @@ def test_full_plan_entry_exit_review_and_next_plan(tmp_path, monkeypatch):
     assert q.process_one(client, lambda: now[0])
     monkeypatch.setattr("gemini_strategy.model_summary", lambda *a: OK_MODEL)
     now[0] = trigger_time
+    from tests.test_paper_dashboard import qualified
+    plan = qualified(plan, trigger_time, 105)
     for _ in range(2):
         monitor.record(plan, read, now[0])
     with journal.connection() as db:
@@ -246,7 +248,8 @@ def test_full_plan_entry_exit_review_and_next_plan(tmp_path, monkeypatch):
     monitor.close()
 
 
-def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize("daily_pnl, expected_halt", [(-510, False), (-1000, True)])
+def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_path, monkeypatch, daily_pnl, expected_halt):
     _, _, now = inputs()
     j = Journal(tmp_path/"desk.sqlite", dsn="")
     q = AdvisorQueue(j)
@@ -259,7 +262,7 @@ def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_p
     with j.connection() as db:
         for item in (row("loss", SHADOW, "CLOSED"), row("a", BASELINE, "PENDING"), row("b", SHADOW, "PENDING")):
             if item["id"] == "loss":
-                item["fills"] = [{"at":stamp(now), "pnl":-510}]
+                item["fills"] = [{"at":stamp(now), "pnl":daily_pnl}]
             b.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?)", item["id"], item["origin"],
                       item["session"], stamp(now), item["state"], json.dumps(item))
     received = {}
@@ -268,13 +271,13 @@ def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_p
         item.update(state="SKIPPED",reason="fixture")
     monkeypatch.setattr(paper_engine, "attempt_entry", attempt)
     PaperWorker(b, None, None, lambda: now).poll()
-    assert received == {BASELINE:False, SHADOW:True}
+    assert received == {BASELINE:False, SHADOW:expected_halt}
     t = row("closed-original", BASELINE, "CLOSED")
     t["fills"] = [{"pnl":12.00}]
     with j.connection() as db:
         q.review(db,t,now)
         assert not b.meta(db, "loss_stop")
-        assert b.meta(db, "gemini_loss_stop") == str(now.date())
+        assert (b.meta(db, "gemini_loss_stop") == str(now.date())) == expected_halt
         assert json.loads(db.execute("SELECT input FROM qd_gemini_job WHERE kind='review'").fetchone()[0])["track"] == BASELINE
 
 

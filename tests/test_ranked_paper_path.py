@@ -23,15 +23,17 @@ def ranked():
     selected = dict(contract=CODE, symbol="SPY", label="SPY 675 Call · 3DTE", expiry="2026-11-16",
                     dte=3, type="call", strike=675., source="Schwab", bid=2.30, ask=2.40,
                     quote_at=START.isoformat(), quantity=2, target_premium=3.10, stop_premium=1.70,
-                    cost=481.30, max_loss=481.30, expected_net=20., expected_return=.04, iv=.12)
+                    cost=481.30, max_loss=481.30, expected_net=20., expected_return=.04, iv=.12,
+                    risk_per_contract=75., stressed_stop_premium=1.663)
     return dict(version="test", status="qualified", origin=START.isoformat(), simulated=False,
                 expires_at=(START+timedelta(seconds=30)).isoformat(), direction=1, symbol="SPY",
-                target=677., stop=673., hold=8, arrival=(START+timedelta(minutes=8)).isoformat(),
+                target=677., stop=PLAN["stop"], hold=8, arrival=(START+timedelta(minutes=8)).isoformat(),
                 reason="Eligible ranked contract", selected=selected, candidates=[selected], alternatives=[])
 
 
 def trade():
-    return dict(plan=dict(PLAN, rank_contracts=True, contract_recommendation=ranked()), symbol="SPY",
+    return dict(plan=dict(PLAN, structural_risk={"buffer":.1,"reason":"Confirmed higher low"},
+                          rank_contracts=True, contract_recommendation=ranked()), symbol="SPY",
                 origin=START.isoformat(),session=str(START.date()),state="PENDING",reason="Awaiting receipt",fills=[])
 
 
@@ -145,8 +147,7 @@ def test_current_observed_exhaustion_is_shadow_only(monkeypatch):
     update_trade(order, ctx, market_quote, False)
     update_trade(trial, ctx, market_quote, False)
     assert order["state"] == "OPEN" and order["position_scenario"]["exhaustion"] == 80.
-    assert trial["state"] == "CLOSED" and trial["reason"] == "EXHAUSTION · shadow exit"
-    assert trial["fills"][-1]["bid"] == 2.53
+    assert trial["state"] == "OPEN" and not trial["fills"]
     for field, bad_value in (("preview", True), ("version", "old"), ("at", START.isoformat())):
         signal[field] = bad_value
         bad = reprice(order, ctx, market_quote, .65)
@@ -205,11 +206,11 @@ def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path)
         save(db, {"id":"early-closed","track":EARLY,"state":"CLOSED","fills":[{"at":START.isoformat(),"pnl":-100.}]})
         save(db, {"id":"base-open","track":BASELINE,"state":"OPEN","fills":[],"entry_ask":5.,
                   "remaining":1,"mark_at":START.isoformat(),"mark_bid":4.75,"plan":{}})
-    # Baseline realized = -80, marked = -26.30; additional reserved stop risk = 76.30.
-    expected = abs(DAILY_STOP) - 80. - 26.30 - 76.30
+    # A legacy open trade without a stressed valuation reserves the remaining debit.
+    expected = 1000 - 80 - 26.30 - 476.30
     assert ranking_capacity(journal, START, BASELINE)[0] == pytest.approx(expected)
     assert ranking_capacity(journal, START, SHADOW)[0] == 0.
-    assert ranking_capacity(journal, START, EARLY)[0] == pytest.approx(expected - 100.)
+    assert ranking_capacity(journal, START, EARLY)[0] == pytest.approx(expected - 100)
     assert ranking_capacity(journal, START + timedelta(seconds=31), BASELINE)[0] is None
     assert ranking_capacity(journal, START + timedelta(seconds=61), BASELINE)[0] is None
     with journal.connection() as db:

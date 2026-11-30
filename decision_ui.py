@@ -102,11 +102,11 @@ def dashboard_decision(ctx, read, *, contracts=True, mode=None):
     prequalified = modes.get("status") == "EARLY PAPER CANDIDATE"
     if plan["status"] in ENTRY_STATES or prequalified:
         fields = ("price", "entry", "stop", "invalidation", "tp1", "tp2", "hold", "direction", "flow",
-                  "gex", "regime", "underlying_cost_bps")
+                  "gex", "regime", "underlying_cost_bps", "structural_risk")
         origin = ctx.now.replace(second=0, microsecond=0)
         if origin < ctx.now:
             origin += MINUTE
-        model = current_model(read["candles"][-2400:], {field: plan[field] for field in fields}, origin.isoformat())
+        model = current_model(read["candles"][-2400:], {field: plan.get(field) for field in fields}, origin.isoformat())
         _, evaluation = prospective_report(ctx, plan)
         if prequalified:
             early = apply_model_gate({**plan, "status": "ENTER LONG" if plan["direction"] > 0 else "ENTER SHORT"}, model, evaluation)
@@ -204,6 +204,9 @@ def command_panel(ctx, plan, iv, candles, *, key, track=False, bar_ok=True):
               metric("Protective stop", amount(shown["stop"]), "Intrabar price limit"),
               metric("TP1 / TP2", f"{amount(shown['tp1'])} / {amount(shown['tp2'])}",
                      f"{amount(shown['rr'])}R / {amount(shown['rr2'])}R")], small=True)
+        if structure := shown.get("structural_risk"):
+            st.caption(f"{structure['reason']} at {amount(structure['reference'])}. "
+                       f"Buffer {amount(structure['buffer'])} points ({structure['multiplier']:.2f} × 5m ATR).")
         if shown["trigger_text"]:
             st.caption(shown["trigger_text"])
         if adaptive := shown.get("adaptive_exit"):
@@ -612,6 +615,9 @@ def option_controls(ctx, plan):
         st.warning(str(exc))
         return None, None
     risk = position_risk(position)
+    if ctx.ticker == "SPX" and short is not None:
+        budget = min(budget or 300., 300.)
+        st.caption("SPX vertical spread risk limit $300 per package including modeled costs.")
     kpis([metric("Quoted entry cash flow", f"USD {risk['entry_cash']:+,.2f}", "Includes bid/ask and extra slippage"),
           metric("Estimated expiration max loss", f"USD {risk['max_loss']:,.2f}", "One package · includes modeled round-trip costs"),
           metric("Round-trip fees", f"USD {risk['round_trip_fees']:.2f}", "Per selected package"),
