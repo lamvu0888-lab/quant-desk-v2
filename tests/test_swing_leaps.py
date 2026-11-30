@@ -129,6 +129,7 @@ def test_ui_two_pages_preview(monkeypatch):
     app.selectbox(key="desk_page").select("Swing & LEAPS").run()
     assert not app.exception
     assert any("Synthetic sample" in x.value or "Screener session: Preview" in x.value for x in app.caption)
-    app.selectbox(key="desk_page").select("Paper Trading").run()
+    assert "Paper Trading" not in app.selectbox(key="desk_page").options
+    app=AppTest.from_file(str(root/"paper_dashboard.py"),default_timeout=30).run()
     assert not app.exception
     assert any(x.label=="Swing & LEAPS paper experiments" for x in app.expander)
