@@ -408,7 +408,9 @@ class WebullFeedStore:
                 raise DataError("Webull option discovery returned an invalid cursor")
             seen.add(cursor)
         else:
-            raise DataError("Webull option discovery exceeded the page limit")
+            # The browse path intentionally shows a sample, never an exhaustive listing.
+            if spot is not None:
+                raise DataError("Webull option discovery exceeded the page limit")
         if not contracts:
             raise DataError(f"Webull returned no standard {root} contracts for {expiry}")
         self._contracts[key] = (time.monotonic(), spot, contracts)
@@ -459,7 +461,7 @@ class WebullFeedStore:
                 "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}
         if spot is None:
             meta["coverage_note"] = ("Without an XSP index quote, Webull shows a sample of up to "
-                                     "10 strikes per side across the listed range.")
+                                     "10 strikes per side from a limited set of listing pages.")
         return {key: Snapshot(list(parsed.values()), meta, received)}
 
 

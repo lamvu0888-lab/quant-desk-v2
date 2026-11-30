@@ -131,3 +131,23 @@ def test_schwab_xsp_chain_requests_index_alias_without_substitution():
     broker._get.return_value["symbol"] = "$SPX"
     with pytest.raises(FeedError, match="no verified chain"):
         read_schwab_contracts(broker, "option_chain", "XSP", EXPIRY, "call")
+
+def test_browse_keeps_verified_rows_when_discovery_reaches_its_cap():
+    client = Mock()
+    raw = {"symbol":CODE, "underlying_symbol":"XSP", "root_symbol":"XSP",
+           "def_type":"STANDARD", "style":"EUROPEAN", "settlement_method":"CASH",
+           "multiplier":100}
+    client.request.side_effect = [
+        *({"data":[raw], "next_page_key":str(i)} for i in range(4)),
+        [{"symbol":CODE, "bid":"1.45", "ask":"1.50", "quote_time":int(NOW.timestamp()*1000),
+          "delay_minutes":0}],
+    ]
+    store = WebullFeedStore(Settings(), adapter_factory=lambda:client)
+    try:
+        key=("XSP",EXPIRY,"browse")
+        result=store._read_options(key,None,CLOSE)[key]
+        assert [row["contract"] for row in result.data] == [CODE]
+        assert client.request.call_count == 5
+        assert "limited set of listing pages" in result.meta["coverage_note"]
+    finally:
+        store.close()
