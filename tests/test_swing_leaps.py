@@ -152,7 +152,7 @@ def test_public_saved_research_without_unlock_or_vendor_payload(tmp_path):
     j=Journal(path=tmp_path/"private.sqlite3",dsn="")
     book=q.Book(j)
     book.start()
-    scan={**demo(),"session":str(DAY)}
+    scan={**demo(),"session":str(DAY),"created":CLOSE.isoformat()}
     scan["candidates"][0].update(news=[dict(title="Do not republish vendor headline", category="Regulatory/legal")],
                                 signals=[dict(label="Do not republish vendor signal")])
     j.insert("published-summary","DESK",q.SCAN,str(DAY),CLOSE,scan)
@@ -168,3 +168,32 @@ def test_public_saved_research_without_unlock_or_vendor_payload(tmp_path):
     assert any("Regulatory/legal" in caption.value for caption in app.caption)
     assert not any("Do not republish" in table.value.to_string() for table in app.dataframe)
     assert not app.radio and not app.text_input and not app.button
+    assert any("Saved scan time (ET): 2026-11-30 04:40:00 PM EST" in c.value for c in app.caption)
+    decisions=next(table.value for table in app.dataframe if "Decision" in table.value)
+    assert decisions.iloc[0]["Last change (ET)"]=="2026-12-01 10:17:00 AM EST"
+
+
+def test_eastern_time_handles_dst_and_missing_values():
+    from swing_leaps_view import eastern_time
+    assert eastern_time("2026-07-01T02:30:05Z")=="2026-06-30 10:30:05 PM EDT"
+    assert eastern_time("2026-12-01T14:35:05+00:00")=="2026-12-01 09:35:05 AM EST"
+    assert eastern_time("2026-11-01T05:30:00Z")=="2026-11-01 01:30:00 AM EDT"
+    assert eastern_time("2026-11-01T06:30:00Z")=="2026-11-01 01:30:00 AM EST"
+    assert eastern_time(None)==""
+
+
+def test_paper_view_separates_share_bar_from_exact_option_fill_time(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    j=Journal(path=tmp_path/"paper.sqlite3",dsn="")
+    book=q.Book(j)
+    book.start()
+    book.put("fill",dict(symbol="DEMO",mode="LEAPS",variant="Baseline",state="OPEN",opened=OPEN.isoformat(),
+                         share_entry=100,option_code=CODE,option_opened=ENTRY.isoformat()))
+    app=AppTest.from_string("import sqlite3\nfrom swing_leaps_view import paper_view\n"
+        +f"paper_view(lambda: sqlite3.connect({str(j.path)!r}))").run()
+    assert not app.exception
+    row=app.dataframe[0].value.iloc[0]
+    assert row["Share entry time (ET)"]=="2026-12-01 09:30:00 AM EST"
+    assert row["Option entry time (ET)"]=="2026-12-01 10:17:00 AM EST"
+    assert row["Option exit time (ET)"]==""
