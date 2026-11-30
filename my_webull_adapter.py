@@ -24,8 +24,8 @@ def category_for(ticker, configured='AUTO'):
     # to SPX rather than assuming other indices have the same coverage.
     if ticker == 'SPX':
         return 'US_INDEX'
-    if ticker in ('SPXW','NDX','DJI','VIX','RUT'):
-        raise DataError('Webull index price is validated only for SPX. Use Tradytics for this index.')
+    if ticker in ('SPXW','XSP','NDX','DJI','VIX','RUT'):
+        raise DataError('Webull index price is validated only for SPX. Use Schwab or Tradytics for this index.')
     return ('US_ETF' if ticker in ETF_SYMBOLS else 'US_STOCK') if configured == 'AUTO' else configured
 
 

@@ -131,14 +131,15 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
     return False
 
 
-def contract_chain(ctx, expiry, right, *, broker_only=False):
+def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
 
     candidates = []
     if ctx.has_webull_options:
-        feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False)
+        feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,
+                                       **({"browse": True} if browse and ctx.ticker == "XSP" and not broker_only else {}))
         feed = live_feed(feed)
         if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
             return feed, label
@@ -161,4 +162,8 @@ def contract_chain(ctx, expiry, right, *, broker_only=False):
     for candidate in candidates:
         if candidate[0].rows:
             return candidate
+    if browse:
+        pending = next((candidate for candidate in candidates if candidate[0].loading), None)
+        if pending:
+            return pending
     return next((candidate for candidate in candidates if candidate[0].error), candidates[0])

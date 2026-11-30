@@ -36,7 +36,7 @@ def price_source(symbol, preference, webull, schwab=False):
 
 
 def supports_options(symbol):
-    return symbol not in INDEX_SYMBOLS or symbol == "SPX"
+    return symbol not in INDEX_SYMBOLS or symbol in {"SPX", "XSP"}
 
 
 @dataclass
@@ -323,12 +323,15 @@ class WebullFeedStore:
                 result[ticker] = _error(exc)
         return result
 
-    def options(self, symbol, expiry, spot, now, *, paused=False):
+    def options(self, symbol, expiry, spot, now, *, paused=False, browse=False):
         day = valid_date(expiry)
         bounds = rth_bounds(day) if day else None
-        if not supports_options(symbol) or not bounds or spot is None or now >= bounds[1]:
+        unanchored = spot is None
+        if (not supports_options(symbol) or not bounds or now >= bounds[1]
+                or unanchored and not (browse and symbol == "XSP")):
             return Feed()
-        key = (symbol, expiry)
+        # A display sample must never enter the spot-anchored cache used by analysis.
+        key = (symbol, expiry, "browse") if unanchored else (symbol, expiry)
         with self._lock:
             entry = self._entry("options", key)
             if (not (paused or self._closed or entry.feed.loading) and self._pending["options"] < 2
@@ -348,19 +351,24 @@ class WebullFeedStore:
                 time.sleep(exc.seconds)
 
     def _discover(self, key, root, spot):
-        symbol, expiry = key
+        symbol, expiry = key[:2]
         saved = self._contracts.get(key)
         width = self.settings.strike_width
         if (saved and time.monotonic() - saved[0] < self.settings.discovery_seconds
-                and abs(spot / saved[1] - 1) < width / 3):
+                and (spot is None and saved[1] is None or spot and saved[1]
+                     and abs(spot / saved[1] - 1) < width / 3)):
             return saved[2]
-        low, high = round(spot * (1 - width), 3), round(spot * (1 + width), 3)
+        filters = {}
+        if symbol in {"SPX", "XSP"}:
+            filters["root_symbol"] = root
+        if spot is not None:
+            low, high = round(spot * (1 - width), 3), round(spot * (1 + width), 3)
+            filters.update(strike_price_gte=str(low), strike_price_lte=str(high))
         contracts, seen, cursor = {}, set(), None
         method = self._client().data.instrument.list_option_contracts
         for _ in range(min(4, self.settings.max_pages)):
             raw = self._option_request("Option discovery", method, category="US_OPTION", underlying_symbols=symbol,
-                                       status="LISTING", start_date=expiry, **({"root_symbol":root} if symbol=="SPX" else {}),
-                                       strike_price_gte=str(low), strike_price_lte=str(high), pagination_key=cursor)
+                                       status="LISTING", start_date=expiry, pagination_key=cursor, **filters)
             rows, cursor = unwrap(raw)
             for row in rows:
                 if not isinstance(row, dict):
@@ -376,20 +384,31 @@ class WebullFeedStore:
                 standard = row.get("def_type") == "STANDARD"
                 if (symbol == "SPX" and series != root or not root_matches(series, symbol,
                         {"symbol": underlying, "standard": standard}) or expires.isoformat() != expiry
-                        or not low <= strike <= high or underlying not in (None, symbol)
+                        or spot is not None and not low <= strike <= high or underlying not in (None, symbol)
                         or row.get("def_type") not in (None, "STANDARD") or not (numeric(row.get("multiplier")) or 0) > 0):
                     continue
+                multiplier = numeric(row["multiplier"])
+                style = row.get("exercise_style") or row.get("style")
+                settlement = row.get("settlement_type")
+                if symbol == "XSP":
+                    if (series != "XSP" or row.get("root_symbol") not in (None, "XSP")
+                            or underlying != "XSP" or not standard or multiplier != 100
+                            or style not in ("E", "EUROPEAN")
+                            or row.get("settlement_method") != "CASH"
+                            or settlement not in (None, "P", "PM")):
+                        continue
+                    settlement = "PM"  # exact XSP root, confirmed cash; see Cboe specs
                 contracts[code] = {"contract": code, "symbol": symbol, "root": series, "expiry": expiry,
                                    "type": "call" if right == "C" else "put", "strike": strike,
-                                   "multiplier": numeric(row["multiplier"]), "standard": standard or numeric(row["multiplier"]) == 100,
-                                   "exercise_style": row.get("exercise_style"), "settlement_type": row.get("settlement_type")}
+                                   "multiplier": multiplier, "standard": standard or multiplier == 100,
+                                   "exercise_style": style, "settlement_type": settlement}
             if not cursor:
                 break
             if cursor in seen or not rows:
                 raise DataError("Webull option discovery returned an invalid cursor")
             seen.add(cursor)
         else:
-            raise DataError("Webull option discovery exceeded the near-spot page limit")
+            raise DataError("Webull option discovery exceeded the page limit")
         if not contracts:
             raise DataError(f"Webull returned no standard {root} contracts for {expiry}")
         self._contracts[key] = (time.monotonic(), spot, contracts)
@@ -399,13 +418,20 @@ class WebullFeedStore:
         return contracts
 
     def _read_options(self, key, spot, expires_at):
-        symbol, expiry = key
+        symbol, expiry = key[:2]
         root = "SPXW" if symbol == "SPX" else symbol
         contracts = self._discover(key, root, spot)
-        # Pair the same strikes when possible for an auditable ATM IV estimate.
-        ranked = sorted(contracts.values(), key=lambda row: (abs(row["strike"] - spot), row["strike"]))
-        selected = [row["contract"] for right in ("call", "put") for row in
-                    [row for row in ranked if row["type"] == right][:10]]
+        # Without spot, show a bounded sample spread across listed strikes, not a synthetic ATM.
+        selected = []
+        for right in ("call", "put"):
+            rows = [row for row in contracts.values() if row["type"] == right]
+            if spot is not None:
+                rows = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["strike"]))[:10]
+            else:
+                rows.sort(key=lambda row: (row["strike"], row["contract"]))
+                if len(rows) > 10:
+                    rows = [rows[round(i * (len(rows)-1) / 9)] for i in range(10)]
+            selected.extend(row["contract"] for row in rows)
         raw = self._option_request("Option snapshots", self._client().data.option_market_data.get_option_snapshot,
                                    category="US_OPTION", symbols=",".join(selected))
         rows, _ = unwrap(raw)
@@ -431,6 +457,9 @@ class WebullFeedStore:
         meta = {"symbol": symbol, "root": root, "expiry": expiry, "discovered": len(contracts),
                 "requested": len(selected), "source": "Webull", "delay_minutes": reported_delay(raw),
                 "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}
+        if spot is None:
+            meta["coverage_note"] = ("Without an XSP index quote, Webull shows a sample of up to "
+                                     "10 strikes per side across the listed range.")
         return {key: Snapshot(list(parsed.values()), meta, received)}
 
 

@@ -13,7 +13,7 @@ import streamlit as st
 from contract_calibration import calibrate_quote
 from contract_sweep import price_range, sweep_grid, price_figure
 from iv_decision import iv_value
-from market_session import ET, session_state
+from market_session import ET, rth_bounds, session_state
 from option_quotes import option_rows, quote_status, spread_fraction
 from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from terminal_style import kpis, style_chart
@@ -84,7 +84,7 @@ def listed_chain(ctx, feed, expiry, side, spot):
             continue
         latest[spec.code]=(at,(spec,row,status))
     rows=[entry for _,entry in latest.values()]
-    rows.sort(key=lambda x:(abs(x[0].strike-spot),x[0].strike,x[0].code))
+    rows.sort(key=lambda x:(abs(x[0].strike-spot) if spot is not None else 0,x[0].strike,x[0].code))
     return rows
 
 
@@ -260,14 +260,16 @@ def contracts(ctx):
         return
     today=ctx.now.astimezone(ET).date()
     dates=[ctx.session+timedelta(days=n) for n in listed_dtes(listing,ctx.session) if ctx.session+timedelta(days=n)>=today]
+    if ctx.ticker == "XSP":
+        dates = [day for day in dates if (bounds := rth_bounds(day)) and ctx.now < bounds[1]]
     if not dates:
         st.info("No current listed expirations.")
         return
     quote=ctx.chart_quote
-    if not quote:
+    if not quote and ctx.ticker != "XSP":
         st.info("Waiting for a fresh regular-session underlying quote.")
         return
-    spot=quote["price"]
+    spot=quote["price"] if quote else None
     link=st.session_state.get("opc_link") or {}
     if link and (link["ticker"]!=ctx.ticker or link["preview"]!=bool(ctx.preview)):
         clear_link()
@@ -282,14 +284,25 @@ def contracts(ctx):
     a,b=st.columns(2)
     exp=a.selectbox("Expiration",dates,format_func=lambda d:f"{(d-today).days}DTE · {d:%b %d, %Y}",key="opc_exp_"+ctx.ticker)
     side=b.segmented_control("Side",["call","put"],default="call",format_func=str.title,key="opc_side") or "call"
-    feed,source=contract_chain(ctx,exp.isoformat(),side)
+    feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP")
     rows=listed_chain(ctx,feed,exp.isoformat(),side,spot)
     if not rows:
         if feed.snapshot and feed.snapshot.meta.get("coverage_note"):
             st.caption(feed.snapshot.meta["coverage_note"])
-        st.info(f"{source} · no verified {side} series is available for {exp:%b %d}. Check quote access in Data Health.")
+        if ctx.ticker == "XSP" and (feed.loading or feed.error):
+            st.info(f"{source} · {feed.error or 'Loading XSP option quotes'}")
+        else:
+            st.info(f"{source} · no verified {side} series is available for {exp:%b %d}. Check quote access in Data Health.")
         if link.get("pending"):
             st.button("Browse current contracts",on_click=clear_link)
+        return
+    if spot is None:
+        st.info("No fresh XSP index quote. You can browse option quotes; moneyness and pricing are paused.")
+        st.caption(feed.snapshot.meta.get("coverage_note") or f"{source} · XSP option quotes")
+        st.dataframe([{"Strike":format_strike(spec.strike), "Bid":number(row.get("bid"),dollar=True),
+                       "Ask":number(row.get("ask"),dollar=True), "Status":status,
+                       "Quote time":et_time(row.get("updated_at"))} for spec,row,status in rows],
+                     hide_index=True,width="stretch")
         return
     if link.get("pending") and not any(spec.code==link["code"] for spec,_,_ in rows):
         st.warning("The exact recommended contract is absent from the current chain.")

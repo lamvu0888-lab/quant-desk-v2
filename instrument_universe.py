@@ -4,7 +4,7 @@ import re
 from data_utils import DataError
 
 DEFAULT_MONITORED = ("SPY", "SPX", "QQQ")
-INDEX_SYMBOLS = {"SPX", "NDX", "RUT", "DJI", "VIX"}
+INDEX_SYMBOLS = {"SPX", "XSP", "NDX", "RUT", "DJI", "VIX"}
 FUTURES = {"/ES", "/MES"}
 FEATURES = ("monitor", "discord", "ai", "paper", "history", "ml")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z0-9]{1,2})?")
