@@ -204,7 +204,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         st.title("Quant Desk · Paper Trading")
         is_demo = st.toggle("Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger.")
     else:
-        st.subheader(f"{selected_symbol} paper ledger")
+        st.subheader(f"{selected_symbol} Paper Trading")
         is_demo = preview
     st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
 
@@ -339,22 +339,24 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     for trade in managed:
                         position_panel(trade, now)
         with history:
-            results = list(reversed(trades))
-            if selected_symbol is None:
-                ticker = st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in trades}))
-                results = [t for t in results if ticker in ("All", t["symbol"])]
-            table_data = table(results)
-            if not table_data.empty:
-                st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
-            exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"],
-                      "ET": time_or_none(fill["at"]).astimezone(ET), **fill}
-                     for t in results for fill in t["fills"]]
-            if exits:
-                frame = pd.DataFrame(exits).sort_values("at")
-                frame["Cumulative P/L"] = frame["pnl"].cumsum()
-                st.line_chart(frame, x="ET", y="Cumulative P/L")
-                st.dataframe(frame, hide_index=True, width="stretch")
-                st.download_button("Download exit fills", frame.to_csv(index=False), "paper-exits.csv")
+            if st.toggle("Show paper ledger", key="show_paper_ledger",
+                         help="Show saved simulated trades and exit fills. Hiding this does not change any records."):
+                results = list(reversed(trades))
+                if selected_symbol is None:
+                    ticker = st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in trades}))
+                    results = [t for t in results if ticker in ("All", t["symbol"])]
+                table_data = table(results)
+                if not table_data.empty:
+                    st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
+                exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"],
+                          "ET": time_or_none(fill["at"]).astimezone(ET), **fill}
+                         for t in results for fill in t["fills"]]
+                if exits:
+                    frame = pd.DataFrame(exits).sort_values("at")
+                    frame["Cumulative P/L"] = frame["pnl"].cumsum()
+                    st.line_chart(frame, x="ET", y="Cumulative P/L")
+                    st.dataframe(frame, hide_index=True, width="stretch")
+                    st.download_button("Download exit fills", frame.to_csv(index=False), "paper-exits.csv")
         with gemini:
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
