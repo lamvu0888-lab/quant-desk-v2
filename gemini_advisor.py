@@ -323,15 +323,22 @@ class AdvisorQueue:
                     "input": json.loads(data), "legs": legs, "context": context, "issue": issue, "model": model}
         return None
 
-    def process_one(self, client, clock):
+    def process_one(self, client, clock, *, plan_symbols=None):
         now = clock().timestamp()
         ticket = uuid.uuid4().hex
         with self.journal.connection() as db:
             self.run(db, """UPDATE qd_gemini_job SET state='expired',owner=NULL WHERE kind='plan'
                      AND state IN ('queued','retry','working') AND deadline<=?""", now)
+            constraint, symbols = "", ()
+            if plan_symbols is not None:
+                symbols = tuple(plan_symbols)
+                if not symbols:
+                    return False
+                constraint = " AND kind='plan' AND symbol IN (" + ",".join("?" for _ in symbols) + ")"
             row = self.run(db, """SELECT id,kind,input,attempt,issue FROM qd_gemini_job
-                           WHERE state IN ('queued','retry','working') AND due<=? AND (deadline IS NULL OR deadline>?)
-                           ORDER BY CASE WHEN kind='plan' THEN 0 ELSE 1 END,due,id LIMIT 1""", now, now).fetchone()
+                           WHERE state IN ('queued','retry','working') AND due<=? AND (deadline IS NULL OR deadline>?)"""
+                           + constraint + " ORDER BY CASE WHEN kind='plan' THEN 0 ELSE 1 END,due,id LIMIT 1",
+                           now, now, *symbols).fetchone()
             if not row:
                 return False
             ident, kind, raw, attempts, previous_issue = row

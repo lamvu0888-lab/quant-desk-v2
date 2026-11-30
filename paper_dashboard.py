@@ -52,22 +52,42 @@ def run_worker(once=False):
     except Exception as exc:
         print(f"AI advisor setup unavailable ({type(exc).__name__}). Check the model and journal permissions.", flush=True)
         advisor = client = None
-    ledger = PaperLedger(journal, advisor)
+    scheduler_requested = config("QD_PAPER_ABC_SCHEDULER").strip().lower() in ("1", "true", "yes")
+    ledger = PaperLedger(journal, None if scheduler_requested else advisor)
     webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us")) if webull_ready else None
     tradytics = FeedStore(TradyticsClient(key, config("TRADYTICS_AUTH_MODE", "query")))
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab)
     last_review = None
     reviews = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-paper") if advisor else None
     pending = None
+    scheduler = scan_pool = scan_task = None
+    next_scan = 0.0
+    plan_symbols = () if scheduler_requested else None
 
     def process_advice():
-        ledger.queue_reviews()
-        return advisor.process_one(client, clock)
+        if not scheduler_requested:
+            ledger.queue_reviews()
+        return advisor.process_one(client, clock, plan_symbols=plan_symbols)
 
     try:
         with ledger.lock() as assert_lock:
             ledger.start(clock())
             print("Paper worker connected to the Trade Plan journal.", flush=True)
+            if not once and scheduler_requested:
+                if not advisor or not journal.dsn:
+                    print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)
+                else:
+                    try:
+                        from gemini_strategy import ScenarioMonitor
+                        from paper_abc_scheduler import SYMBOLS, planning_window, scan_plans
+                        preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
+                                      "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
+                        scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
+                        scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
+                        plan_symbols = SYMBOLS
+                        print("Paper A/B/C scheduler enabled for SPY, SPX, QQQ; plans only.", flush=True)
+                    except Exception as exc:
+                        print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
             while True:
                 assert_lock()
                 try:
@@ -90,7 +110,12 @@ def run_worker(once=False):
                     print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
                     if once:
                         raise
-                if advisor and (pending is None or pending.done()):
+                if scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan and planning_window(clock()):
+                    if scan_task is not None and scan_task.exception() is not None:
+                        print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
+                    next_scan = time.monotonic() + 60
+                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference)
+                if advisor and plan_symbols != () and (pending is None or pending.done()):
                     if pending is not None:
                         try:
                             pending.result()
@@ -101,6 +126,10 @@ def run_worker(once=False):
                     return
                 time.sleep(5 if session_state()["status"] == "OPEN" else 15)
     finally:
+        if scan_pool:
+            scan_pool.shutdown(wait=True, cancel_futures=True)
+        if scheduler:
+            scheduler.close()
         if reviews:
             reviews.shutdown(wait=True, cancel_futures=False)
         if webull:

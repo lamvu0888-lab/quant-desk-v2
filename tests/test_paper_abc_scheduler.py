@@ -1,0 +1,62 @@
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
+import pytest
+import paper_abc_scheduler as schedule
+
+
+def at(hour, minute):
+    return datetime(2026, 11, 30, hour, minute, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("hour,minute,expected", [(13, 59, None), (14, 0, "PREMARKET"),
+                                                   (14, 30, "OPEN"), (20, 55, None), (21, 0, None)])
+def test_scheduling_window(hour, minute, expected):
+    assert schedule.planning_window(at(hour, minute)) == expected
+
+
+def test_premarket_queues_only_requested_tickers():
+    scenarios = Mock()
+    schedule.scan_plans(scenarios, None, None, None, now_fn=lambda: at(14, 5))
+    scenarios.premarket.assert_called_once_with(("SPY", "SPX", "QQQ"), at(14, 5))
+    assert not scenarios.record.called
+    assert not scenarios.daily.called
+
+
+def test_open_queues_fresh_exact_symbols_without_creating_paper_entries(monkeypatch):
+    scenarios = Mock()
+    desk = lambda symbol, *args, **kwargs: Mock(ticker=symbol)
+    monkeypatch.setattr(schedule, "Desk", desk)
+    monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
+    monkeypatch.setattr(schedule, "route_price", lambda ctx, preference: (ctx, {}))
+    monkeypatch.setattr(schedule, "read_workspace", lambda *args, **kwargs: {})
+    def decision(ctx, read, **kwargs):
+        if ctx.ticker == "SPX":
+            raise RuntimeError("one feed unavailable")
+        return (dict(symbol=ctx.ticker, price_context_ready=ctx.ticker == "QQQ"),)
+    monkeypatch.setattr(schedule, "build_decision", decision)
+    schedule.scan_plans(scenarios, None, None, None, now_fn=lambda: at(16, 0))
+    scenarios.daily.assert_called_once_with(dict(symbol="QQQ", price_context_ready=True), {}, at(16, 0))
+    assert not scenarios.record.called
+    assert not scenarios.submit.called
+
+
+
+
+def test_paid_queue_does_not_claim_old_reviews_or_other_tickers(tmp_path):
+    from gemini_advisor import AdvisorQueue
+    from research_journal import Journal
+    journal = Journal(path=str(tmp_path / "plans.sqlite"))
+    queue = AdvisorQueue(journal)
+    queue.start()
+    now = at(16, 0)
+    with journal.connection() as db:
+        queue.enqueue(db, "other", "plan", "NVDA", "2026-11-30", now, {})
+        queue.enqueue(db, "old-review", "review", "SPY", "2026-11-30", now, {})
+    client = Mock()
+    assert not queue.process_one(client, lambda: now, plan_symbols=schedule.SYMBOLS)
+    client.generate.assert_not_called()
+    with journal.connection() as db:
+        rows = queue.run(db, "SELECT DISTINCT state FROM qd_gemini_job").fetchall()
+    assert rows == [("queued",)]
+

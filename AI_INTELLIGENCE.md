@@ -13,6 +13,8 @@ The monitor captures point-in-time market data, evaluates each published scenari
 
 Put OPENAI_API_KEY in the private environment of each worker making API requests. The first call to a model checks account access through the Models API. A rejected or unavailable model leaves the comparison waiting or failed. A live account and billable inference are required to validate the deployment end to end.
 
+Set `QD_PAPER_ABC_SCHEDULER=true` only on the existing paper worker (with the same advisor settings and shared PostgreSQL journal) to publish automatic SPY, SPX and QQQ plans when the monitor is suspended. This mode does not send Discord alerts, produce new paper entry candidates, or process paid post-trade reviews and requests for other symbols. Keep the separate monitor suspended when using this mode. Set the flag back to false to stop the scheduler without disabling the advisor queue itself.
+
 ## Market checkpoints
 
 - Premarket drafts start 30 minutes before the regular open when enough distinct market levels exist.
