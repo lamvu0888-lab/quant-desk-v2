@@ -129,6 +129,10 @@ def test_dashboard_starts_and_filters():
     assert app.metric[0].label == "Realized P/L"
     assert app.metric[1].value == "$61.40"
     assert app.metric[2].value == "1"
+    assert app.toggle(key="show_paper_ledger").value is False
+    assert not app.get("download_button")
+    app.toggle(key="show_paper_ledger").set_value(True).run()
+    assert app.get("download_button")
     app.selectbox[0].select("SPX").run()
     assert not app.exception
     assert set(app.dataframe[1].value["Ticker"]) == {"SPX"}
