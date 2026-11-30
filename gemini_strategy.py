@@ -50,7 +50,7 @@ def combined_geometry(plan, leg, side):
         return None
     tighter, nearer = (max, min) if side > 0 else (min, max)
     entry = plan["entry"]
-    stop = tighter(plan["stop"], leg["invalidation"])
+    stop = plan["stop"]
     trigger = tighter(plan["trigger"], leg["trigger"])
     tp1, tp2 = plan["tp1"], nearer(plan["tp2"], leg["target"])
     risk = side * (entry - stop)

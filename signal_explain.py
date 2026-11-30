@@ -37,6 +37,9 @@ def discord_text(signal):
     from terminal_style import amount
 
     f = signal.get
+    if f("status") == "PAPER MANAGEMENT":
+        return (f"**{signal['symbol']} · {f('management')}** · {f('track')}\n"
+                f"{f('contract')} · {f('remaining')} remaining · stop {amount(f('stop'))}\n{f('explanation')}")
     if signal["status"] == "V3 WATCH":
         return f"**{signal['symbol']} · {signal['movement_state']}** · {amount(f('price'))}\n{signal['explanation']} · Research warning only."
     if signal["status"] == "EMA TREND":
@@ -72,6 +75,10 @@ def discord_text(signal):
                 confirmation += f" · modeled daily loss capacity at scan ${recommendation['daily_capacity']:,.2f}"
             elif recommendation.get("daily_capacity_verified") is False:
                 confirmation += " · paper buying size unverified"
+        if structure := f("structural_risk"):
+            confirmation += f"\n{structure['reason']} · ATR buffer {amount(structure['buffer'])}"
+            if chosen and chosen.get("modeled_loss") is not None:
+                confirmation += f" · stressed position risk ${chosen['modeled_loss']:.2f}"
         if f("futures_cvd"):
             from schwab_futures import proxy_caption
             proxy = proxy_caption(f("futures_cvd"))

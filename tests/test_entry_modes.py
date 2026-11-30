@@ -114,8 +114,12 @@ def test_early_only_worker_never_returns_delivery(tmp_path,monkeypatch):
     monkeypatch.setattr("monitor_engine.build_decision",lambda *a,**k:(deepcopy(p),{}))
     model={"p_tp1":.6,"baseline_p_tp1":.6,"stress_p_tp1":.6,"ev_ci":(0,.1),"baseline_ev_ci":(0,.1)}
     monkeypatch.setattr("monitor_engine.model_summary",lambda *a:model)
+    from tests.test_ranked_paper_path import ranked
+    monkeypatch.setattr("contract_recommendation.recommend", lambda *a, **kw: ranked())
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., ""))
+    p["rank_contracts"] = True
     j=Journal(tmp_path/"journal",dsn="")
-    ctx=SimpleNamespace(session=NOW.date(),ticker="SPX",now=NOW)
+    ctx=SimpleNamespace(session=NOW.date(),ticker="SPX",now=NOW, preview=False)
     for _ in range(2):
         alerts,_=process_scan(j,ctx,{"bars_usable":False,"candles":candles},check_move=False)
         assert not alerts

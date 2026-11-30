@@ -358,6 +358,9 @@ def render(ctx, plan, read=None):
     st.html(STYLE + header + '<div class="mv-level-grid">' + level_html + '</div>'
             + '<div class="mv-score-grid">' + ''.join(cards) + '</div>')
     st.caption("Scores show current evidence on a 0–100 scale. Scenario barriers use recent volatility. Both are experimental.")
+    if structure := plan.get("structural_risk"):
+        st.caption(f"Trade Plan stop {number(plan['stop'])} · {structure['reason']} · "
+                   f"{number(structure['buffer'])} points beyond the reference.")
     st.subheader("Movement confirmation")
     details = []
     for ind in checklist(sig, plan):

@@ -21,7 +21,7 @@ An aligned plan supplies the direction, price target, invalidation and holding p
 
 A current two-sided quote, synchronized spot, tradeable series and reported zero delay are prerequisites for ranking with live inputs. The default long entry uses the ask. Exit estimates charge for the spread and fees. The active paper book supplies remaining loss capacity after closed P&L and reserved stop exposure. A missing heartbeat or unpriced open position leaves the displayed quantity provisional and holds ranked entry confirmation. A later paper fill requires a fresh post-alert Webull quote for the same OCC series at or below the approved ask. A Schwab-ranked contract may therefore produce a legitimate skipped paper fill. An unavailable displayed ask size limits a modeled purchase to one contract. Open positions retain their original series. The position panel flags historical bids and withholds updated valuation when the required observations are stale.
 
-The working source enforces a maximum debit of $1,000, two contracts, a 20% premium stop, a $500 daily loss stop and the separate $300 SPX spread risk cap. Stops act on available quotes. Realized losses can exceed a modeled stop when quotes gap. Existing Render services, Streamlit entry points and order-routing configuration do not require changes for this package.
+The working source enforces a maximum debit of $3,000, two contracts, a buffered structural stop, a paper dollar-risk budget, a $1,000 daily loss stop and the separate $300 SPX spread risk cap. Stops act on available quotes. Realized losses can exceed a modeled stop when quotes gap. Existing Render services, Streamlit entry points and order-routing configuration do not require changes for this package.
 
 ## How selection quality is measured
 

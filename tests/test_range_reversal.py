@@ -137,7 +137,7 @@ def test_shared_gates_and_optional_context():
 
 
 @pytest.mark.parametrize("side", [1, -1])
-@pytest.mark.parametrize("ranked", [False, True], ids=["single-expiry-rollback", "ranked-exact-series"])
+@pytest.mark.parametrize("ranked", [False, True], ids=["ranking-disabled", "ranked-exact-series"])
 def test_worker_and_paper_journal_route(tmp_path, monkeypatch, side, ranked):
     monkeypatch.setenv("QD_V3_SELECTION", str(ranked).lower())
     args = range_inputs(side)
@@ -187,7 +187,7 @@ def test_worker_and_paper_journal_route(tmp_path, monkeypatch, side, ranked):
     if ranked:
         alerts, (report,) = dry_monitor.run([symbol], now, 30, dry_run=True)
         assert not alerts and report["contract_ranking"]["reason"] == "Verified chain pending"
-        assert report["contract_ranking"]["contract"] is None and report["status"] == "GET READY"
+        assert report["contract_ranking"]["contract"] is None and report["status"] == "WAIT"
     first, _ = worker.run([symbol], now, 30)
     assert not any(p["status"] in ENTRY_STATES for _, p in first)
     clock[0] += MINUTE / 2
@@ -195,7 +195,7 @@ def test_worker_and_paper_journal_route(tmp_path, monkeypatch, side, ranked):
     if ranked:
         alerts, (report,) = dry_monitor.run([symbol], clock[0], 30, dry_run=True)
         diagnostic = report["contract_ranking"]
-        assert not alerts and report["status"] == "GET READY"
+        assert not alerts and report["status"] == "WAIT"
         assert diagnostic["status"] == "developing" and diagnostic["source"] == "Schwab"
         assert diagnostic["daily_capacity_verified"] is False and "provisional" in diagnostic["reason"]
         assert diagnostic["contract"].startswith(symbol) and diagnostic["side"] == ("call" if side == 1 else "put")
@@ -205,6 +205,12 @@ def test_worker_and_paper_journal_route(tmp_path, monkeypatch, side, ranked):
         assert not journal.records(symbol, "candidate"), "A dry-run must never reserve a candidate"
     alerts, _ = worker.run([symbol], clock[0], 30)
     entries = [(i,p) for i,p in alerts if p["status"] in ENTRY_STATES]
+    if not ranked:
+        assert not entries
+        with journal.connection() as db:
+            ledger.ingest(db)
+            assert not ledger.rows(db)
+        return
     assert len(entries) == 1
     ident, p = entries[0]
     assert p["setup"] == RANGE_SETUP and p["direction"] == side

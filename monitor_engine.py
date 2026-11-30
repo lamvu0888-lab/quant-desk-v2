@@ -128,6 +128,9 @@ def process_scan(journal, ctx, read, *, check_move=True):
     scope, symbol, now = plan_scope(plan), ctx.ticker, ctx.now
     market_open = session_state(now)["status"] == "OPEN"
     alerts = []
+    for event in journal.records(symbol,"paper_management",scope=str(ctx.session),limit=24):
+        if timedelta(0) <= now-utc(event["origin"]) <= timedelta(minutes=2):
+            alerts.append((event["id"],event["payload"]))
     entry_alert = None
     # Candles must be usable for outcomes even when options flow is missing.
     if (read.get("bars_usable", True) and not read["bars"].error and not feed_has_delay(read["bars"]) and read["candles"]
@@ -150,6 +153,14 @@ def process_scan(journal, ctx, read, *, check_move=True):
         settle_hedges(journal, symbol, read["candles"], now)
     if not market_open:
         return alerts, plan
+
+    sig = plan.get("movement_v3") or {}
+    if sig.get("preview") is False and sig.get("at") and sig.get("price") and not plan.get("data_reasons"):
+        features = sig.get("features") or {}
+        sample = {k: features.get(k) for k in ("net_pressure","footprint_pressure","velocity","sweep","vwap_distance")}
+        sample.update(at=sig["at"], source=sig.get("source"), failed=sig.get("state")=="FAILED MOVE",
+                      ema=((plan.get("ema") or {}).get("3m") or {}).get("direction"), regime=plan.get("regime"))
+        journal.insert(event_id("exit-pressure", symbol, sig["at"]), symbol, "exit_pressure", str(ctx.session), now, sample)
 
     move_alert = price_alert(journal, ctx, read) if check_move else None
     if move_alert:

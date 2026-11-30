@@ -40,7 +40,7 @@ def number(value, digits=2):
     return "Unavailable" if value is None else f"{value:.{digits}f}"
 
 
-def pinned_positions(ctx):
+def pinned_positions(ctx, *, all_tracks=False):
     """Read the actual baseline paper ledger without initializing it or changing its state."""
     from gemini_advisor import BASELINE
     from paper_engine import PaperLedger
@@ -53,12 +53,21 @@ def pinned_positions(ctx):
     except (sqlite3.Error, psycopg.Error, OSError):
         st.caption("Paper position status unavailable from this journal.")
         return []
-    return [row for row in rows if row.get("symbol") == ctx.ticker and row.get("track", BASELINE) == BASELINE]
+    return [row for row in rows if row.get("symbol") == ctx.ticker and (all_tracks or row.get("track", BASELINE) == BASELINE)]
 
 
 def position_panel(trade, now):
     selected = ((trade["plan"].get("contract_recommendation") or {}).get("selected") or {})
     st.markdown(f"**{selected.get('label') or trade['contract']}** · {trade['remaining']} open · entry {money(trade['entry_ask'])}")
+    plan = trade["plan"]
+    if policy := plan.get("structural_risk"):
+        st.write(f"{trade.get('track','Paper')} · {trade.get('exit_status','HOLD')} · underlying entry {number(trade.get('spot'))} · "
+                 f"original stop {number(plan['stop'])} · trailing stop {number(trade.get('current_stop'))}")
+        st.caption(f"{policy.get('reason')} · ATR buffer {number(policy.get('buffer'))} · estimated risk {money(trade.get('estimated_risk'))} · "
+                   f"emergency limit {money(trade.get('risk_limit'))} · TP1 {number(plan.get('tp1'))} · TP2 {number(plan.get('tp2'))} · "
+                   f"reward/risk {number(plan.get('rr'))} · estimated stop bid {money(selected.get('stop_premium'))}")
+        if trade.get("stop_history"):
+            st.dataframe(trade["stop_history"], hide_index=True)
     if proxy := trade["plan"].get("futures_cvd"):
         from schwab_futures import proxy_caption
         if caption := proxy_caption(proxy):
@@ -85,6 +94,8 @@ def contract_panel(ctx, plan):
         return
     row = rec.get("selected")
     st.subheader("Option contract")
+    if policy := plan.get("structural_risk"):
+        st.caption(f"{policy.get('reason')} · {number(policy.get('multiplier'))} × 5m ATR · stop {number(plan.get('stop'))}")
     if not row:
         st.info(rec.get("reason") or "Waiting for a qualified direction and usable option quotes.")
         return
@@ -103,6 +114,9 @@ def contract_panel(ctx, plan):
     elif rec.get("daily_capacity") is not None:
         st.caption(f"Available modeled daily loss capacity at evaluation: {money(rec['daily_capacity'])}.")
     target = row.get("target_premium")
+    if "risk_per_contract" in row:
+        st.caption(f"Stressed risk per contract {money(row['risk_per_contract'])} · TP2 estimated net {money(row.get('target2_net'))} · "
+                   + " / ".join(f"${b}: {q} contracts" for b,q in row.get('paper_sizes', {}).items()))
     stop = row.get("stop_premium")
     kpis([("Bid / ask", f"{money(row['bid'])} / {money(row['ask'])}", f"Budgeted debit {money(row['cost'])}", ""),
           ("At target", money(target), f"Modeled net {money(row.get('target_net'))}", ""),

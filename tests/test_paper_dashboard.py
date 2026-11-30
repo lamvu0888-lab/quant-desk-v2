@@ -12,8 +12,19 @@ from tradytics_feed import Feed, Snapshot
 
 START = datetime(2026, 11, 13, 15, 0, tzinfo=timezone.utc)
 PLAN = {"status": "ENTER LONG", "direction": 1, "score": 82, "entry": 675, "trigger": 674.5,
-        "stop": 673, "tp1": 677, "tp2": 680, "invalidation": 674, "hold": 8,
+        "stop": 673.75, "tp1": 677, "tp2": 680, "invalidation": 674, "hold": 8,
         "movement": {"accelerating": True}, "setup": "Breakout", "source": "Webull"}
+
+
+def qualified(plan, at, strike):
+    day = at.date().isoformat()
+    selected = dict(symbol="SPY", contract=f"SPY{at:%y%m%d}C{int(strike*1000):08d}",
+                    expiry=day, type="call", strike=strike, quantity=2, bid=2.30, ask=2.40,
+                    quote_at=stamp(at), stop_premium=1.50, stressed_stop_premium=1.45, risk_per_contract=96.30)
+    return dict(plan, structural_risk=dict(buffer=.10,reason="Completed higher low"),
+                contract_recommendation=dict(selected=selected, status="qualified", simulated=False,
+                symbol="SPY", direction=1, origin=stamp(at), expires_at=stamp(at+timedelta(seconds=30)),
+                stop=plan["stop"], target=plan["tp1"], hold=plan["hold"]))
 
 
 @pytest.mark.parametrize("early", [False, True])
@@ -22,11 +33,11 @@ def test_worker_from_confirmed_alert_to_partial_and_stop(tmp_path, monkeypatch, 
     book = PaperLedger(journal)
     book.start(START)
     if early:
-        journal.record_early("early", "SPY", "0DTE", START, dict(PLAN, stop=673.8, score=60), timedelta(minutes=10))
+        journal.record_early("early", "SPY", "0DTE", START, qualified(dict(PLAN, stop=673.8, score=60),START,676), timedelta(minutes=10))
     adaptive = {"profile": "Expanding trend", "tp1": 678., "tp2": 682., "rr": 1.5, "rr2": 3.5}
     for ident, state in (() if early else (("sent-id", "sent"), ("reserved-id", "claimed"))):
         journal.record_candidate(ident, "SPY", "0DTE", START,
-                                 {"plan": {**PLAN, "setup": ident, "adaptive_exit": adaptive},
+                                 {"plan": qualified({**PLAN, "setup": ident, "adaptive_exit": adaptive},START,676),
                                   "decision_status": PLAN["status"]},
                                  alert_id=ident, cooldown=timedelta(minutes=10))
         journal.claim_delivery(ident)
@@ -68,6 +79,9 @@ def test_worker_from_confirmed_alert_to_partial_and_stop(tmp_path, monkeypatch, 
         assert rows()[0]["contract"] == "SPY261113C00676000"
         assert rows()[0]["qty"] == 2
         assert unrealized(rows()[0], now) == -22.60
+        with journal.connection() as db:
+            budgets = {t["risk_limit"]: t["qty"] for t in book.rows(db, budgets=True)}
+        assert budgets == {100: 1, 150: 1, 200: 2}
 
         now, spot, bid = START + timedelta(seconds=20), 677.50, 2.90
         worker.poll(assert_lock)

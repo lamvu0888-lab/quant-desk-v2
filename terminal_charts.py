@@ -43,7 +43,7 @@ def _session_slots(minutes):
 
 
 def price_figure(bars, ticker, timeframe, *, levels=None, overlays=True, orders=(), order_labels=False, quote=None,
-                 show_ema=False, studies=(), oscillator="Off", levels_by_close=None, five_minute_ema=None, chart_type="Candles"):
+                 show_ema=False, studies=(), oscillator="Off", levels_by_close=None, five_minute_ema=None, chart_type="Candles", paper_positions=()):
     rows = bars[-780:]
     times = [utc(row["time_utc"]) for row in rows]
     labels = [stamp.strftime("%b %d") if timeframe == "1D" else stamp.astimezone(ET).strftime("%b %d · %H:%M") for stamp in times]
@@ -134,6 +134,22 @@ def price_figure(bars, ticker, timeframe, *, levels=None, overlays=True, orders=
                 fig.add_annotation(x=.99, xref="x domain", xanchor="right", y=price, yref="y", text=esc(label),
                                    name="price-level", font=dict(color=color,size=10), showarrow=False,
                                    bgcolor="rgba(20,31,48,.92)", borderpad=1)
+    if width:
+        for trade in paper_positions:
+            start = time_or_none(trade.get("opened"))
+            if not start:
+                continue
+            steps = [(start, trade["plan"]["stop"], "Original structural stop")]
+            steps.extend((utc(h["at"]), h["stop"], h["reason"]) for h in trade.get("stop_history", []))
+            xs, ys, notes = [], [], []
+            for at, stop, reason in steps:
+                i = max(0, min(len(times)-1, bisect_right(times, at)-1))
+                xs.append(positions[i]+max(0.,min(1.,(at-times[i])/width)))
+                ys.append(stop)
+                notes.append(reason)
+            fig.add_scatter(x=xs+[max(xs[-1],positions[-1]+1)], y=ys+[ys[-1]], text=notes+[notes[-1]],
+                            mode="lines+markers", line=dict(shape="hv",dash="dash"), name=f"{trade.get('track','Paper')} stop",
+                            hovertemplate="%{text}<br>%{y:.2f}<extra></extra>", row=1,col=1)
     if orders and timeframe != "1D":
         width = interval_length(timeframe)
         visible = []

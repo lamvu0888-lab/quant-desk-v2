@@ -38,6 +38,9 @@ def synthetic_inputs(direction=1):
                         "close": price, "high": max(price, price - direction * .04) + .025,
                         "low": min(price, price - direction * .04) - .025,
                         "vwap": price, "volume": 2500 if i >= 115 else 1000, "closed": True})
+    # Genuine pullbacks in an otherwise trending fixture, confirmed by subsequent minutes.
+    for i in (108, 116):
+        candles[i]["low" if direction == 1 else "high"] -= direction * .09
     buckets = chart_buckets(candles, 5)
     flow = [{"time": bar["time_utc"], "net_premium_usd": direction * (100000 if i < len(buckets) - 3 else 500000)}
             for i, bar in enumerate(buckets)]
@@ -234,15 +237,18 @@ def test_provider_shaped_inputs_use_live_dashboard_and_worker_assembly(symbol):
 def test_worker_transitions_settlement_and_duplicate_suppression(tmp_path, monkeypatch):
     args = synthetic_inputs()
     now = args["now"]
-    ctx = SimpleNamespace(now=now, ticker="SPY", session=args["session"])
+    ctx = SimpleNamespace(now=now, ticker="SPY", session=args["session"], preview=False)
     journal = Journal(tmp_path / "worker.sqlite3", dsn="")
 
     def assembled(context, _read, **_):
         plan = make_trade_plan(**{**args, "now": context.now})
-        plan.update(symbol=context.ticker, option_quote={"ready": True}, data_reasons=[], price_context_ready=True, dealer_note="Gamma snapshot unavailable")
+        plan.update(symbol=context.ticker, rank_contracts=True, option_quote={"ready": True}, data_reasons=[], price_context_ready=True, dealer_note="Gamma snapshot unavailable")
         return plan, {}
 
     monkeypatch.setattr("monitor_engine.build_decision", assembled)
+    from tests.test_ranked_paper_path import ranked
+    monkeypatch.setattr("contract_recommendation.recommend", lambda *a, **kw: ranked())
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., ""))
     monkeypatch.setattr("monitor_engine.get_hedge", lambda *_: (None, {}))
     monkeypatch.setattr("monitor_engine.model_summary", lambda *_: {
         "version": "test-model", "p_tp1": .55, "baseline_p_tp1": .5, "stress_p_tp1": .46,
