@@ -60,3 +60,21 @@ def test_paid_queue_does_not_claim_old_reviews_or_other_tickers(tmp_path):
         rows = queue.run(db, "SELECT DISTINCT state FROM qd_gemini_job").fetchall()
     assert rows == [("queued",)]
 
+
+
+
+def test_primary_webull_route_receives_quote_and_history_snapshots(monkeypatch):
+    feed = Mock()
+    snapshots = {"quote": object(), "history": object()}
+    feed.prices.side_effect = lambda symbols: {symbols[0]: snapshots}
+    monkeypatch.setattr(schedule, "price_source", lambda *args: "Webull" if args[0] != "SPX" else "Schwab")
+    monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
+    contexts = []
+    def route(ctx, preference):
+        contexts.append(ctx)
+        raise RuntimeError("stop at routing boundary")
+    monkeypatch.setattr(schedule, "route_price", route)
+    schedule.scan_plans(Mock(), None, feed, None, now_fn=lambda: at(16, 0))
+    assert [(ctx.ticker, ctx.webull_prices) for ctx in contexts] == [
+        ("SPY", snapshots), ("SPX", None), ("QQQ", snapshots)]
+    assert [args[0][0] for args in feed.prices.call_args_list] == [["SPY"], ["QQQ"]]

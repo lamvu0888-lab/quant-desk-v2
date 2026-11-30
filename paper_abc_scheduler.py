@@ -38,8 +38,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         try:
             dte = monitor_dte(store, symbol, active_session(now), now, schwab)
             source = price_source(symbol, preference, webull, schwab)
+            # Desk consumes supplied Webull quote/history snapshots; it doesn't fetch
+            # them for a primary Webull route as part of route_price().
+            prices_by_symbol = webull.prices([symbol]) if source == "Webull" and webull else {}
             ctx = Desk(symbol, now, store, False, False, dte, True, source,
-                       webull_store=webull, schwab_store=schwab)
+                       webull_store=webull, webull_prices=prices_by_symbol.get(symbol), schwab_store=schwab)
             ctx.expiry_waiting = dte is None
             ctx, prices = route_price(ctx, preference)
             read = read_workspace(ctx, prices=prices)
