@@ -60,6 +60,8 @@ def run_worker(once=False):
     last_review = None
     reviews = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-paper") if advisor else None
     pending = None
+    swing = swing_pool = swing_task = None
+    next_swing = 0.0
     scheduler = scan_pool = scan_task = None
     next_scan = 0.0
     plan_symbols = () if scheduler_requested else None
@@ -88,8 +90,27 @@ def run_worker(once=False):
                         print("Paper A/B/C scheduler enabled for SPY, SPX, QQQ; plans only.", flush=True)
                     except Exception as exc:
                         print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
+            if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
+                try:
+                    from swing_leaps import Worker as SwingWorker
+                    from paper_engine import executable_quotes
+                    swing = SwingWorker(journal, tradytics.client, config,
+                                        option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock))
+                    swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
+                    print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
+                except Exception as exc:
+                    print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
             while True:
                 assert_lock()
+                if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
+                    if swing_task is not None:
+                        error = swing_task.exception()
+                        if error:
+                            from tradytics_feed import FeedError
+                            issue = error.status if isinstance(error, FeedError) else type(error).__name__
+                            print(f"Swing & LEAPS cycle: {issue}.", flush=True)
+                    next_swing = time.monotonic() + 300
+                    swing_task = swing_pool.submit(swing.poll)
                 try:
                     worker.poll(assert_lock)
                     now = clock()
@@ -126,6 +147,8 @@ def run_worker(once=False):
                     return
                 time.sleep(5 if session_state()["status"] == "OPEN" else 15)
     finally:
+        if swing_pool:
+            swing_pool.shutdown(wait=True, cancel_futures=True)
         if scan_pool:
             scan_pool.shutdown(wait=True, cancel_futures=True)
         if scheduler:
@@ -196,6 +219,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             import psycopg
             return psycopg.connect(dsn, connect_timeout=4, options="-c statement_timeout=4500 -c default_transaction_read_only=on")
         return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+    from swing_leaps_view import paper_view
+    try:
+        swing_ui = st.secrets.get("QD_SWING_PRIVATE_UI") or config("QD_SWING_PRIVATE_UI")
+    except FileNotFoundError:
+        swing_ui = config("QD_SWING_PRIVATE_UI")
+    if is_demo or str(swing_ui).lower() in ("1","yes","true"):
+        paper_view(read_connection, selected_symbol, preview=is_demo)
 
     def read_reviews(day):
         db = read_connection()

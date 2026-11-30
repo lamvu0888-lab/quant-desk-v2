@@ -47,6 +47,8 @@ ENDPOINTS = {
     "signals": Endpoint("/signals", "Tradytics signals", "signals", 35),
     "signal": Endpoint("/signals/{id}", "Signal detail", "signals", 60),
     "performance": Endpoint("/signals/performance", "Signal performance", "signals", 300),
+    "swing_news": Endpoint("/news", "Ticker news", "market", 300),
+    "swing_earnings": Endpoint("/calendar/earnings", "Earnings calendar", "market", 1800),
     "screener": Endpoint("/screener/stocks", "Stock screener", "scanner", 300),
 }
 
