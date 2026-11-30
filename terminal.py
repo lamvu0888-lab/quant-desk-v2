@@ -48,6 +48,7 @@ PAGES_LABEL = {
     "Scanner": ("Stock scanner", "Find names with active options, high relative volume or large off-exchange prints.", "⌕"),
     "TradingView": ("TradingView levels", "Export the current price levels as a Pine indicator.", "↗"),
     "Learn": ("Learn", "A practical guide to the tools on your desk.", "▤"),
+    "Swing & LEAPS": ("Swing & LEAPS", "Daily stock candidates, news and longer-horizon contract research.", "S"),
     "Paper Trading": ("Paper Trading", "Review simulated positions and fills for this ticker.", "◇"),
     "Data Health": ("Data health", "Connection, permissions and source timing across the desk.", "⊙"),
 }
@@ -147,7 +148,7 @@ def open_symbol():
 
 
 PRIMARY_PAGES = ("Overview", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
-                 "Forecast", "Paper Trading", "Learning", "Data Health", "Learn")
+                 "Forecast", "Paper Trading", "Swing & LEAPS", "Learning", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
 
@@ -303,7 +304,7 @@ def main():
                           type="primary" if symbol == ticker else "secondary")
         favorites_panel(ticker, schwab_store(local) if schwab_configured else None)
         mode = st.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
-        if page in ("Contracts", "Paper Trading") or ticker in FUTURES:
+        if page in ("Contracts", "Paper Trading", "Swing & LEAPS") or ticker in FUTURES:
             # The contract workspace selects an actual series from its own listed expirations.
             # Preserve the global scope selection for the other workspaces.
             st.session_state["desk_expiry_mode"] = st.session_state["desk_expiry_mode"]
@@ -354,6 +355,12 @@ def main():
         learn_page(go_to, NAV_LABELS, PAGES_LABEL)
         return
     header(page)
+    if page == "Swing & LEAPS":
+        from swing_leaps_view import workspace
+        workspace(ticker, preview, paused, store, config_value(local, "MONITOR_JOURNAL_DSN"),
+                  config_value(local, "MONITOR_JOURNAL_PATH", ROOT / "monitor_data/runtime/quant_desk.sqlite3"),
+                  private_live=config_value(local, "QD_SWING_PRIVATE_UI").lower() in ("1","yes","true"))
+        return
     if page == "Paper Trading":
         from paper_dashboard import dashboard
         dashboard(ticker, preview=preview, paused=paused)
