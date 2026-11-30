@@ -1,4 +1,5 @@
 """Bounded post-close research feedback. External processing is explicit opt-in."""
+from instrument_universe import is_security
 import json
 import math
 from openai_intelligence import IntelligenceError, policy, reserve, structured
@@ -30,7 +31,7 @@ def validate(data):
     if not isinstance(data,dict) or set(data)!=set(schema()["required"]): raise ValueError("Unexpected proposal fields")
     if any(not isinstance(data[k],str) or not 1<=len(data[k])<=2000 for k in FIELDS):
         raise ValueError("Invalid research field")
-    if data["ticker"] not in ("SPY","SPX","QQQ","ALL"): raise ValueError("Unknown ticker")
+    if not is_security(data["ticker"]): raise ValueError("Unknown ticker")
     if data["regime"] not in schema()["properties"]["regime"]["enum"]:raise ValueError("Unknown regime")
     key=data["parameter"]
     if key not in BOUNDS: raise ValueError("Parameter outside allowlist")
@@ -106,7 +107,7 @@ def bounded_section(value, limit):
 
 def research_aggregate(day, report):
     symbols = {s:{k:v for k,v in block.items() if k in REPORT_LIMITS}
-               for s,block in report.items() if s in ("SPY","SPX","QQQ")}
+               for s,block in report.items() if is_security(s) and isinstance(block,dict)}
     data = {"session":str(day),"symbols":symbols,"current":parameters()}
     if wire_size(data) > 24000:
         data["symbols"] = {s:{k:bounded_section(v, REPORT_LIMITS[k]) for k,v in block.items()}
@@ -134,7 +135,10 @@ def feedback(journal,day,report,*,transport=None,lookup=None,now=None):
         answer, actual = structured(journal, os.environ["OPENAI_API_KEY"], model, effort,
                                     "research_review", prompt, aggregate, schema(), "openai:"+str(day),
                                     post=transport, lookup=lookup, now=now)
-        return {"status":"Pending offline evaluation", "proposal":validate(answer), "cost_usd":actual, "model":model}
+        proposal = validate(answer)
+        if proposal["ticker"] != "ALL" and proposal["ticker"] not in aggregate["symbols"]:
+            raise ValueError("Ticker outside the submitted research observations")
+        return {"status":"Pending offline evaluation", "proposal":proposal, "cost_usd":actual, "model":model}
     except IntelligenceError as exc:
         return {"status":str(exc)}
     except (ValueError, KeyError, TypeError):

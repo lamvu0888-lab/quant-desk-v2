@@ -296,8 +296,8 @@ def option_entry_panel(ctx, plan):
              small=True)
 
 
-def journal_panel(ctx, plan):
-    scenario_panel(ctx)
+def journal_panel(ctx, plan, read=None):
+    scenario_panel(ctx, plan, read)
     scope_key = (ctx.ticker, current_scope(ctx), ctx.preview)
     history = st.session_state.setdefault("qd25_dashboard_changes", {})
     events = history.setdefault(scope_key, [])

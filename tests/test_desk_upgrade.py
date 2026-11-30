@@ -89,7 +89,7 @@ def test_range_break_requires_fresh_price_and_flow_agreement():
     opened, _ = rth_bounds(day)
     bars = [{"time_utc": (opened + timedelta(minutes=i * 5)).isoformat(),
              "close": 100 + .05*i if i < 7 else 102, "high": 101 if i < 7 else 103, "low": 99} for i in range(8)]
-    rows = [{"time": bar["time_utc"], "net_premium_usd": 0 if i < 5 else 100_000} for i, bar in enumerate(bars)]
+    rows = [{"time": bar["time_utc"], "net_premium_usd": 10_000 if i < 5 else 100_000} for i, bar in enumerate(bars)]
     regime = {"label": "Expanding", "atr": 1, "volume_ratio": 1.4}
     levels = price_levels(bars, day)
     result = setup_read(bars, rows, day, regime, levels)

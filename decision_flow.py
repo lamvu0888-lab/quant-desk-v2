@@ -1,6 +1,7 @@
 """Shared assembly of live decision inputs and model risk checks."""
 from __future__ import annotations
 
+from instrument_universe import is_security
 from datetime import datetime, timedelta
 
 from adaptive_exits import propose as propose_exits
@@ -55,7 +56,7 @@ def price_quote_issues(ctx, quote, *, setup_close=None):
         return ["Price polling is paused."]
     stamp = time_or_none(field(quote, "price_at", "time"))
     if ctx.price_provider == "Schwab":
-        issues = [] if ctx.schwab_quote_state == "FRESH QUOTE" else [f"Schwab cash SPX quote · {ctx.schwab_quote_state}."]
+        issues = [] if ctx.schwab_quote_state == "FRESH QUOTE" else [f"Schwab {ctx.ticker} quote · {ctx.schwab_quote_state}."]
     elif ctx.price_provider == "Webull":
         issues = [] if ctx.webull_quality.get("quote_ready") else ["Waiting for a fresh Webull price."]
     else:
@@ -109,7 +110,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     session = session_state(ctx.now)
     minute_close = read.get("minute_close")
     points = []
-    footprint_source = "Observed ETF footprint" if ctx.ticker not in INDICES else "ES/MES footprint proxy"
+    footprint_source = "Footprint unavailable"
     cvd_proxy = None
     cross_market = None
     if (ctx.ticker == "SPX" and ctx.webull_store and
@@ -133,6 +134,16 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         value = cvd_context(read["candles"], ctx.session, minute_close, f"{ctx.ticker} estimated share CVD")
         if value["delta"] is not None:
             cvd_proxy = {**value, "symbol": ctx.ticker, "quality": "estimated"}
+    if (session["status"] == "OPEN" and not ctx.paused and not ctx.preview and minute_close
+            and ctx.ticker not in INDICES and callable(getattr(ctx.webull_store, "stock_footprint", None))):
+        footprint = ctx.webull_store.stock_footprint(ctx.ticker)
+        if (not footprint.error and footprint.snapshot and footprint.snapshot.meta.get("symbol") == ctx.ticker
+                and not simulated_feed(footprint) and footprint.snapshot.meta.get("delay_minutes") == 0):
+            footprint_source = f"{ctx.ticker} observed footprint"
+            points = footprint.obj.get("points", [])
+            pressure = recent_pressure(points, minute_close)
+            if pressure is not None:
+                cvd_proxy = {**pressure, "symbol": ctx.ticker, "quality": "footprint"}
     future_proxy = schwab_futures_context(ctx, minute_close)
     if future_proxy:
         leg = future_proxy["legs"][future_proxy["primary"]]
@@ -165,17 +176,13 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             if dealer_scenario:
                 plan = assemble(levels)
     flow1 = Feed()
-    if ctx.ticker in ("SPX", "SPY", "QQQ") and session["status"] == "OPEN" and not ctx.paused:
+    if is_security(ctx.ticker) and session["status"] == "OPEN" and not ctx.paused:
         flow1 = ctx.timeline(interval="1m")
-        if not ctx.preview and ctx.ticker in ("QQQ", "SPY") and callable(getattr(ctx.webull_store, "stock_footprint", None)):
-            footprint = ctx.webull_store.stock_footprint(ctx.ticker)
-            if not footprint.error and footprint.snapshot and not simulated_feed(footprint) and footprint.snapshot.meta.get("delay_minutes") == 0:
-                points = footprint.obj.get("points", [])
     # Evaluate movement before entry and option gates. A fresh ignition should request
     # an immediate contract read on the worker even while a strategy remains in WAIT.
     sig = None
     movement_issue = False
-    if v3_enabled("MOVEMENT", True) and ctx.ticker in ("SPY", "SPX", "QQQ"):
+    if v3_enabled("MOVEMENT", True) and is_security(ctx.ticker):
         gamma_time = source_stamp("exposure", read["gamma_feed"], ctx.ticker) if gamma else None
         inputs = {**plan, "cross_market": cross_market, "gamma_at": gamma_time.isoformat() if gamma_time else None,
                   "iv_at": iv["atm_at"]}
@@ -202,7 +209,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         if iv["atm_sample"]:
             plan = assemble(levels)
     plan["symbol"] = ctx.ticker
-    plan["rank_contracts"] = bool(ctx.ticker in ("SPY", "SPX", "QQQ") and v3_enabled("SELECTION", True))
+    plan["rank_contracts"] = bool(is_security(ctx.ticker) and v3_enabled("SELECTION", True))
     if box:
         plan["price_fallback"] = bool(ctx.price_fallback)
     plan["underlying_cost_bps"] = 1.0
@@ -283,7 +290,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     plan["crossings"] = (level_crossings(day[-2]["close"], day[-1]["close"], plan["gamma_levels"])
                          if len(day) >= 2 and not quality and gamma_at and gamma_at <= utc(day[-1]["time_utc"]) else [])
     plan["confirmation_modes"] = confirmation(plan, ctx.now, flow1, points, footprint_source, read["candles"])
-    if ctx.ticker in ("SPY", "SPX", "QQQ"):
+    if is_security(ctx.ticker):
         plan["adaptive_exit"] = propose_exits(plan, read["regime"].get("atr"), levels)
     if simulated_context(ctx, read) or simulated_feed(flow1) or simulated_feed(research_feed):
         plan["demo"] = True
@@ -320,7 +327,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
 def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     """An exact verified contract is required before an underlying setup can authorize a paper entry."""
     if not plan.get("rank_contracts"):
-        if ctx.ticker in ("SPY","SPX","QQQ") and plan.get("structural_risk") and plan["status"] in ENTRY_STATES:
+        if is_security(ctx.ticker) and plan.get("structural_risk") and plan["status"] in ENTRY_STATES:
             return {**plan, "status":"WAIT","missing":["Enable contract comparison for stressed paper risk sizing."]}
         return plan
     from contract_recommendation import recommend
@@ -348,6 +355,7 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
             "ready": True,
         }
     if plan["status"] in ENTRY_STATES and (not selected or ranking["status"] != "qualified"):
+        plan["awaiting_ranked_quote"] = True
         plan["status"] = "WAIT" if plan.get("structural_risk") else "GET READY"
         plan["missing"] = [ranking["reason"], *plan.get("missing", [])]
     return plan

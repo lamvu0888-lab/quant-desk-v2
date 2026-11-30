@@ -4,6 +4,8 @@ Requires a fine-grained GitHub token with Contents read/write for this repositor
 Never store secrets in tracked JSON. Fails closed on invalid remote configuration.
 """
 from __future__ import annotations
+from data_utils import DataError
+from instrument_universe import DEFAULT_MONITORED, feature_map, is_security, ticker_symbol
 import base64
 import json
 import os
@@ -12,7 +14,7 @@ import time
 from urllib.parse import quote
 import requests
 
-DEFAULT = {'symbols': ['SPY', 'SPX'], 'interval_seconds': 30, 'enabled': True}
+DEFAULT = {'symbols': list(DEFAULT_MONITORED), 'interval_seconds': 30, 'enabled': True}
 CONFIG_PATH = 'monitor_data/discord_watchlist.json'
 LOG_PATH = 'monitor_data/signal_history.json'
 
@@ -22,8 +24,11 @@ def normalize_symbols(values):
         raise ValueError('Tickers must be a list')
     out = []
     for value in values:
-        symbol = str(value).strip().upper()
-        if not re.fullmatch(r'[A-Z][A-Z0-9.\-]{0,11}', symbol):
+        try:
+            symbol = ticker_symbol(value)
+        except DataError as exc:
+            raise ValueError(str(exc)) from exc
+        if not is_security(symbol):
             raise ValueError(f'Invalid ticker: {value}')
         if symbol not in out:
             out.append(symbol)
@@ -93,6 +98,7 @@ class SharedStore:
         result['symbols'] = normalize_symbols(result['symbols'])
         result['interval_seconds'] = max(30, int(result['interval_seconds']))
         result['enabled'] = result['enabled'] is True
+        feature_map(result)
         return result, sha
 
     def history(self):

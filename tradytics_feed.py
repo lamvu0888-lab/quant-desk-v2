@@ -313,10 +313,13 @@ class FeedStore:
             self._closed = True
             self._pool.shutdown(wait=False, cancel_futures=True)
 
-    def refresh(self):
+    def refresh(self, symbol=None):
         with self._lock:
-            for entry in self._entries.values():
-                entry.next_due = 0
+            for (endpoint, params), entry in self._entries.items():
+                if symbol and (dict(params).get("symbol") or ("SPX" if endpoint in ("quote","history","daily") else None)) != symbol:
+                    continue
+                if not symbol or not entry.feed.error:
+                    entry.next_due = 0
 
     def get(self, name, *, paused=False, **params):
         if not self.client.configured:

@@ -1,4 +1,5 @@
 """Decision-oriented contract scenarios using the desk's verified quotes and listed series."""
+from instrument_universe import is_security
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -170,11 +171,13 @@ def open_recommendation(symbol, expiry, side, contract, target, arrival, entry, 
     from terminal_data import valid_date
     at = time_or_none(arrival)
     day = valid_date(str(expiry))
-    if symbol not in ("SPY","SPX","QQQ") or not day or not at or side not in ("call","put"):
+    if not is_security(symbol) or not day or not at or side not in ("call","put"):
         return
     if not (positive(entry) and positive(target) and isinstance(contract,str)):
         return
     code = contract.replace(" ","").upper()
+    from ticker_workspace import select
+    select(symbol)
     st.session_state["opc_link"]={"ticker":symbol,"expiry":day,"side":side,"code":code,
                                   "target":float(target),"arrival":at,"entry":float(entry),
                                   "preview":bool(preview),"invalidation":positive(invalidation),"pending":True}
@@ -248,12 +251,12 @@ def contracts(ctx):
     if not enabled("OPTIONS",True):
         st.info("Contract Intelligence is disabled.")
         return
-    if ctx.ticker not in ("SPX","SPY","QQQ"):
-        st.info("Select SPX, SPY or QQQ to analyze listed option contracts.")
+    if not is_security(ctx.ticker):
+        st.info("Listed US equity and index option chains are unavailable for this asset.")
         return
     listing=contract_expirations(ctx)
     if (not ctx.preview and simulated_feed(listing)) or first_listed_dte(listing,ctx.ticker,ctx.session,ctx.now) is None:
-        st.info("Waiting for a current listing for this ticker.")
+        st.info(f"{ctx.ticker} · {listing.error or ('Loading listed expirations' if listing.loading else 'No current listed expirations verified by the connected providers')}.")
         return
     today=ctx.now.astimezone(ET).date()
     dates=[ctx.session+timedelta(days=n) for n in listed_dtes(listing,ctx.session) if ctx.session+timedelta(days=n)>=today]
@@ -282,6 +285,8 @@ def contracts(ctx):
     feed,source=contract_chain(ctx,exp.isoformat(),side)
     rows=listed_chain(ctx,feed,exp.isoformat(),side,spot)
     if not rows:
+        if feed.snapshot and feed.snapshot.meta.get("coverage_note"):
+            st.caption(feed.snapshot.meta["coverage_note"])
         st.info(f"{source} · no verified {side} series is available for {exp:%b %d}. Check quote access in Data Health.")
         if link.get("pending"):
             st.button("Browse current contracts",on_click=clear_link)

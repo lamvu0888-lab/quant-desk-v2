@@ -19,7 +19,7 @@ def session_view(symbol, day, identity, _journal):
     return daily, scans, versions
 
 
-def scenario_panel(ctx):
+def scenario_panel(ctx, plan=None, read=None):
     with st.expander("A/B/C paper plan", expanded=True):
         if ctx.preview or ctx.journal is None:
             st.caption("Live scenarios appear here when Quant Desk can read the workers’ shared journal.")
@@ -32,6 +32,22 @@ def scenario_panel(ctx):
         except Exception:
             st.caption("AI planning journal unavailable. Check the workers’ setup and the dashboard’s read access.")
             return
+        if (getattr(ctx, "ai_plans_enabled", False) and plan and read and plan.get("price_context_ready") and plan.get("symbol") == ctx.ticker
+                and not plan.get("demo") and at and session_state(at)["status"]=="OPEN"):
+            if st.button(f"Request A/B/C plan for {ctx.ticker}", key="request_abc_"+ctx.ticker):
+                from gemini_strategy import ScenarioMonitor
+                monitor = None
+                try:
+                    monitor = ScenarioMonitor(ctx.journal,webull=ctx.webull_store,schwab=ctx.schwab_store)
+                    job = monitor.daily(plan,read,at)
+                    st.caption(f"Plan {job['state']}. The configured AI worker handles queued requests." if job
+                               else "The current market evidence is insufficient for an AI request.")
+                    session_view.clear()
+                except Exception:
+                    st.warning("Could not queue this request. Verify the AI worker and dashboard journal write access.")
+                finally:
+                    if monitor:
+                        monitor.close()
         if daily and daily["state"] == "ready":
             sample = daily["input"]
             st.caption(f"{sample['symbol']} · {sample['session']} · {sample['source']} snapshot "
@@ -74,7 +90,7 @@ def scenario_panel(ctx):
                              "scenarios":json.loads(result) if state=="ready" and result else {}})
 
 
-def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted):
+def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted, *, scoped=False):
     days = sorted({t["session"] for t in trades} | {str(today)}, reverse=True)
     day = st.selectbox("Comparison session (ET)", days)
     day_rows = [t for t in trades if t["session"] == day]
@@ -99,10 +115,12 @@ def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted
     except Exception:
         st.caption("AI reviews unavailable. Check the paper worker’s advisor setup and the dashboard’s journal access.")
         return
+    index = {"review:" + t["id"]: t for t in day_rows}
+    if scoped:
+        reviews = [row for row in reviews if row[0] in index]
     if not reviews:
         st.caption("Reviews appear after a paper position has fully closed with verified exit fills.")
         return
-    index = {"review:" + t["id"]: t for t in day_rows}
     rows = []
     for ident, state, model, result, issue in reviews:
         trade = index.get(ident, {})

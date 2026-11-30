@@ -36,7 +36,7 @@ def replay_premium_baseline(trade, tape, fee=.65):
         qty = min(remaining, 1 if partial else remaining, 1 if q.get("size") is None else int(q["size"]))
         if qty <= 0:
             continue
-        fills.append(dict(at=q["at"],qty=qty,bid=bid,pnl=qty*((bid-entry)*100-2*fee),reason=pending or "TP1"))
+        fills.append(dict(at=q["at"],qty=qty,bid=bid,pnl=qty*((bid-entry)*trade.get("multiplier",100)-2*fee),reason=pending or "TP1"))
         remaining -= qty
         took_partial |= partial
         if not remaining:
@@ -54,16 +54,19 @@ def summarize(trades, group_by="strategy", slippage=.01):
         cohort = ("Premium baseline replay" if t.get("track")=="Matched premium baseline" else
                   "Adaptive" if plan.get("structural_risk") else "Historical paper (prior rules)")
         key = {"strategy":plan.get("setup"), "ticker":t["symbol"], "DTE":t.get("dte"),
-               "regime":plan.get("regime")}.get(group_by)
-        grouped[cohort, t.get("track","Standard"), str(key)].append(t)
+               "regime":plan.get("regime"), "entry score":plan.get("score"),
+               "confirmation":plan.get("confirmation_mode") or t.get("track"),
+               "stop method":"Structural" if plan.get("structural_risk") else "Prior rules",
+               "contract selection":(plan.get("contract_recommendation") or {}).get("mode")}.get(group_by)
+        grouped[cohort, t.get("track","Standard"), t["symbol"], str(key)].append(t)
     rows = []
-    for (cohort,track,key), trades in sorted(grouped.items()):
+    for (cohort,track,symbol,key), trades in sorted(grouped.items()):
         pnl, excursions, adverse, surrendered, early = [], [], [], [], 0
         fills = []
         for t in trades:
-            net = sum(f["pnl"] - 2*slippage*100*f["qty"] for f in t["fills"])
+            net = sum(f["pnl"] - 2*slippage*t.get("multiplier",100)*f["qty"] for f in t["fills"])
             pnl.append(net)
-            fills.extend((f["at"], f["pnl"]-2*slippage*100*f["qty"]) for f in t["fills"])
+            fills.extend((f["at"], f["pnl"]-2*slippage*t.get("multiplier",100)*f["qty"]) for f in t["fills"])
             if t.get("mfe_per_contract") is not None:
                 excursions.append(t["mfe_per_contract"])
                 surrendered.append(max(0.,t["mfe_per_contract"]*t["qty"]-net))
@@ -76,7 +79,7 @@ def summarize(trades, group_by="strategy", slippage=.01):
             peak = max(peak,equity)
             drawdown = max(drawdown,peak-equity)
         wins, losses = [x for x in pnl if x>0], [x for x in pnl if x<0]
-        rows.append({"Policy":cohort,"Paper book":track,group_by:key,"Closed":len(pnl),"Net $":sum(pnl),
+        rows.append({"Policy":cohort,"Paper book":track,"ticker":symbol,group_by:key,"Closed":len(pnl),"Net $":sum(pnl),
                      "Win %":100*len(wins)/len(pnl),"EV $/trade":mean(pnl),"Max realized drawdown $":drawdown,
                      "Profit factor":sum(wins)/-sum(losses) if losses else None,
                      "Average win $":mean(wins) if wins else None,"Average loss $":mean(losses) if losses else None,

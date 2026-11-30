@@ -1,4 +1,5 @@
 """Point-in-time comparisons for long, standard listed options. No order or journal writes."""
+from instrument_universe import is_security
 from collections import Counter
 from datetime import timedelta
 from math import floor
@@ -250,7 +251,9 @@ def _quote_record(raw, ctx, day, source, feed):
     bid,ask = positive(raw.get("bid")),positive(raw.get("ask"))
     dte = (spec.expires.astimezone(ET).date()-ctx.session).days
     out = dict(contract=code,label=f"{ctx.ticker} {spec.strike:g} {spec.right.title()} · {dte}DTE",
-               symbol=ctx.ticker,expiry=day,dte=dte,type=spec.right,strike=spec.strike,source=source,
+               symbol=ctx.ticker,expiry=day,multiplier=spec.multiplier,standard=raw.get("standard"),
+               deliverable_symbol=raw.get("deliverable_symbol"),verified_root=raw.get("verified_root"),adjusted=raw.get("adjusted"),
+               exercise_style=raw.get("exercise_style"),settlement_type=raw.get("settlement_type"),dte=dte,type=spec.right,strike=spec.strike,source=source,
                quote_at=stamp.isoformat() if stamp else None,bid=bid,ask=ask,entry=ask,
                ask_size=numeric(raw.get("ask_size")),bid_size=numeric(raw.get("bid_size")),
                delay_minutes=0 if reported_realtime(raw,feed) else None,
@@ -317,7 +320,7 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
     status = _opportunity(plan)
     if not status:
         return _unavailable(result,"Waiting for an aligned directional plan with no active block.")
-    if ctx.ticker not in ("SPY","QQQ","SPX") or ctx.paused:
+    if not is_security(ctx.ticker) or ctx.paused:
         return _unavailable(result,"A supported ticker and active feeds are required.")
     bounds = rth_bounds(ctx.session)
     quote = ctx.chart_quote

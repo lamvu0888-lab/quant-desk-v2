@@ -107,8 +107,12 @@ def flow_read(rows):
         return {}
     old, new = mean(values[:3]), mean(values[3:])
     noise = median(abs(value) for value in values[:3])
-    # A flat period supplies no comparison baseline, so use a disclosed $25K floor.
-    meaningful = max(25_000, .5 * noise)
+    # Use only earlier bins from this ticker. Sparse/flat history cannot qualify flow.
+    history = [abs(v) for r in rows[-81:-3] if (v := numeric(r.get("net_premium_usd"))) is not None]
+    reference = median(history) if history else noise
+    if reference <= 0:
+        return {}
+    meaningful = .5 * max(reference, noise)
     momentum = new - old
     return {"recent_net": sum(values[3:]), "momentum": momentum, "floor": meaningful,
             "direction": sign(new) if abs(new) >= meaningful else 0, "accelerating": abs(momentum) >= meaningful,

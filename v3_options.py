@@ -1,4 +1,5 @@
 """Conditional option scenarios on an absolute calendar-time axis."""
+from instrument_universe import INDEX_SYMBOLS, OCC, root_matches
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import re
@@ -31,16 +32,21 @@ class Spec:
 
 def contract_spec(row, symbol):
     code = str(row.get("contract","")).replace(" ","").upper()
-    m = re.fullmatch(r"(SPXW|SPXO|SPX|SPY|QQQ)(\d{6})([CP])(\d{8})",code)
+    m = OCC.fullmatch(code)
     day = valid_date(row.get("expiry"))
     if not m or not day or day.strftime("%y%m%d")!=m[2] or row.get("standard") is False:
         raise ValueError("Missing or inconsistent standard contract identity")
     root = m[1]
     strike = int(m[4])/1000
     right = "call" if m[3]=="C" else "put"
-    if (root not in ({"SPX","SPXO","SPXW"} if symbol=="SPX" else {symbol})
+    # Older recordings for the original universe omitted the multiplier.
+    legacy_standard = root == symbol and symbol in ("SPY", "QQQ") or symbol == "SPX" and root in ("SPX", "SPXW", "SPXO")
+    standard_lot = (row.get("standard") is True or legacy_standard) and not row.get("adjusted")
+    multiplier = float(row.get("multiplier", 100 if standard_lot else 0) or 0)
+    if (not root_matches(root, symbol, row)
             or row.get("symbol") not in (None,symbol) or row.get("strike")!=strike or strike<=0
-            or row.get("type")!=right or float(row.get("multiplier",100) or 0)!=100):
+            or row.get("type")!=right or not 0 < multiplier <= 10000 or not multiplier.is_integer()
+            or multiplier != 100 and row.get("standard") is not True):
         raise ValueError("Adjusted or mismatched contract")
     bounds = rth_bounds(day)
     if not bounds:
@@ -50,12 +56,20 @@ def contract_spec(row, symbol):
         prev = calendar().previous_session(day.isoformat()).date()
         prev_close = rth_bounds(prev)[1]
         last = prev_close + timedelta(hours=1) if prev_close.astimezone(ET).hour==16 else prev_close
-        return Spec(code,strike,right,False,last,opened,"AM · opening settlement reference")
+        return Spec(code,strike,right,False,last,opened,"AM · opening settlement reference",int(multiplier))
     if root=="SPXW":
-        return Spec(code,strike,right,False,closed,closed,"PM · cash settlement")
-    # ETF expiration exercise decisions may extend past the closing reference.
-    last = closed+timedelta(minutes=15)
-    return Spec(code,strike,right,True,last,closed,"Physical · closing-price payoff reference")
+        return Spec(code,strike,right,False,closed,closed,"PM · cash settlement",int(multiplier))
+    style = (row.get("exercise_style") or "").upper()
+    if symbol in INDEX_SYMBOLS:
+        settlement = (row.get("settlement_type") or "").upper()
+        if settlement not in ("P","PM") or style not in ("E","EUROPEAN"):
+            raise ValueError("This index series needs verified exercise and settlement specifications")
+        return Spec(code,strike,right,False,closed,closed,"PM · cash settlement",int(multiplier))
+    if style not in ("", "A", "AMERICAN", "E", "EUROPEAN"):
+        raise ValueError("Unknown option exercise style")
+    last = closed+timedelta(minutes=15) if symbol in {"SPY", "QQQ"} else closed
+    return Spec(code,strike,right,style not in ("E","EUROPEAN"),last,closed,
+                "Physical · closing-price payoff reference",int(multiplier))
 
 
 def _price(spec, spot, years, iv, rate, dividend, steps, *, spatial=False):

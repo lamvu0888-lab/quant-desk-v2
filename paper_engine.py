@@ -1,4 +1,5 @@
 """Paper execution over confirmed Quant Desk journal entries."""
+from instrument_universe import FEATURES, is_security
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -22,7 +23,6 @@ from structural_risk import BUDGETS, discretionary, paper_budget, pivots
 from terminal_data import chart_buckets
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from terminal_views import Desk, read_price
-from webull_feed import supports_options
 
 UTC = timezone.utc
 MINUTE = timedelta(minutes=1)
@@ -85,12 +85,24 @@ class PaperLedger:
 
     def queue_reviews(self):
         """Closed positions are the durable outbox even if advisory tables or Google are unavailable."""
+        settings = self.journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
+        members = settings[0]["payload"].get("ai", []) if settings else None
+        if members == []:
+            return
+        flags = ("CAST(p.body AS jsonb)->'plan'->'monitor_features'" if self.journal.dsn
+                 else "json_extract(p.body, '$.plan.monitor_features')")
+        allowed = (f"({flags} IS NULL OR {flags} @> '[\"ai\"]'::jsonb)" if self.journal.dsn else
+                   f"({flags} IS NULL OR EXISTS (SELECT 1 FROM json_each({flags}) WHERE value='ai'))")
+        args = [*members] if members else []
+        if args:
+            symbol = "CAST(p.body AS jsonb)->>'symbol'" if self.journal.dsn else "json_extract(p.body,'$.symbol')"
+            allowed += f" AND {symbol} IN ({','.join('?' for item in args)})"
         with self.journal.connection() as db:
             since = self.meta(db, "gemini_activated")
             if since:
-                missed = self.execute(db, """SELECT p.body FROM qd_paper_trade p
-                    WHERE p.state='CLOSED' AND p.updated>=? AND NOT EXISTS (SELECT 1 FROM qd_gemini_job g
-                    WHERE g.id=('review:' || p.id)) ORDER BY p.updated,p.id LIMIT 50""", since).fetchall()
+                missed = self.execute(db, f"""SELECT p.body FROM qd_paper_trade p
+                    WHERE p.state='CLOSED' AND p.updated>=? AND {allowed} AND NOT EXISTS (SELECT 1 FROM qd_gemini_job g
+                    WHERE g.id=('review:' || p.id)) ORDER BY p.updated,p.id LIMIT 50""", since, *args).fetchall()
                 for (body,) in missed:
                     trade = json.loads(body)
                     self.advisor.review(db, trade, time_or_none(trade["closed"]))
@@ -125,10 +137,12 @@ class PaperLedger:
     def ingest(self, db):
         alert = ("CAST(o.payload AS jsonb)->>'entry_alert_id'" if self.journal.dsn
                  else "json_extract(o.payload,'$.entry_alert_id')")
-        rows = self.execute(db, f"""SELECT d.id,o.symbol,o.origin,o.payload
-            FROM qd25_observation o JOIN qd25_delivery d ON d.id=({alert}) AND d.state='sent'
-            WHERE o.kind='candidate' AND o.origin>=?
-            AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=d.id)
+        paper_only = ("COALESCE(CAST(o.payload AS jsonb)->>'paper_only','false')='true'" if self.journal.dsn
+                      else "json_extract(o.payload,'$.paper_only')=1")
+        rows = self.execute(db, f"""SELECT ({alert}),o.symbol,o.origin,o.payload
+            FROM qd25_observation o LEFT JOIN qd25_delivery d ON d.id=({alert})
+            WHERE o.kind='candidate' AND o.origin>=? AND ({alert}) IS NOT NULL AND (d.state='sent' OR {paper_only})
+            AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=({alert}))
             ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
         entries = [(ident, symbol, origin, json.loads(raw), BASELINE) for ident, symbol, origin, raw in rows]
         early = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
@@ -150,6 +164,8 @@ class PaperLedger:
                      "plan": {**payload["plan"], **({"model": payload["model"]} if payload.get("model") else {})},
                      "state": "PENDING",
                      "reason": "Waiting for a paper fill", "fills": []}
+            if "paper" not in trade["plan"].get("monitor_features", FEATURES):
+                skip(trade, "Paper trading disabled for ticker")
             self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                          ident, origin, day, origin, trade["state"], dump(trade))
 
@@ -213,9 +229,11 @@ def start_budget_trials(book, db, trade, risk, halted, now):
             continue
         per = trade["estimated_risk"] / trade["qty"]
         capacity, issue = risk.remaining(track, halted)
-        qty = min(trade["qty"], math.floor(min(capacity or 0., budget)/per))
+        debit, contracts = risk.buying_power(track)
+        unit = trade["entry_ask"]*trade.get("multiplier",100)+FEE
+        qty = min(trade["qty"], contracts, math.floor(debit/unit), math.floor(min(capacity or 0., budget)/per))
         row = {**trade, "id":trade["id"]+"|"+track, "track":track, "qty":qty, "remaining":qty,
-               "risk_limit":budget, "estimated_risk":qty*per, "cost":qty*(trade["entry_ask"]*100+FEE)}
+               "risk_limit":budget, "estimated_risk":qty*per, "cost":qty*(trade["entry_ask"]*trade.get("multiplier",100)+FEE)}
         if not qty:
             skip(row, issue or "Stressed loss exceeds experimental risk budget")
         book.execute(db, "INSERT INTO qd_budget_trial VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
@@ -267,7 +285,7 @@ def candidate_contracts(chain, symbol, expiry, spot, direction, fast, now):
 def snapshot_quotes(webull, codes, get_now=clock):
     """Fetch exact option codes so an open strike remains visible as spot moves."""
     result = {}
-    if getattr(getattr(webull, "settings", None), "endpoint", None) == "api.sandbox.webull.com":
+    if webull is None or getattr(getattr(webull, "settings", None), "endpoint", None) == "api.sandbox.webull.com":
         return result
     codes = sorted(set(codes))
     for offset in range(0, len(codes), 20):
@@ -304,18 +322,40 @@ def snapshot_quotes(webull, codes, get_now=clock):
     return result
 
 
+def executable_quotes(webull, schwab, codes, get_now):
+    try:
+        found = snapshot_quotes(webull, codes, get_now)
+    except DataError:
+        found = {}
+    missing = sorted(set(codes) - found.keys())
+    if schwab is not None:
+        for offset in range(0, len(missing), 20):
+            group = missing[offset:offset+20]
+            feed = schwab.get("paper_option_quotes", symbol=",".join(group))
+            if feed.error or not feed.snapshot or feed.snapshot.meta.get("delay_minutes") != 0:
+                continue
+            for row in feed.rows:
+                code, at = row.get("contract"), time_or_none(row.get("at"))
+                bid, ask = positive(row.get("bid")), positive(row.get("ask"))
+                size = numeric(row.get("bid_size"))
+                if (code in group and at and 0 <= (get_now()-at).total_seconds() <= QUOTE_AGE
+                        and bid and (ask is None or ask >= bid) and (size is None or size >= 1)):
+                    found[code] = {**row, "at":at, "source":"Schwab"}
+    return found
+
+
 def skip(trade, reason):
     trade.update(state="SKIPPED", reason=reason)
 
 
-def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None):
+def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=MAX_DEBIT, available_contracts=2):
     plan, symbol, now = trade["plan"], trade["symbol"], ctx.now
     alert = time_or_none(trade["origin"])
     if getattr(ctx, "preview", False) or display_plan(plan):
         return skip(trade, "Synthetic data excluded from paper execution")
     if halted:
         return skip(trade, "Daily paper loss stop")
-    if not valid_plan(plan) or not supports_options(symbol):
+    if not valid_plan(plan) or not is_security(symbol):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
     bounds = rth_bounds(trade["session"])
     if not bounds or not bounds[0] <= now < bounds[1] or (now - alert).total_seconds() >= ENTRY_WINDOW:
@@ -340,7 +380,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return skip(trade, issue)
     expiry = selected["expiry"]
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
-    row = snapshot_quotes(webull, [spec.code], get_now).get(spec.code)
+    row = executable_quotes(webull, getattr(ctx,"schwab_store",None), [spec.code], get_now).get(spec.code)
     filled_at = get_now()
     deadline = min(ceil_minute(alert) + timedelta(minutes=plan["hold"]), bounds[1] - timedelta(seconds=30),
                    spec.last_trade, spec.expires)
@@ -363,20 +403,21 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     limit = paper_budget()
     # A wider post-alert spread reduces the executable stressed exit bid.
     extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
-    per = selected["risk_per_contract"] + extra*75
-    qty = new_fill_quantity({**selected,"risk_per_contract":per}, row, min(capacity, limit), MAX_DEBIT, FEE)
+    per = selected["risk_per_contract"] + extra*.75*spec.multiplier
+    qty = min(available_contracts, new_fill_quantity({**selected,"risk_per_contract":per}, row,
+                                                     min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
     if qty < 1:
         trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
         return
     trade.update(state="OPEN", reason="Tracking Trade Plan", qty=qty, remaining=qty,
                  fast=fast, dte=(datetime.fromisoformat(expiry).date() - day).days,
                  contract=spec.code, expiry=expiry, strike=spec.strike, spot=spot, spread=spread,
-                 cost=round((row["ask"]*100+FEE)*qty, 2), entry_ask=row["ask"], opened=stamp(filled_at),
+                 multiplier=spec.multiplier, cost=round((row["ask"]*spec.multiplier+FEE)*qty, 2), entry_ask=row["ask"], opened=stamp(filled_at),
                  entry_quote_at=stamp(row["at"]), next_bar=stamp(ceil_minute(filled_at)),
                  mark_bid=row["bid"], mark_at=stamp(row["at"]), deadline=stamp(deadline),
                  last_trade_at=stamp(min(spec.last_trade, spec.expires)), current_stop=plan["stop"],
                  risk_limit=limit, exit_status="HOLD", stop_history=[], estimated_risk=qty*per,
-                 stressed_fill_bid=max(0.,row["ask"]-(per-2*FEE)/100))
+                 stressed_fill_bid=max(0.,row["ask"]-(per-2*FEE)/spec.multiplier))
 
 
 def queue_exit(trade, at, reason):
@@ -490,7 +531,7 @@ def price_exit(trade, ctx):
 
 
 def option_pnl(trade, bid, qty):
-    return round(qty * ((bid - trade["entry_ask"]) * 100 - 2 * FEE), 2)
+    return round(qty * ((bid - trade["entry_ask"]) * trade.get("multiplier",100) - 2 * FEE), 2)
 
 
 def update_trade(trade, ctx, quote, halted):
@@ -517,7 +558,7 @@ def update_trade(trade, ctx, quote, halted):
             view = None
         trade["position_scenario"] = view
     if "mae_per_contract" in trade:
-        excursion = (bid - trade["entry_ask"]) * 100
+        excursion = (bid - trade["entry_ask"]) * trade.get("multiplier",100)
         trade["mae_per_contract"] = min(trade["mae_per_contract"], excursion)
         trade["mfe_per_contract"] = max(trade["mfe_per_contract"], excursion)
     last_exit = time_or_none(trade.get("last_exit_quote"))
@@ -561,6 +602,8 @@ class SessionRisk:
         self.pnl = dict.fromkeys(LOSS_KEYS, 0.)
         self.reserved = dict.fromkeys(LOSS_KEYS, 0.)
         self.unmarked = set()
+        self.debit = dict.fromkeys(LOSS_KEYS, 0.)
+        self.contracts = dict.fromkeys(LOSS_KEYS, 0)
 
     def include(self, row, now):
         track = row.get("track", BASELINE)
@@ -568,6 +611,8 @@ class SessionRisk:
         self.pnl[track] += sum(fill["pnl"] for fill in row["fills"]
                                if time_or_none(fill["at"]).astimezone(ET).date() == day)
         if row["state"] == "OPEN":
+            self.contracts[track] += row["remaining"]
+            self.debit[track] += (row["entry_ask"] * row.get("multiplier", 100) + FEE) * row["remaining"]
             mark = unrealized(row, now)
             if mark is None:
                 self.unmarked.add(track)
@@ -575,13 +620,20 @@ class SessionRisk:
                 self.pnl[track] += mark
             self.reserved[track] += open_risk(row, FEE)
 
+    def buying_power(self, track):
+        books = (BASELINE, EARLY) if track in (BASELINE, EARLY) else (track,)
+        return (max(0., MAX_DEBIT - sum(self.debit[t] for t in books)),
+                max(0, 2 - sum(self.contracts[t] for t in books)))
+
     def remaining(self, track, halted):
-        books = (BASELINE, EARLY) if track == EARLY else (track,)
+        books = (BASELINE, EARLY) if track in (BASELINE, EARLY) else (track,)
         combined = sum(self.pnl[t] for t in books)
         if any(halted[t] for t in books) or combined <= DAILY_STOP or self.pnl[track] <= DAILY_STOP:
             return 0., "Daily paper loss stop"
         if self.unmarked.intersection(books):
             return None, "Waiting for fresh executable bid marks on open paper positions"
+        if min(self.buying_power(track)) <= 0:
+            return 0., "Open positions consume the account debit or two-contract limit"
         alone = abs(DAILY_STOP) + min(0., self.pnl[track]) - self.reserved[track]
         pooled = abs(DAILY_STOP) + min(0., combined) - sum(self.reserved[t] for t in books)
         amount = max(0., min(alone, pooled))
@@ -634,17 +686,19 @@ class PaperWorker:
             recent_closed = book.rows(db, "WHERE session=? AND state='CLOSED' AND updated>=?", str(day),
                                       stamp(now-timedelta(minutes=19)))
             halted = {track: book.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
+        settings = book.journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
+        paper_allowed = set(settings[0]["payload"]["paper"]) if settings else None
         open_rows = [trade for trade in active if trade["state"] == "OPEN"]
         follow = [t for t in recent_closed if t["plan"].get("structural_risk") and
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
         observed = open_rows + follow
         symbols = sorted({t["symbol"] for t in active+follow if t["plan"].get("source") == "Webull"})
         try:
-            snapshots = self.webull.prices(symbols) if symbols else {}
+            snapshots = self.webull.prices(symbols) if self.webull and symbols else {}
         except DataError:
             snapshots = {}
         try:
-            quotes = (snapshot_quotes(self.webull, sorted({row["contract"] for row in observed}), self.get_now)
+            quotes = (executable_quotes(self.webull, self.schwab, sorted({row["contract"] for row in observed}), self.get_now)
                       if observed and session_state(now)["status"] == "OPEN" else {})
         except DataError:
             quotes = {}
@@ -683,7 +737,8 @@ class PaperWorker:
             risk = ledger_risk(book, db, self.get_now())
             pnl = risk.pnl
             if pnl[BASELINE] + pnl[EARLY] <= DAILY_STOP:
-                halted[EARLY] = True
+                halted[BASELINE] = halted[EARLY] = True
+                book.set_meta(db, LOSS_KEYS[BASELINE], str(day))
                 book.set_meta(db, LOSS_KEYS[EARLY], str(day))
             for track, value in pnl.items():
                 if value <= DAILY_STOP:
@@ -697,7 +752,9 @@ class PaperWorker:
                 continue
             track = trade.get("track", BASELINE)
             try:
-                if track == SHADOW and trade["symbol"] in shadow_open:
+                if paper_allowed is not None and trade["symbol"] not in paper_allowed:
+                    skip(trade, "Paper trading disabled for ticker")
+                elif track == SHADOW and trade["symbol"] in shadow_open:
                     skip(trade, "Another Gemini paper position is open for this ticker")
                 elif track == EARLY and trade["symbol"] in early_open:
                     skip(trade, "Another Early paper position is open for this ticker")
@@ -709,11 +766,13 @@ class PaperWorker:
                         if now - time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
                             skip(trade, "Fill window elapsed · " + issue)
                     else:
-                        attempt_entry(trade, desk(trade), self.webull, stop, self.get_now, remaining_risk=available or 0.)
+                        debit, contracts = risk.buying_power(track)
+                        attempt_entry(trade, desk(trade), self.webull, stop, self.get_now, remaining_risk=available or 0.,
+                                      available_debit=debit, available_contracts=contracts)
                     if trade["state"] == "OPEN":
                         if track == EARLY:
                             early_open.add(trade["symbol"])
-                        excursion = (trade["mark_bid"] - trade["entry_ask"]) * 100
+                        excursion = (trade["mark_bid"] - trade["entry_ask"]) * trade.get("multiplier",100)
                         trade.update(mae_per_contract=min(0., excursion), mfe_per_contract=max(0., excursion))
             except DataError:
                 trade["reason"] = "Webull or market feed temporarily unavailable"
@@ -731,7 +790,8 @@ class PaperWorker:
                 risk.include(trade, self.get_now())
                 halted[track] = halted[track] or pnl[track] <= DAILY_STOP
                 if pnl[BASELINE] + pnl[EARLY] <= DAILY_STOP:
-                    halted[EARLY] = True
+                    halted[BASELINE] = halted[EARLY] = True
+                    book.set_meta(db, LOSS_KEYS[BASELINE], str(day))
                     book.set_meta(db, LOSS_KEYS[EARLY], str(day))
                 book.save(db, trade, self.get_now())
                 if trade["state"] == "OPEN":

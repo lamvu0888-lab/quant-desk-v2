@@ -10,7 +10,7 @@ from market_session import ET,rth_bounds
 from settings import Settings
 
 UTC=timezone.utc
-OCC=re.compile(r'^([A-Z]{1,6})(\d{6})([CP])(\d{8})$')
+from instrument_universe import OCC
 
 
 def unwrap(payload):

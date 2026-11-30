@@ -392,9 +392,21 @@ def test_worker_stock_watch_precedes_flow_then_requires_fresh_option(tmp_path, m
     assert first[0][1]["source"] == "Webull" and first[0][1]["symbol"] == symbol
     assert worker.run([symbol], now + timedelta(seconds=2), 30)[0] == []
 
+    from tests.test_ranked_paper_path import ranked
+    import contract_recommendation
+    def qualify(ctx, plan, read, **kwargs):
+        result = ranked()
+        rows = [r for r in option_feed[0].rows if r["type"]=="call"]
+        leg = result["selected"]
+        if not rows or time_or_none(rows[0]["updated_at"]) < now:
+            return dict(result,status="unavailable",reason="Waiting for fresh NVDA contract",selected=None)
+        leg.update(rows[0],symbol=symbol,expiry=expiry)
+        return result
+    monkeypatch.setattr(contract_recommendation,"recommend",qualify)
+    monkeypatch.setattr("paper_engine.ranking_capacity",lambda *a:(1000.,None))
     use_flow[0] = inputs["flow_rows"]
     assert worker.run([symbol], now + timedelta(seconds=4), 30)[0] == []
-    assert journal.records(symbol, "decision", scope="Webull:3", limit=1)[0]["payload"]["status"] == "GET READY"
+    assert journal.records(symbol, "decision", scope="Webull:3", limit=1)[0]["payload"]["status"] == "WAIT"
     option_feed[0] = option_pair(symbol, expiry, now + timedelta(seconds=8))
     confirmed, _ = worker.run([symbol], now + timedelta(seconds=10), 30)
     assert [alert["status"] for _, alert in confirmed] == ["ENTER LONG"]

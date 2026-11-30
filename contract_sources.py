@@ -7,14 +7,23 @@ from tradytics_feed import Feed, FeedError, Snapshot
 from v3_options import contract_spec
 from v3_provenance import simulated_feed
 
-SYMBOLS = {"SPX": "$SPX", "SPY": "SPY", "QQQ": "QQQ"}
+from instrument_universe import INDEX_SYMBOLS, is_security
 
 
 def _schwab_row(raw, symbol, expiry, right):
     if not isinstance(raw, dict):
         return None
-    if (raw.get("putCall") != right.upper() or raw.get("nonStandard") or raw.get("isMini")
-            or raw.get("mini") or str(raw.get("expirationDate", ""))[:10] != expiry):
+    if (raw.get("putCall") != right.upper() or str(raw.get("expirationDate", ""))[:10] != expiry):
+        return None
+    deliverables = raw.get("optionDeliverablesList") or []
+    adjusted = bool(raw.get("nonStandard") or raw.get("isMini") or raw.get("mini"))
+    share = deliverables[0] if isinstance(deliverables,list) and len(deliverables)==1 and isinstance(deliverables[0],dict) else {}
+    simple = (share.get("assetType") in ("EQUITY","ETF") and share.get("symbol")==symbol
+              and positive(share.get("deliverableUnits")) is not None
+              and numeric(share["deliverableUnits"])==positive(raw.get("multiplier")))
+    cash_index = (symbol in INDEX_SYMBOLS and not adjusted and raw.get("nonStandard") is False
+                  and share.get("assetType") in ("CASH", "CURRENCY") and share.get("currencyType", "USD") == "USD")
+    if (adjusted or deliverables) and not (simple or cash_index):
         return None
     timestamp = positive(raw.get("quoteTimeInLong"))
     at = time_or_none(timestamp) if timestamp else None
@@ -22,7 +31,9 @@ def _schwab_row(raw, symbol, expiry, right):
     row = {
         "symbol": symbol, "contract": str(raw.get("symbol", "")).replace(" ", ""),
         "expiry": expiry, "type": right, "strike": positive(raw.get("strikePrice")),
-        "multiplier": numeric(raw.get("multiplier")), "updated_at": at.isoformat() if at else None,
+        "standard": simple or raw.get("nonStandard") is False, "adjusted": adjusted,
+        "deliverable_symbol": symbol if simple else None, "verified_root": raw.get("optionRoot") if simple else None, "exercise_style": raw.get("exerciseType"),
+        "settlement_type": raw.get("settlementType"), "multiplier": numeric(raw.get("multiplier")), "updated_at": at.isoformat() if at else None,
         "bid_size": numeric(raw.get("bidSize")), "ask_size": numeric(raw.get("askSize")),
         "bid": positive(raw.get("bid")), "ask": positive(raw.get("ask")), "last": positive(raw.get("last")),
         "volume": numeric(raw.get("totalVolume")), "open_interest": numeric(raw.get("openInterest")),
@@ -40,9 +51,9 @@ def _schwab_row(raw, symbol, expiry, right):
 
 
 def read_schwab_contracts(client, name, symbol, expiry=None, right=None):
-    if symbol not in SYMBOLS:
-        raise FeedError("UNSUPPORTED", "This contract workspace covers SPX, SPY and QQQ.")
-    underlying = SYMBOLS[symbol]
+    if not is_security(symbol):
+        raise FeedError("UNSUPPORTED", "This asset has no supported equity or index option-chain route.")
+    underlying = "$" + symbol if symbol in INDEX_SYMBOLS else symbol
     if name == "option_expirations":
         body = client._get("/expirationchain", {"symbol": underlying})
         items = body.get("expirationList", [])
@@ -78,6 +89,8 @@ def read_schwab_contracts(client, name, symbol, expiry=None, right=None):
                     row = _schwab_row(raw, symbol, expiry, right)
                     if row is not None:
                         rows.append(row)
+    if not rows:
+        meta["coverage_note"] = "No verified simple-deliverable contracts for this expiration and side. Adjusted baskets and unverified settlement terms cannot be priced."
     return Snapshot(rows, meta, datetime.now(timezone.utc))
 
 
@@ -130,7 +143,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False):
         if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
             return feed, label
         candidates.append((feed, label))
-    if ctx.schwab_store and ctx.ticker in SYMBOLS:
+    if ctx.schwab_store and is_security(ctx.ticker):
         feed = live_feed(ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry,
                                               right=right, paused=ctx.paused))
         if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):

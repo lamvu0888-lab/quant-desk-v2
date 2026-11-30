@@ -1,6 +1,7 @@
 """Background Webull reads for the dashboard and alert worker."""
 from __future__ import annotations
 
+from instrument_universe import root_matches
 import threading
 import time
 from collections import OrderedDict, defaultdict
@@ -27,8 +28,8 @@ INDEX_SYMBOLS = INDICES | {"SPXW"}
 def price_source(symbol, preference, webull, schwab=False):
     if symbol == "SPX" and (preference == "Schwab" or preference == "Auto" and schwab):
         return "Schwab"
-    if preference == "Schwab":
-        preference = "Auto"
+    if preference == "Schwab" or preference == "Auto" and schwab and (symbol in INDEX_SYMBOLS or not webull):
+        return "Schwab"
     if (symbol == "SPX" or symbol not in INDEX_SYMBOLS) and (preference == "Webull" or preference == "Auto" and webull):
         return "Webull"
     return "Tradytics"
@@ -123,11 +124,13 @@ class WebullFeedStore:
             for pool in self._pools.values():
                 pool.shutdown(wait=False, cancel_futures=True)
 
-    def refresh(self):
+    def refresh(self, symbol=None):
         with self._lock:
             for entries in self._entries.values():
-                for entry in entries.values():
-                    entry.due = 0
+                for key,entry in entries.items():
+                    ticker = key[0] if isinstance(key,tuple) else key
+                    if symbol is None or (ticker == symbol and not entry.feed.error):
+                        entry.due = 0
 
     def _entry(self, kind, key):
         entries = self._entries[kind]
@@ -228,7 +231,7 @@ class WebullFeedStore:
     def _read_footprint(self, ticker):
         client = self._client()
         raw = client.request("Stock footprint", client.data.market_data.get_footprint, self.budget,
-                             symbols=[ticker], category=category_for(ticker, self.settings.category),
+                             symbols=[ticker], category=self._category_hints.get(ticker) or category_for(ticker, self.settings.category),
                              timespan="M1", count="10", real_time_required=True, trading_sessions="RTH")
         now = datetime.now(UTC)
         if reported_delay(raw, ticker) != 0:
@@ -240,8 +243,8 @@ class WebullFeedStore:
             if (row.get("closed") is not False and not row.get("forming") and start
                     and not start.second and not start.microsecond and start + MINUTE <= now
                     and buy is not None and sell is not None and min(buy, sell) >= 0):
-                points.append({"time": (start + MINUTE).isoformat(), "delta": buy - sell})
-        return {ticker: Snapshot({"points": points}, {"delay_minutes": 0, "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, now)}
+                points.append({"time": (start + MINUTE).isoformat(), "delta": buy - sell, "volume": buy + sell})
+        return {ticker: Snapshot({"points": points}, {"symbol": ticker, "delay_minutes": 0, "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, now)}
 
     def futures_activity(self, root, now, day, *, paused=False):
         key = (root, str(day))
@@ -356,7 +359,7 @@ class WebullFeedStore:
         method = self._client().data.instrument.list_option_contracts
         for _ in range(min(4, self.settings.max_pages)):
             raw = self._option_request("Option discovery", method, category="US_OPTION", underlying_symbols=symbol,
-                                       status="LISTING", start_date=expiry, root_symbol=root,
+                                       status="LISTING", start_date=expiry, **({"root_symbol":root} if symbol=="SPX" else {}),
                                        strike_price_gte=str(low), strike_price_lte=str(high), pagination_key=cursor)
             rows, cursor = unwrap(raw)
             for row in rows:
@@ -367,13 +370,19 @@ class WebullFeedStore:
                     series, expires, right, strike = occ_info(code)
                 except DataError:
                     continue
-                if (series != root or expires.isoformat() != expiry or not low <= strike <= high
-                        or row.get("underlying_symbol") not in (None, symbol, root)
-                        or row.get("def_type") not in (None, "STANDARD") or numeric(row.get("multiplier")) != 100):
+                underlying = row.get("underlying_symbol")
+                if symbol == "SPX" and underlying in ("SPX", "SPXW"):
+                    underlying = symbol
+                standard = row.get("def_type") == "STANDARD"
+                if (symbol == "SPX" and series != root or not root_matches(series, symbol,
+                        {"symbol": underlying, "standard": standard}) or expires.isoformat() != expiry
+                        or not low <= strike <= high or underlying not in (None, symbol)
+                        or row.get("def_type") not in (None, "STANDARD") or not (numeric(row.get("multiplier")) or 0) > 0):
                     continue
-                contracts[code] = {"contract": code, "symbol": symbol, "root": root, "expiry": expiry,
+                contracts[code] = {"contract": code, "symbol": symbol, "root": series, "expiry": expiry,
                                    "type": "call" if right == "C" else "put", "strike": strike,
-                                   "multiplier": 100, "standard": True}
+                                   "multiplier": numeric(row["multiplier"]), "standard": standard or numeric(row["multiplier"]) == 100,
+                                   "exercise_style": row.get("exercise_style"), "settlement_type": row.get("settlement_type")}
             if not cursor:
                 break
             if cursor in seen or not rows:

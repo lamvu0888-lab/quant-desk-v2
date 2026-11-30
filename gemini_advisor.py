@@ -218,13 +218,14 @@ def select_fields(item, keys):
 def evidence(plan):
     result = select_fields(plan, "source symbol session setup direction regime score rr iv_valuation iv_ratio gex "
                                  "volume_ratio quote_at entry_bar bar flow_at gamma_at iv_at iv_source rule_version")
+    result["event_risk"] = "No verified earnings or event calendar in this snapshot"
     result["ema_direction"] = {tf: plan.get("ema", {}).get(tf, {}).get("direction") for tf in ("1m", "3m", "5m")}
     result["data_timing"] = select_fields(plan.get("feed_timing") or {}, "quote_ready minute_at flow_at flow_state")
     result["movement"] = select_fields(plan.get("movement") or {}, "market momentum accelerating price_confirmed")
     result["flow"] = select_fields(plan.get("flow") or {}, "direction floor recent_net momentum")
     result["flow_intervals"] = [select_fields(item, "close net") for item in
                                 (plan.get("flow_confirmation") or {}).get("intervals", [])[-2:]]
-    result["cvd"] = select_fields(plan.get("cvd_proxy") or {}, "quality delta close")
+    result["cvd"] = select_fields(plan.get("cvd_proxy") or {}, "symbol quality delta close volume count")
     result["option_check"] = select_fields(plan.get("option_quote") or {}, "ready source status")
     movement = plan.get("movement_v3") or {}
     result["v3"] = select_fields(movement, "version mode state side regime reason invalidation scores quality freshness cross_market forecasts futures_cvd")
@@ -236,7 +237,7 @@ def evidence(plan):
     contract = plan.get("contract_recommendation") or {}
     result["contract"] = select_fields(contract, "status direction hold_minutes reason mode")
     selected = contract.get("selected") or {}
-    result["contract"]["selected"] = select_fields(selected, "contract expiry dte source type strike bid ask spread iv delta gamma theta quote_at expected_net target_premium stop_premium tail_loss target_before_stop")
+    result["contract"]["selected"] = select_fields(selected if selected.get("symbol") == plan.get("symbol") else {}, "contract expiry dte source type strike bid ask spread iv delta gamma theta quote_at vega multiplier risk_per_contract expected_net target_premium stop_premium tail_loss target_before_stop")
     result["futures_proxy"] = select_fields(plan.get("cvd_proxy") or {}, "source quality contract agreement persistence velocity acceleration status close")
 
     return result
@@ -249,7 +250,7 @@ def trade_report(trade):
     net = round(sum(fill["pnl"] for fill in fills), 2)
     gross = None
     if positive(trade.get("entry_ask")) and all(positive(f.get("bid")) and positive(f.get("qty")) for f in fills):
-        gross = round(sum((f["bid"] - trade["entry_ask"]) * 100 * f["qty"] for f in fills), 2)
+        gross = round(sum((f["bid"] - trade["entry_ask"]) * trade.get("multiplier",100) * f["qty"] for f in fills), 2)
     opened, closed = (time_or_none(trade.get(k)) for k in ("opened", "closed"))
     return {"simulation": True, "track": trade.get("track", BASELINE), "entry_evidence": evidence(plan),
             "scenario": select_fields(plan.get("gemini") or {}, "plan_id revision stage leg flow trigger invalidation target baseline_status published_at model"),
