@@ -14,14 +14,10 @@ Paper Trading navigation. Both previews are available without provider keys. Pre
 
 
 ## Read the results
-On the main app, `QD_SWING_SAVED_RESEARCH=true` enables the owner-code prompt
-without changing app sharing. Generate a random 32-byte access code with a
-password manager and store only its lowercase SHA-256 hex digest as
-`QD_SWING_OWNER_SHA256` in host secrets. The server checks the code before it
-queries any research records, unlocks only that browser session, and expires
-access after eight hours. Rotating the digest also invalidates existing access
-on the next rerun. In Live → Swing & LEAPS, unlock and choose a saved scan
-session. This view never starts an on-demand provider request.
+On the main app, open Live → Swing & LEAPS and select a saved scan session.
+This public, read-only view shows Quant Desk's derived shortlist and catalyst
+categories, not the underlying provider feeds, signals, headlines, or quotes.
+It never starts an on-demand provider request and does not require an access code.
 A separate Paper entry decisions table
 shows the latest recorded change for each shortlisted ticker and comparison
 book, including waiting states, blocked rules and simulated fills. Entries
@@ -32,10 +28,8 @@ decisions. The standalone Paper Trading page still shows simulated results only.
 ## Private deployment
 
 1. Deploy one tested revision to Streamlit and to the existing Paper worker.
-   On Streamlit, only set `QD_SWING_PRIVATE_UI=true` in an owner-only/private
-   app whose access is verified. This is a feature toggle, not authentication.
-   Do not enable it on a public or shared app: on-demand search can consume your
-   quota and the results can include private paper activity and licensed data.
+   The public main app shows saved summaries only. The standalone Paper app's
+   existing results toggle remains unchanged by the main workspace.
 2. On the Paper worker set `QD_SWING_ENABLED=true`. Use the same existing
    shared PostgreSQL journal; no new service or database is needed. The worker
    uses the current Tradytics key and existing entitlement: `scanner`, `market`,

@@ -1,9 +1,6 @@
 """Read-only workspace and paper results for the separate Swing & LEAPS experiment."""
 import hashlib
-import hmac
 import json
-import re
-import time
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +73,23 @@ def demo():
                 "setup":"Longer-term trend continuation","contracts":{},"fundamentals":{"operating_margin_pct":18.4}}])
 
 
+def public_detail(p):
+    st.write(f"**{p['symbol']} · {p['setup']}**")
+    st.caption(f"Trigger {p['trigger']:,.2f} · Invalidation {p['stop']:,.2f} · Target {p['target']:,.2f} · "
+               f"Highest simulated entry {p['max_entry']:,.2f}")
+    if p.get("earnings"):
+        st.caption("Earnings flagged in the research. The paper worker checks the calendar before considering an entry.")
+    categories=sorted({n["category"] for n in p.get("news",[])})
+    if categories:
+        st.caption("Catalyst categories identified by Quant Desk: "+", ".join(categories))
+    elif p.get("news_status")=="available":
+        st.caption("No matching catalyst recorded in the saved research.")
+    else:
+        st.caption("News coverage was not available for this saved snapshot.")
+    if p["mode"]=="LEAPS":
+        st.caption("The weekly trend filter passed. A call can only be simulated if the broker quote and debit checks pass.")
+
+
 def detail(p):
     st.write(f"**{p['symbol']} Â· {p['setup']}**")
     st.caption(f"Trigger {p['trigger']:,.2f} Â· Invalidation {p['stop']:,.2f} Â· Target {p['target']:,.2f} Â· "
@@ -130,45 +144,18 @@ def one_symbol(symbol,session,identity,_client):
     return scan(_client,datetime.now(timezone.utc),session,symbol)
 
 
-def unlock_saved_research(digest):
-    if not re.fullmatch(r"[0-9a-f]{64}",digest):
-        st.info("Saved Swing & LEAPS research has not been set up for owner access yet.")
-        return False
-    session_key="swing_research_unlock"
-    unlocked=st.session_state.get(session_key)
-    if unlocked and hmac.compare_digest(unlocked[0],digest) and time.monotonic()<unlocked[1]:
-        if st.button("Lock saved research",key="swing_lock"):
-            del st.session_state[session_key]
-            st.rerun()
-        return True
-    st.session_state.pop(session_key,None)
-    st.caption("Enter your private research access code. It does not change the public dashboard.")
-    with st.form("swing_unlock",clear_on_submit=True):
-        code=st.text_input("Research access code",type="password",max_chars=128)
-        submitted=st.form_submit_button("Unlock")
-    if submitted:
-        if 32<=len(code)<=128 and hmac.compare_digest(hashlib.sha256(code.encode("utf-8")).hexdigest(),digest):
-            st.session_state[session_key]=(digest,time.monotonic()+8*60*60)
-            st.rerun()
-        else:
-            st.error("Access code not recognized.")
-    return False
-
-
-def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,saved_only=False,owner_digest=""):
-    st.caption("Automatic daily research Â· separate Swing and LEAPS scores Â· paper only")
-    if not (preview or private_live or saved_only):
+def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,public_saved=False):
+    st.caption("Automatic daily research · separate Swing and LEAPS scores · paper only")
+    if not (preview or private_live or public_saved):
         st.info("Live research is disabled on this deployment. Use Preview for the sample workspace.")
         return
-    if not preview and saved_only:
-        if not unlock_saved_research(owner_digest):
-            return
-        private_live=False  # a public-app owner view never permits on-demand provider calls
+    if public_saved and not preview:
+        private_live=False  # Public visitors can never trigger provider calls here.
     mode=st.segmented_control("Research horizon",["Swing","LEAPS"],default="Swing")
     scope=(st.radio("Candidates",["Automatic shortlist","Selected ticker"],horizontal=True)
            if preview or private_live else "Automatic shortlist")
-    if not preview and saved_only and not private_live:
-        st.caption("Saved worker research only. Viewing it doesn't start a new data request.")
+    if not preview and public_saved:
+        st.caption("Saved research and simulated decisions. Read-only; viewing this page doesn't run a scan.")
     overview=[]
     if preview:
         batch=demo()
@@ -188,7 +175,8 @@ def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,saved_on
         try:
             overview=read_rows(dsn,path)
         except (OSError,ValueError,sqlite3.Error):
-            overview=[]
+            st.info("The saved research journal is unavailable on this deployment.")
+            return
         except Exception as exc:
             if not type(exc).__module__.startswith("psycopg"):
                 raise
@@ -200,24 +188,31 @@ def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,saved_on
         return
     st.caption(f"Screener session: {batch['session']} Â· {batch['screened']} rows checked")
     candidates=[p for p in batch["candidates"] if p["mode"]==mode]
+    if not preview and batch.get("created"):
+        st.caption(f"Saved scan time (UTC): {batch['created']}")
     if not candidates:
         st.info("No eligible setups for this horizon. No trade is a valid outcome.")
-        if batch.get("facts"):
+        if batch.get("facts") and (preview or not public_saved):
             st.caption("Selected ticker's last completed screener snapshot")
             st.dataframe([batch["facts"]],hide_index=True,width="stretch")
     else:
-        st.dataframe([{"Ticker":p["symbol"],"Setup":p["setup"],"Score (not win probability)":p["score"],
-                       "Rel. volume":p["rvol"],"1m vs SPY (pts)":p["relative_to_spy"],"1m vs sector (pts)":p["relative_to_sector"],
-                       "5-day flow (%)":p["flow"],"Trigger":p["trigger"],"Invalidation":p["stop"],
-                       "Target":p["target"]} for p in candidates],hide_index=True,width="stretch")
+        table=[]
         for p in candidates:
-            with st.expander(f"{p['symbol']} Â· research and catalysts",expanded=len(candidates)==1):
-                detail(p)
+            result={"Ticker":p["symbol"],"Setup":p["setup"],"Score (not win probability)":p["score"],
+                    "Trigger":p["trigger"],"Invalidation":p["stop"],"Target":p["target"]}
+            if preview or not public_saved:
+                result.update({"Rel. volume":p["rvol"],"1m vs SPY (pts)":p["relative_to_spy"],
+                               "1m vs sector (pts)":p["relative_to_sector"],"5-day flow (%)":p["flow"]})
+            table.append(result)
+        st.dataframe(table,hide_index=True,width="stretch")
+        for p in candidates:
+            with st.expander(f"{p['symbol']} · research and catalysts",expanded=len(candidates)==1):
+                (public_detail if public_saved and not preview else detail)(p)
     if not preview and scope=="Automatic shortlist":
         decisions_panel(dsn,path,batch["session"],mode)
     review=next(((date,row["slot"],outcome) for kind,date,row,outcome in overview
                  if kind==AI and outcome and date>=batch["session"]),None)
-    if review:
+    if review and (preview or not public_saved):
         dt,slot,result=review
         with st.expander(f"OpenAI shortlist review Â· {dt} Â· {slot}"):
             if result["status"]=="ready":
