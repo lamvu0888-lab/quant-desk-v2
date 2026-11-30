@@ -93,7 +93,7 @@ def test_xsp_ignores_stale_spot_for_browse():
 def workspace_fixture():
     class Catalog:
         def get(self, name, **params):
-            rows = [{"symbol":"XSP","expiry":EXPIRY}] if name=="expirations" else []
+            rows = [{"symbol":"XSP","expiry":day} for day in (EXPIRY, "2099-12-18")] if name=="expirations" else []
             return Feed(Snapshot(rows, {"symbol":"XSP"}, NOW))
     chain = Feed(Snapshot([ROW], {"symbol":"XSP", "expiry":EXPIRY,
                                   "delay_minutes":0, "coverage_note":"Verified XSP sample"}, NOW))

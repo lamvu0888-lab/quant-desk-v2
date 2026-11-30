@@ -13,7 +13,7 @@ import streamlit as st
 from contract_calibration import calibrate_quote
 from contract_sweep import price_range, sweep_grid, price_figure
 from iv_decision import iv_value
-from market_session import ET, rth_bounds, session_state
+from market_session import ET, calendar, rth_bounds, session_state
 from option_quotes import option_rows, quote_status, spread_fraction
 from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from terminal_style import kpis, style_chart
@@ -261,7 +261,9 @@ def contracts(ctx):
     today=ctx.now.astimezone(ET).date()
     dates=[ctx.session+timedelta(days=n) for n in listed_dtes(listing,ctx.session) if ctx.session+timedelta(days=n)>=today]
     if ctx.ticker == "XSP":
-        dates = [day for day in dates if (bounds := rth_bounds(day)) and ctx.now < bounds[1]]
+        last_session = calendar().last_session.date()
+        dates = [day for day in dates if day <= last_session
+                 and (bounds := rth_bounds(day)) and ctx.now < bounds[1]]
     if not dates:
         st.info("No current listed expirations.")
         return
