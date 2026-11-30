@@ -182,6 +182,33 @@ class Book:
             db.execute("""CREATE TABLE IF NOT EXISTS qd_swing_paper (
                        id TEXT PRIMARY KEY, state TEXT NOT NULL, payload TEXT NOT NULL)""")
 
+        try:
+            with self.journal.connection() as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS qd_swing_decision (
+                           id TEXT PRIMARY KEY, scan_session TEXT NOT NULL, result TEXT NOT NULL,
+                           payload TEXT NOT NULL)""")
+                db.execute("""CREATE INDEX IF NOT EXISTS qd_swing_decision_scan_idx
+                           ON qd_swing_decision(scan_session)""")
+        except Exception:
+            # The existing paper book must keep working if telemetry is unavailable.
+            import logging
+            logging.getLogger(__name__).warning("Swing decision journal setup failed")
+
+    def write_decisions(self,checks):
+        if not checks:
+            return
+        try:
+            with self.journal.connection() as db:
+                q=self.journal.sql("""INSERT INTO qd_swing_decision (id,scan_session,result,payload)
+                    VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET result=excluded.result,payload=excluded.payload
+                    WHERE qd_swing_decision.result<>excluded.result
+                      AND qd_swing_decision.result<>'Entered'""")
+                for ident,scan_session,record in checks:
+                    db.execute(q,(ident,scan_session,record["result"],json.dumps(record,allow_nan=False)))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("Swing decision journal write failed")
+
     def items(self, state):
         with self.journal.connection() as db:
             return [json.loads(r[0]) for r in db.execute(self.journal.sql(
@@ -474,9 +501,18 @@ class Worker:
         changed=[]
         if not scan_at:
             return
+        checks=[]
         for p in plan_batch["candidates"]:
+            def note(result,reason,variants=("Baseline","News filtered"),**facts):
+                for variant in variants:
+                    ident=f"{today}:{p['mode']}:{variant}:{p['symbol']}"
+                    record=dict(symbol=p["symbol"],mode=p["mode"],variant=variant,session=str(today),
+                                evaluated=now.isoformat(),result=result,reason=reason,**facts)
+                    checks.append((ident,p["session"],record))
+
             series=candles.get(p["symbol"]) or []
             if not series:
+                note("Waiting for bars","No usable completed 15-minute candles were available.")
                 continue
             news,status=self.context_news(p,scan_at,now)
             meaningful,gap=material_change(p,series,news,scan_at,opened)
@@ -484,30 +520,59 @@ class Worker:
                 changed.append({**p,"material_gap_pct":gap,"news":news})
             # Compare the two rule sets without involving OpenAI in either simulated decision.
             if not eligible_earnings(p,events,complete,today):
+                if complete:
+                    note("Skipped: earnings gate","The earnings calendar or the scan's earnings date did not pass the entry rules.")
+                else:
+                    note("Waiting for earnings data","The worker could not verify the earnings calendar.")
                 continue
             trigger_at=confirmed(p,series)
             if not trigger_at:
+                note("Waiting for confirmation","No two consecutive completed 15-minute candles confirmed the setup.")
                 continue
             entry=next((c for c in series if c[0]==trigger_at),None)
             # Need a separate completed bar for audited share simulation; no entry if it gapped.
-            if (not entry or not timedelta(0)<=now-entry[0]-timedelta(minutes=15)<=timedelta(minutes=8)
-                    or not p["trigger"]<=entry[1]<=p["max_entry"]):
+            if not entry:
+                note("Waiting for entry bar","The confirmation passed; the separate entry bar had not completed.")
                 continue
-            eligible={"Baseline":True,"News filtered":status=="available" and not any(
-                n["category"] in HARD_NEWS and time_or_none(n["time"])<=trigger_at for n in news)}
+            if not timedelta(0)<=now-entry[0]-timedelta(minutes=15)<=timedelta(minutes=8):
+                note("Skipped: entry window","The entry bar was outside the simulation's allowed fill window.")
+                continue
+            if not p["trigger"]<=entry[1]<=p["max_entry"]:
+                note("Skipped: entry price","The entry bar opened outside the allowed range.",
+                     entry_open=entry[1],trigger=p["trigger"],max_entry=p["max_entry"])
+                continue
+            blocked_news=next((n for n in news if n["category"] in HARD_NEWS
+                               and time_or_none(n["time"])<=trigger_at),None) if status=="available" else None
             shared_quote={}
-            for variant,allow in eligible.items():
-                if not allow:
-                    continue
-                self.fill(p,variant,entry,trigger_at,now,today,active,shared_quote)
+            for variant in ("Baseline","News filtered"):
+                if variant=="News filtered":
+                    if status!="available":
+                        note("Skipped: news data","The news feed was unavailable for the news-filtered book.",(variant,))
+                        continue
+                    if blocked_news:
+                        note("Skipped: news gate","A flagged catalyst blocked this book.",(variant,),
+                             catalyst=blocked_news["category"])
+                        continue
+                fill_status,record=self.fill(p,variant,entry,trigger_at,now,today,active,shared_quote)
+                if record:
+                    note("Entered","Confirmation, earnings and entry-price rules passed; this was a simulated fill.",
+                         (variant,),share_entry=record["share_entry"],confirmed_at=record["confirmed_at"],
+                         option_code=record.get("option_code"),option_check=record.get("option_check"))
+                elif fill_status=="capacity":
+                    note("Skipped: capacity","This paper book was already at its position limit.",(variant,))
+                else:
+                    note("No duplicate entry","This setup or ticker already had a recorded paper entry.",(variant,))
+        self.book.write_decisions(checks)
         if changed:
             advisory(self.journal,self.get,changed,now,"morning")
 
     def fill(self,p,variant,entry,trigger_at,now,today,active,shared_quote):
         scope=p["mode"],variant,p["symbol"]
         same_track=[x for x in active if (x["mode"],x["variant"])==scope[:2]]
-        if len(same_track)>=TOP or any(x["symbol"]==p["symbol"] for x in same_track):
-            return
+        if any(x["symbol"]==p["symbol"] for x in same_track):
+            return "duplicate",None
+        if len(same_track)>=TOP:
+            return "capacity",None
         ident=f"{p['session']}:{':'.join(scope)}"
         stop,target=p["stop"],p["target"]
         # Match share and option holds via the original underlying levels and horizon.
@@ -518,6 +583,10 @@ class Worker:
                     trigger=p["trigger"],stop=stop,target=target,confirmed_at=trigger_at.isoformat(),
                     opened=entry[0].isoformat(),share_entry=sim_price(entry[1],True),paper_only=True)
         call=(p.get("contracts") or {}).get("call")
+        if p["mode"]=="LEAPS":
+            record["option_check"]="No qualifying long-dated contract in the research snapshot."
+            if call:
+                record["option_check"]="No usable broker quote in the permitted window."
         if p["mode"]=="LEAPS" and call and self.option_quotes and 0 <= (now-trigger_at).total_seconds() <= 22*60:
             if call["code"] not in shared_quote:
                 quotes,_=data_status(self.option_quotes,[call["code"]])
@@ -530,11 +599,19 @@ class Worker:
                 contract_budget=min(5000,max(0,float(self.get("QD_SWING_OPTION_MAX_DEBIT","1000"))))
             except (ValueError,TypeError):
                 pass
-            if (p["trigger"]<=latest_price<=p["max_entry"] and can_fill_option(q,now,entry[0]+timedelta(minutes=15)) and
-                    q["ask"]*100+FEE<=contract_budget):
+            if not p["trigger"]<=latest_price<=p["max_entry"]:
+                record["option_check"]="The underlying moved outside the permitted entry range."
+            elif not can_fill_option(q,now,entry[0]+timedelta(minutes=15)):
+                record["option_check"]="The exact contract quote did not pass freshness or spread checks."
+            elif q["ask"]*100+FEE>contract_budget:
+                record["option_check"]="The contract debit exceeded the paper limit."
+            else:
+                record["option_check"]="The exact contract quote passed; a call was simulated."
                 record.update(option_code=call["code"],option_entry=q["ask"],option_opened=q["at"].isoformat())
         if self.book.put(ident,record):
             active.append(record)
+            return "filled",record
+        return "duplicate",None
 
     def exits(self,active,candles,opening,now,today):
         for p in active:

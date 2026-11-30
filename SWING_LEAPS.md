@@ -12,6 +12,23 @@ The standalone Paper Trading app (entry point: paper_dashboard.py) shows the
 experiment section in demo mode. The main dashboard no longer duplicates the
 Paper Trading navigation. Both previews are available without provider keys. Preview does not write results.
 
+
+## Read the results
+On the main app, `QD_SWING_SAVED_RESEARCH=true` enables the owner-code prompt
+without changing app sharing. Generate a random 32-byte access code with a
+password manager and store only its lowercase SHA-256 hex digest as
+`QD_SWING_OWNER_SHA256` in host secrets. The server checks the code before it
+queries any research records, unlocks only that browser session, and expires
+access after eight hours. Rotating the digest also invalidates existing access
+on the next rerun. In Live → Swing & LEAPS, unlock and choose a saved scan
+session. This view never starts an on-demand provider request.
+A separate Paper entry decisions table
+shows the latest recorded change for each shortlisted ticker and comparison
+book, including waiting states, blocked rules and simulated fills. Entries
+stay marked Entered even after closing. This is not the full screener universe or
+a replay of every poll. Sessions predating this journal do not have reconstructed
+decisions. The standalone Paper Trading page still shows simulated results only.
+
 ## Private deployment
 
 1. Deploy one tested revision to Streamlit and to the existing Paper worker.

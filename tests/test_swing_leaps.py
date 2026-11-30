@@ -79,10 +79,19 @@ def test_scan_and_paper_round_trip(tmp_path,monkeypatch):
     now[0]=OPEN+timedelta(minutes=32)
     work.poll()
     assert not work.book.items("OPEN")
+    from swing_leaps_view import read_decisions
+    checks=read_decisions("",j.path,str(DAY))
+    assert {r["result"] for r in checks}=={"Waiting for entry bar"}
     now[0]=ENTRY
     work.poll()
     work.poll()
     active=work.book.items("OPEN")
+    checks=read_decisions("",j.path,str(DAY))
+    assert len(checks)==8
+    assert sum(r["result"]=="Entered" for r in checks)==6
+    assert {(r["symbol"],r["variant"],r["result"]) for r in checks if r["result"]!="Entered"}=={
+        ("NVDA","News filtered","Skipped: news gate")}
+    assert not read_decisions("",j.path,"2026-11-29")
     assert len(active)==6 # NVDA baseline only, AMD both rules, in both horizons
     assert len(ai)==2
     nvda=[p for p in active if p["symbol"]=="NVDA"]
@@ -96,6 +105,7 @@ def test_scan_and_paper_round_trip(tmp_path,monkeypatch):
     assert len(work.book.items("CLOSED"))==6
     assert not work.book.items("OPEN")
     assert all(p["exit_reason"]=="Invalidated" for p in work.book.items("CLOSED"))
+    assert sum(r["result"]=="Entered" for r in read_decisions("",j.path,str(DAY)))==6
 
 
 def test_future_and_duplicate_news_and_exact_quotes():
@@ -133,3 +143,36 @@ def test_ui_two_pages_preview(monkeypatch):
     app=AppTest.from_file(str(root/"paper_dashboard.py"),default_timeout=30).run()
     assert not app.exception
     assert any(x.label=="Swing & LEAPS paper experiments" for x in app.expander)
+
+
+def test_saved_research_owner_gate(tmp_path):
+    import hashlib
+    from streamlit.testing.v1 import AppTest
+    from swing_leaps_view import demo
+
+    j=Journal(path=tmp_path/"private.sqlite3",dsn="")
+    book=q.Book(j)
+    book.start()
+    scan={**demo(),"session":str(DAY)}
+    j.insert("owner-only","DESK",q.SCAN,str(DAY),CLOSE,scan)
+    record=dict(symbol="DEMO",mode="Swing",variant="Baseline",session="2026-12-01",
+                evaluated=ENTRY.isoformat(),result="Entered",reason="Confirmed test fill",share_entry=102)
+    book.write_decisions([("owner-only",str(DAY),record)])
+
+    code="test-code-not-used-in-production-0123456789"
+    digest=hashlib.sha256(code.encode()).hexdigest()
+    app=AppTest.from_string("from swing_leaps_view import workspace\n"
+        +f"workspace('DEMO',False,False,None,'',{str(j.path)!r},saved_only=True,owner_digest={digest!r})").run()
+    assert not app.exception
+    assert not app.dataframe and not app.subheader
+    app.text_input[0].set_value("wrong")
+    app.button[0].click().run()
+    assert app.error and not app.dataframe
+    app.text_input[0].set_value(code)
+    app.button[0].click().run()
+    assert not app.exception
+    assert any("Paper entry decisions" in heading.value for heading in app.subheader)
+    assert any("Decision" in table.value and "Entered" in table.value["Decision"].values for table in app.dataframe)
+    assert not app.radio
+    app.button(key="swing_lock").click().run()
+    assert not app.exception and not app.dataframe and app.text_input
