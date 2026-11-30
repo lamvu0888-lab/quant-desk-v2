@@ -67,7 +67,8 @@ def test_webull_xsp_browse_uses_actual_root_and_no_synthetic_spot():
         feed = store._read_options(key, None, CLOSE)[key]
         listing = client.request.call_args_list[0].kwargs
         assert listing["root_symbol"] == listing["underlying_symbols"] == "XSP"
-        assert "strike_price_gte" not in listing and listing["start_date"] == EXPIRY
+        assert "strike_price_gte" not in listing
+        assert listing["start_date"] == listing["end_date"] == EXPIRY
         selection = client.request.call_args_list[1].kwargs["symbols"].split(",")
         assert len(selection) == 20 and CODE in selection and "XSP261130C00700000" in selection
         assert feed.meta["discovered"] == 62 and "sample" in feed.meta["coverage_note"]
