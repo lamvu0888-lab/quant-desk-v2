@@ -358,7 +358,9 @@ def main():
         from swing_leaps_view import workspace
         workspace(ticker, preview, paused, store, config_value(local, "MONITOR_JOURNAL_DSN"),
                   config_value(local, "MONITOR_JOURNAL_PATH", ROOT / "monitor_data/runtime/quant_desk.sqlite3"),
-                  private_live=config_value(local, "QD_SWING_PRIVATE_UI").lower() in ("1","yes","true"))
+                  private_live=config_value(local, "QD_SWING_PRIVATE_UI").lower() in ("1","yes","true"),
+                  saved_only=config_value(local, "QD_SWING_SAVED_RESEARCH").lower() in ("1","yes","true"),
+                  owner_digest=config_value(local, "QD_SWING_OWNER_SHA256").strip().lower())
         return
     if config_error and not preview:
         st.warning(config_error)
