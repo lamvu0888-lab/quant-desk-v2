@@ -4,7 +4,7 @@ import sqlite3
 import psycopg
 import streamlit as st
 
-from terminal_data import et_time, numeric, time_or_none
+from terminal_data import eastern_display, et_time, numeric, time_or_none
 from terminal_style import kpis
 
 RANK_LABELS = {"risk_adjusted": "Risk adjusted", "net_profit": "Expected net profit",
@@ -67,7 +67,7 @@ def position_panel(trade, now):
                    f"emergency limit {money(trade.get('risk_limit'))} · TP1 {number(plan.get('tp1'))} · TP2 {number(plan.get('tp2'))} · "
                    f"reward/risk {number(plan.get('rr'))} · estimated stop bid {money(selected.get('stop_premium'))}")
         if trade.get("stop_history"):
-            st.dataframe(trade["stop_history"], hide_index=True)
+            st.dataframe(eastern_display(trade["stop_history"]), hide_index=True)
     if proxy := trade["plan"].get("futures_cvd"):
         from schwab_futures import proxy_caption
         if caption := proxy_caption(proxy):

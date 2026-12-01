@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+from terminal_data import eastern_display
 from data_utils import DataError,safe_error,utc
 from settings import Settings,ROOT
 from market_session import ET
@@ -294,7 +295,7 @@ def main_view():
             a.markdown('**Vanna scenario**');a.write('For a +1 percentage-point IV change, the signed delta exposure changes by approximately '+compact(exp.get('net_vex_delta_shares_per_vol_point'))+' shares, holding other inputs fixed.')
             b.markdown('**Charm scenario**');b.write('For one elapsed calendar day, the local signed delta sensitivity is '+compact(exp.get('net_charm_delta_shares_per_day'))+' shares/day. Near expiry this is a local derivative, not a full-day projection.')
             st.caption('These are changes in the hypothetical option delta. The counter-hedge would have the opposite sign. Actual hedging demand is unknown.')
-            with st.expander('Scope, exclusions and timestamps'): st.json(coverage)
+            with st.expander('Scope, exclusions and timestamps'): st.json(eastern_display(coverage))
         else: st.info('Options: '+state.get('chain_progress','Waiting for collection'))
     with tab4:
         st.markdown('**Connection and data provenance**')
@@ -318,7 +319,7 @@ def main_view():
             st.download_button('Export Webull 1m candles CSV',pd.DataFrame(candles).to_csv(index=False),file_name=f'{ticker}_webull_1m.csv',mime='text/csv',key='download_candles')
         st.download_button('Export data diagnostics JSON',json.dumps(state,indent=2,allow_nan=False),file_name=f'{ticker}_data_diagnostics.json',mime='application/json',key='download_diagnostics')
         if state['events']:
-            with st.expander('Recent events'): st.dataframe(pd.DataFrame(list(reversed(state['events']))),hide_index=True,width='stretch')
+            with st.expander('Recent events'): st.dataframe(pd.DataFrame(eastern_display(list(reversed(state['events'])))),hide_index=True,width='stretch')
     st.caption('Quant Options Agent 1.9 · Webull observations + explicitly labeled models · No order execution')
 
 main_view()

@@ -197,3 +197,13 @@ def test_paper_view_separates_share_bar_from_exact_option_fill_time(tmp_path):
     assert row["Share entry time (ET)"]=="2026-12-01 09:30:00 AM EST"
     assert row["Option entry time (ET)"]=="2026-12-01 10:17:00 AM EST"
     assert row["Option exit time (ET)"]==""
+
+
+def test_eastern_display_is_a_presentation_copy():
+    from terminal_data import eastern_display
+    raw={"Last quote (UTC)":"2026-07-03T00:30:01.028Z","nested":[{"filled_at_utc":"2026-11-01T06:30:00Z"}],
+         "session":"2026-07-02","duration":30,"note":"Vendor UTC session"}
+    assert eastern_display(raw)=={"Last quote (ET)":"2026-07-02 08:30:01 PM EDT",
+         "nested":[{"filled_at_et":"2026-11-01 01:30:00 AM EST"}],
+         "session":"2026-07-02","duration":30,"note":"Vendor UTC session"}
+    assert raw["nested"][0]["filled_at_utc"].endswith("Z")

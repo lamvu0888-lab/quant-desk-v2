@@ -21,7 +21,7 @@ from paper_engine import HEARTBEAT_MAX_AGE, PaperLedger, PaperWorker, clock, opt
 from paper_review import day_report
 from research_journal import Journal
 from settings import Settings
-from terminal_data import time_or_none
+from terminal_data import eastern_timestamp, time_or_none
 from tradytics_feed import FeedStore, TradyticsClient
 from webull_feed import WebullFeedStore
 from schwab_feed import feed_store as make_schwab_store
@@ -303,9 +303,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         d.metric("Closed trades", len(closed),
                  f"{sum(realized(t) > 0 for t in closed) / len(closed):.0%} win rate" if closed else None)
 
-        def display_time(value):
-            at = time_or_none(value)
-            return at.astimezone(ET).strftime("%b %d, %H:%M:%S") if at else ""
+        display_time = eastern_timestamp
 
         def table(rows, *, compare=False):
             frame = pd.DataFrame([{"Ticker": t["symbol"], "State": t["state"], "Contract": t.get("contract"),
@@ -348,15 +346,24 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 table_data = table(results)
                 if not table_data.empty:
                     st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
-                exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"],
-                          "ET": time_or_none(fill["at"]).astimezone(ET), **fill}
+                exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"], **fill}
                          for t in results for fill in t["fills"]]
                 if exits:
-                    frame = pd.DataFrame(exits).sort_values("at")
+                    frame = pd.DataFrame(exits)
+                    frame["_instant"] = pd.to_datetime(frame["at"].map(time_or_none), utc=True)
+                    frame.sort_values("_instant", inplace=True, kind="stable")
                     frame["Cumulative P/L"] = frame["pnl"].cumsum()
-                    st.line_chart(frame, x="ET", y="Cumulative P/L")
-                    st.dataframe(frame, hide_index=True, width="stretch")
-                    st.download_button("Download exit fills", frame.to_csv(index=False), "paper-exits.csv")
+                    frame["Fill time (ET)"] = frame["at"].map(display_time)
+                    chart = frame[["_instant", "Cumulative P/L"]].copy()
+                    chart["Fill time (ET)"] = chart.pop("_instant").dt.tz_convert(ET).dt.tz_localize(None)
+                    shown = frame.drop(columns=["_instant", "at"])
+                    import plotly.graph_objects as go
+                    curve = go.Figure(go.Scatter(x=chart["Fill time (ET)"].tolist(), y=chart["Cumulative P/L"].tolist(),
+                        hovertemplate="%{x|%b %d %I:%M:%S %p} ET<br>%{y:$.2f}<extra></extra>"))
+                    curve.update_layout(xaxis_title="Fill time (ET)", yaxis_title="Cumulative P/L")
+                    st.plotly_chart(curve, width="stretch")
+                    st.dataframe(shown, hide_index=True, width="stretch")
+                    st.download_button("Download exit fills", shown.to_csv(index=False), "paper-exits.csv")
         with gemini:
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
@@ -379,7 +386,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 st.caption(f"{len(pairs)} matched signals. Pairs share session, ticker, provider, expiry, side, setup "
                            "and trigger within ten minutes. Positive values favor Early. Premium comparisons require the same contract.")
                 if pairs:
-                    st.dataframe(pairs, hide_index=True)
+                    st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
+                                   **{k:v for k,v in row.items() if k!="Standard UTC"}}
+                                  for row in pairs], hide_index=True)
         if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
             from contextlib import closing
             from exit_performance import replay_premium_baseline, summarize as exit_summary

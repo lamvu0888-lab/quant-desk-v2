@@ -32,6 +32,7 @@ from option_quotes import age_text, option_rows, quote_age, quote_status, sample
 from schwab_feed import quote_status as schwab_quote_status
 from terminal_charts import (bubble_figure, cvd_figure, dark_figure, exposure_figure, flow_desk_figure, flow_figure,
                              forecast_figure, futures_activity_figure, money_map_figure, price_figure, series_figure)
+from terminal_data import eastern_display, eastern_timestamp
 from terminal_data import (INDICES, chart_buckets, completed_boundary, display_exposure_unit, et_time, expiration_date, exposure_obj,
                            feed_has_delay, filter_expiration, first_listed_dte, interval_length, numeric, positive, price_bars, quote_row,
                            same_ticker, scope_timeline, session_rows, snapshot_forecast_gate, source_stamp, status,
@@ -1572,10 +1573,10 @@ def discord_history(ctx):
             if not events:
                 st.caption("No delivered Discord alerts recorded for this ticker.")
                 return
-            table([{"Detected UTC": e.get("triggered_at_utc"), "Signal": e.get("status"), "Price source": e.get("source"),
+            table([{"Detected (ET)": eastern_timestamp(e.get("triggered_at_utc")), "Signal": e.get("status"), "Price source": e.get("source"),
                     "Bias": e.get("bias"), "Price": e.get("price"), "Trigger": e.get("trigger"),
                     "Invalidation": e.get("invalidation"), "Stop": e.get("stop"), "TP1": e.get("tp1"),
-                    "TP2": e.get("tp2"), "Completed bar UTC": e.get("bar"), "Explanation": e.get("explanation")}
+                    "TP2": e.get("tp2"), "Completed bar (ET)": eastern_timestamp(e.get("bar")), "Explanation": e.get("explanation")}
                    for e in events[:100]], height=310)
             csv_export(events, ctx.title("discord_signal_history.csv"), "discord_history_export")
         except Exception:
@@ -1757,12 +1758,12 @@ def health_page(ctx):
                                                 else "Quote received" if quote.snapshot and not quote.error else "Unverified")
         details["Provider-reported quote delay"] = ("Unverified" if delay is None or quote.error else
                                                    "Zero delay" if delay == 0 else f"{delay} minutes")
-        st.table([{k: v if v is not None else "Unreported" for k, v in details.items()}])
+        st.table(eastern_display([{k: v if v is not None else "Unreported" for k, v in details.items()}]))
         if callable(getattr(ctx.webull_store, "request_diagnostics", None)):
             failures = ctx.webull_store.request_diagnostics()
             if failures:
                 st.write("Webull requests awaiting a successful retry")
-                st.table(failures)
+                st.table(eastern_display(failures))
                 st.caption("Each row clears after that request succeeds. Authorization and product access are checked separately.")
     with st.container(border=True):
         panel_header("Price source comparison", "health", "price_source_compare", f"{ctx.ticker} · {ctx.price_provider} drives price timing")
@@ -1854,8 +1855,9 @@ def health_page(ctx):
             if remaining is not None:
                 limit = budget.get("vendor_day_limit")
                 total = f" / {limit:,}" if isinstance(limit, int) else ""
-                st.caption(f"Tradytics account quota · {remaining:,}{total} calls remaining today · resets 00:00 UTC. "
-                           f"Observed {budget.get('quota_observed_at') or 'on the last response'}.")
+                next_reset = utc(ctx.now).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+                st.caption(f"Tradytics account quota · {remaining:,}{total} calls remaining today · next reset {eastern_timestamp(next_reset)}. "
+                           f"Observed {eastern_timestamp(budget.get('quota_observed_at'), missing='on the last response')}.")
             else:
                 st.caption("Daily quota will appear when Tradytics returns its daily usage headers.")
 

@@ -6,7 +6,7 @@ import streamlit as st
 
 from gemini_advisor import AdvisorQueue, BASELINE, SHADOW
 from market_session import ET, session_state
-from terminal_data import et_time
+from terminal_data import eastern_display, et_time
 
 
 @st.cache_data(ttl=10, max_entries=80, show_spinner=False)
@@ -86,8 +86,8 @@ def scenario_panel(ctx, plan=None, read=None):
                 for ident,state,raw,result in versions:
                     request = json.loads(raw)
                     st.write(f"{ident} · {state} · {request.get('reason','Daily plan')}")
-                    st.json({"snapshot":request.get("as_of"),"sessions":request.get("sessions",{}),
-                             "scenarios":json.loads(result) if state=="ready" and result else {}})
+                    st.json(eastern_display({"snapshot":request.get("as_of"),"sessions":request.get("sessions",{}),
+                             "scenarios":json.loads(result) if state=="ready" and result else {}}))
 
 
 def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted, *, scoped=False):

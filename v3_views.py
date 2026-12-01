@@ -7,7 +7,7 @@ import streamlit as st
 
 from market_session import ET, calendar, rth_bounds
 from option_quotes import option_rows, quote_status
-from terminal_data import positive
+from terminal_data import eastern_display, positive
 from terminal_style import style_chart
 from v3_options import YEAR, contract_spec, greeks, scenario, timeline
 from v3_provenance import display_only
@@ -101,17 +101,17 @@ def learning(ctx):
     with st.expander("Independent price events"):
         for row in ctx.journal.records(ctx.ticker,"v3_events",limit=3):
             st.write(row["scope"])
-            st.dataframe(row["payload"].get("events",[]),hide_index=True)
+            st.dataframe(eastern_display(row["payload"].get("events",[])),hide_index=True)
     for stage,label in (("report","Session coverage and outcomes"),("training","Challenger validation"),("feedback","OpenAI research proposals"),("replay","Proposal replay"),("discord","Daily summary delivery")):
         recent = reports if stage=="report" else ctx.journal.records("DESK","v3_"+stage,limit=5)
         with st.expander(label):
             if not recent:st.caption("No completed run in this journal.")
             for row in recent:
                 st.write(row["scope"])
-                st.json(row["payload"],expanded=False)
+                st.json(eastern_display(row["payload"]),expanded=False)
     from v3_feedback import budget_status
     usage=budget_status(ctx.journal,ctx.now.astimezone(ET).date())
-    if usage:st.dataframe(usage,hide_index=True)
+    if usage:st.dataframe(eastern_display(usage),hide_index=True)
     st.caption("After close · outcomes +15 min · training +30 min · aggregate feedback +45 min. Production promotion disabled.")
 
 

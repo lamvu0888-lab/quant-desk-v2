@@ -9,13 +9,7 @@ import streamlit as st
 
 from swing_leaps import AI, SCAN, SYMBOL, after_close, scan
 from tradytics_feed import FeedError
-from market_session import ET
-from terminal_data import time_or_none
-
-
-def eastern_time(value):
-    at=time_or_none(value)
-    return at.astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p %Z") if at else ""
+from terminal_data import eastern_timestamp as eastern_time
 
 
 def read_connection(dsn,path):
