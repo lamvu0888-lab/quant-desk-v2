@@ -48,6 +48,27 @@ def et_time(value, *, short=False):
     return ts.astimezone(ET).strftime("%I:%M:%S %p" if short else "%b %d · %I:%M:%S %p ET")
 
 
+def eastern_timestamp(value, *, missing=""):
+    """Format an instant at the UI boundary; storage and API exports stay UTC."""
+    at = time_or_none(value)
+    return at.astimezone(ET).strftime("%Y-%m-%d %I:%M:%S %p %Z") if at else missing
+
+
+_ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+
+
+def eastern_display(value):
+    """Format ISO instants in a presentation copy, without changing dates or text."""
+    if isinstance(value, dict):
+        return {(k.removesuffix("_utc") + "_et" if k.endswith("_utc") else k.replace(" (UTC)", " (ET)"))
+                if isinstance(k, str) else k: eastern_display(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [eastern_display(item) for item in value]
+    if isinstance(value, datetime) or isinstance(value, str) and _ISO_INSTANT.fullmatch(value):
+        return eastern_timestamp(value, missing=value)
+    return value
+
+
 def valid_date(value):
     if not isinstance(value, str):
         return None

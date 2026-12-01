@@ -133,6 +133,10 @@ def test_dashboard_starts_and_filters():
     assert not app.get("download_button")
     app.toggle(key="show_paper_ledger").set_value(True).run()
     assert app.get("download_button")
+    fills=next(table.value for table in app.dataframe if "Fill time (ET)" in table.value)
+    assert "at" not in fills
+    assert fills["Fill time (ET)"].str.endswith(("EST","EDT")).all()
+    assert app.get("plotly_chart")
     app.selectbox[0].select("SPX").run()
     assert not app.exception
     assert set(app.dataframe[1].value["Ticker"]) == {"SPX"}
