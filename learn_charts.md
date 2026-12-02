@@ -62,7 +62,7 @@ Use the **Momentum pane** for **RSI**, which compares the size of recent gains a
 
 ### Movement status and next action
 
-Read the current lifecycle and the Trade Plan decision together. PRESSURE means directional evidence is developing. IGNITION asks the desk to evaluate the corresponding setup. EXPANSION, EXHAUSTION and FAILED MOVE prompt a review of follow-through or invalidation. An independent range reversal can still qualify through Trade Plan.
+The headline stays WAIT until the raw direction and a qualified Trade Plan agree on fresh, completed price and flow evidence. An opposite direction cannot replace a confirmed setup on the same completed bar. Raw PRESSURE, IGNITION, EXPANSION, EXHAUSTION and FAILED MOVE remain visible as research, not contract signals. An independent range reversal can still qualify through Trade Plan.
 
 ### Evidence behind the move
 
@@ -322,8 +322,12 @@ Choose an actual listed series and a target time. Each dashed line is the result
 
 The worker records original observations when recording is enabled. Reports compare V2 entry decisions and V3 movement warnings at the same observable origins. A label requires contiguous forward observations. A candle that touches both barriers first is ambiguous. Multiple horizons may overlap, so origin counts do not represent independent trades. Candidate performance and model feedback are research outputs.
 
-## Paper Trading
+## Swing & LEAPS
+
+### Saved research and entry decisions
+
+Select a completed scan and either Swing or LEAPS. Use the entry decision table to see which checks are pending or failed. Stock prices define the trigger and invalidation, but new paper trades require a valid option quote. The option contract, strike, expiry and Eastern fill time are shown when available.
 
 ### Open positions and trade history
 
-The ticker in the header selects the paper positions, fills and learning reports shown here. A closed trade uses its recorded exit fills. Open P/L depends on a fresh bid. Account-wide loss limits apply across all tickers.
+Use the standalone Paper Trading dashboard to review simulated results and broker-quote timestamps. Older share simulations remain labeled as historical. Each independent Swing and LEAPS test book shares a $20,000 debit limit across its open option positions, separate from intraday controls.

@@ -11,6 +11,7 @@ CLOSE=datetime(2026,11,30,21,40,tzinfo=UTC)
 OPEN=datetime(2026,12,1,14,30,tzinfo=UTC)
 ENTRY=OPEN+timedelta(minutes=47)
 CODE="NVDA280121C00095000"
+SWING_CODE="NVDA270115C00095000"
 
 
 def row(sym="NVDA"):
@@ -39,7 +40,8 @@ class Feed:
         elif name=="signals":
             data=[dict(symbol="NVDA",date=str(DAY),fired_at=(CLOSE-timedelta(hours=2)).isoformat(),type="call",pattern="Repeat flow")]
         elif name=="chain":
-            data=[dict(contract=CODE,expiry="2028-01-21",strike=95,delta=.74,bid=8.8,ask=9,iv=.31,open_interest=300)]
+            expiry,root=("2028-01-21","280121") if kw["min_dte"]>=365 else ("2027-01-15","270115")
+            data=[dict(contract=sym+root+"C00095000",expiry=expiry,strike=95,delta=.74,bid=8.8,ask=9,iv=.31,open_interest=300)]
         elif name=="bars" and kw["timeframe"]=="1w":
             data=[dict(time=(datetime(2026,5,4,tzinfo=UTC)+timedelta(weeks=i)).isoformat(),close=70+i) for i in range(26)]
         elif name=="bars":
@@ -60,7 +62,7 @@ def test_scan_and_paper_round_trip(tmp_path,monkeypatch):
     now=[CLOSE]
     ai=[]
     def provider(codes):
-        return {CODE:dict(at=now[0],bid=8.8,ask=9)}
+        return {code:dict(at=now[0],bid=8.8,ask=9) for code in codes}
     monkeypatch.setattr(q,"structured",lambda *args,**kw:(ai.append(args[8]) or {"decision":"Watch","summary":"Test review."},.01))
     work=q.Worker(j,feed,lambda key,default="":{"OPENAI_API_KEY":"not-a-real-key","QD_SWING_AI_ENABLED":"true"}.get(key,default),
                   option_quotes=provider,now_fn=lambda:now[0])
@@ -97,14 +99,17 @@ def test_scan_and_paper_round_trip(tmp_path,monkeypatch):
     nvda=[p for p in active if p["symbol"]=="NVDA"]
     assert all(p["variant"]=="Baseline" for p in nvda)
     assert len([p for p in nvda if p.get("option_code")==CODE])==1
-    assert all(p["confirmed_at"]==p["opened"] and p["paper_only"] for p in active)
+    assert {p["option_code"] for p in nvda}=={CODE,SWING_CODE}
+    assert all(p["option_opened"]==p["opened"] and p["paper_only"] and "share_entry" not in p
+               and p["instrument"]=="option" for p in active)
     # Exit when invalidation is confirmed, at the next bar's open or a later verified bid.
     feed.candles+= [bar(3,101.3,91),bar(4,90,90)]
     now[0]=OPEN+timedelta(minutes=76)
     work.poll()
     assert len(work.book.items("CLOSED"))==6
     assert not work.book.items("OPEN")
-    assert all(p["exit_reason"]=="Invalidated" for p in work.book.items("CLOSED"))
+    assert all(p["exit_reason"]=="Invalidated" and "option_pnl" in p and "share_exit" not in p
+               for p in work.book.items("CLOSED"))
     assert sum(r["result"]=="Entered" for r in read_decisions("",j.path,str(DAY)))==6
 
 
@@ -207,3 +212,30 @@ def test_eastern_display_is_a_presentation_copy():
          "nested":[{"filled_at_et":"2026-11-01 01:30:00 AM EST"}],
          "session":"2026-07-02","duration":30,"note":"Vendor UTC session"}
     assert raw["nested"][0]["filled_at_utc"].endswith("Z")
+
+
+def test_option_budget_and_no_share_fallback(tmp_path):
+    j=Journal(path=tmp_path/"budget.sqlite3",dsn="")
+    now=[ENTRY]
+    w=q.Worker(j,Feed(),lambda key,default="":default,
+               option_quotes=lambda codes:{c:dict(at=now[0],bid=14.9,ask=15) for c in codes},
+               now_fn=lambda:now[0])
+    plan=q.candidate(row(),"Swing",DAY)
+    plan.update(contracts={"call":{"code":SWING_CODE,"expiry":"2027-01-15"}},contract_status="available")
+    trigger=OPEN+timedelta(minutes=30)
+    entry=(trigger,101.2,102,100,101.3)
+    status,fill=w.fill(plan,"Baseline",entry,trigger,ENTRY,ENTRY.date(),[],{})
+    assert "fallback" in status and not fill and not w.book.items("OPEN")
+    ident=f"swing-ai:{DAY}:close"
+    j.insert(ident,"DESK",q.AI,str(DAY),CLOSE,{"slot":"close"})
+    j.settle(ident,{"status":"ready","loss_budgets":[dict(symbol="NVDA",mode="Swing",loss_budget_usd=1800,reason="Fixture")]})
+    # Existing open LEAPS debit counts toward the same combined book cap,
+    # but does not consume capacity in the independent news-filtered book.
+    active=[dict(state="OPEN",mode="LEAPS",variant="Baseline",symbol="SPY",
+                 option_code="SPY280121C00500000",option_entry=190)]
+    status,fill=w.fill(plan,"Baseline",entry,trigger,ENTRY,ENTRY.date(),active,{})
+    assert "$20,000" in status and not fill and not w.book.items("OPEN")
+    status,fill=w.fill(plan,"News filtered",entry,trigger,ENTRY,ENTRY.date(),active,{})
+    assert status=="filled" and fill["loss_budget_usd"]==1800 and fill["option_debit"]==1500.65
+    assert not any(key.startswith("share_") for key in fill)
+    assert q.open_option_debit(active,"Baseline")==19000.65

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from movement_command import checklist, comparable_rows, current_explanation, levels, plan_summary
+from movement_command import checklist, comparable_rows, current_explanation, levels, plan_summary, confirmed_direction
 
 AT = datetime(2026,11,27,15,7,tzinfo=timezone.utc)
 
@@ -57,3 +57,22 @@ def test_prior_score_comparison_requires_same_scope_and_version():
     explanation=current_explanation(current,prev)
     assert "60 to 82" in explanation and "above" in explanation
     assert comparable_rows(records,dict(current,preview=True),"All DTE")==[]
+
+def test_display_waits_for_aligned_completed_confirmation_and_no_same_bar_flip():
+    now=AT+timedelta(seconds=30)
+    long={"status":"ENTER LONG","direction":1,"entry_bar":AT.isoformat(),
+          "movement":{"price_confirmed":True},"flow_confirmation":{"confirmed":True}}
+    short={**long,"status":"ENTER SHORT","direction":-1}
+    assert confirmed_direction({**long,"status":"GET READY"},signal(),now)==(0,None)
+    assert confirmed_direction(long,signal(side=-1),now)==(0,None)
+    assert confirmed_direction({**long,"flow_confirmation":{"confirmed":False}},signal(),now)==(0,None)
+    assert confirmed_direction(long,signal(),AT+timedelta(minutes=3))==(0,None)
+    assert confirmed_direction(long,signal(),AT-timedelta(seconds=1))==(0,None)
+    assert confirmed_direction(long,signal(state="INVALIDATED"),now)==(0,None)
+    direction,stamp=confirmed_direction(long,signal(),now)
+    assert direction==1
+    assert confirmed_direction(short,signal(side=-1),now,stamp)==(0,stamp)
+    bar=AT+timedelta(minutes=1)
+    reversal={**short,"entry_bar":bar.isoformat(),"movement":{"price_confirmed":False},
+              "range_reversal":{"follow_through":True}}
+    assert confirmed_direction(reversal,signal(side=-1,at=bar.isoformat()),bar,stamp)==(-1,(-1,bar))

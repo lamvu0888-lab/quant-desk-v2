@@ -78,7 +78,7 @@ def plan_summary(plan):
     setup = plan.get("setup") or "No active setup"
     if setup == "Breakout watch":
         setup = "Watching the range boundary"
-    if plan.get("direction") in (-1, 1) and setup != "No active setup":
+    if state in ("ENTER LONG", "ENTER SHORT", "EXIT") and plan.get("direction") in (-1, 1) and setup != "No active setup":
         setup += " · " + ("Long" if plan["direction"] == 1 else "Short")
     reasons = plan_reasons(plan)
     if state in ("ENTER LONG", "ENTER SHORT"):
@@ -92,6 +92,25 @@ def plan_summary(plan):
     else:
         message = "The Trade Plan has no qualified entry on this scan."
     return state, setup, message
+
+
+def confirmed_direction(plan, signal, now, previous=None):
+    """Pure presentation gate, not an order or paper-worker signal."""
+    expected={"ENTER LONG": 1, "ENTER SHORT": -1}.get(plan.get("status"))
+    price=plan.get("range_reversal") or {}
+    confirmed_price=price.get("follow_through") if price else (plan.get("movement") or {}).get("price_confirmed")
+    bar=time_or_none(plan.get("entry_bar"))
+    observed=time_or_none(signal.get("at"))
+    fresh=(bar and observed and timedelta(0)<=now-bar<=timedelta(minutes=2)
+           and timedelta(0)<=now-observed<=timedelta(minutes=2))
+    if (not expected or expected!=plan.get("direction") or signal.get("side")!=expected
+            or signal.get("state") in ("INVALIDATED","INSUFFICIENT DATA")
+            or not confirmed_price or not (plan.get("flow_confirmation") or {}).get("confirmed")
+            or not fresh or plan.get("data_reasons") or plan.get("blocks")):
+        return 0, previous
+    if previous and (bar<previous[1] or expected!=previous[0] and bar==previous[1]):
+        return 0, previous
+    return expected, (expected,bar)
 
 
 def levels(sig, plan):
@@ -326,25 +345,41 @@ def render(ctx, plan, read=None):
                   time_or_none(r["payload"]["signal"]["at"]) == close - timedelta(minutes=1)),None)
     summary = current_explanation(sig, prior)
     decision, setup, message = plan_summary(plan)
-    state = sig.get("state","INSUFFICIENT DATA")
-    timing = sig.get("action") or "Wait for fresh movement evidence"
+    raw_state = sig.get("state","INSUFFICIENT DATA")
+    latch = st.session_state.setdefault("_movement_confirmed_direction",{})
+    key = (ctx.ticker,str(ctx.session),sig.get("source"),str(ctx.scope),bool(ctx.preview))
+    side, last_confirmed = confirmed_direction(plan,sig,ctx.now,latch.get(key))
+    if side and last_confirmed:
+        latch[key]=last_confirmed
+        if len(latch)>100:
+            latch.pop(next(iter(latch)))
+    if raw_state=="INVALIDATED" or decision=="EXIT":
+        state="INVALIDATED" if raw_state=="INVALIDATED" else "EXIT"
+        timing="Review the broken level or the active position’s exit rules."
+    elif side:
+        state="CALL SETUP CONFIRMED" if side==1 else "PUT SETUP CONFIRMED"
+        timing="Review the confirmed Trade Plan; paper execution has separate checks."
+    else:
+        state="WAIT"
+        timing="Wait for price structure and flow to confirm the same direction on completed bars."
     mode = "Synthetic preview" if ctx.preview else sig.get("source") or MISSING
     header = f"""
     <section class="mv-hero"><div class="mv-kicker">Movement Command Center · {escape(ctx.ticker)}</div>
-    <div class="mv-title">{escape(state)}</div><div class="mv-summary">{escape(summary)}</div>
+    <div class="mv-title">{escape(state)}</div>
+    <div class="mv-summary"><b>Raw movement (research only):</b> {escape(raw_state)}. {escape(summary)}</div>
     <div class="mv-meta">{escape(mode)} · {escape(time_label(sig.get("at")))} · {escape(sig.get("mode") or "Balanced")}</div>
     <div class="mv-action"><b>Next move</b> · {escape(timing)}<br>
     <b>Trade Plan · {escape(decision)}</b> · {escape(setup)}<br>{escape(message)}</div></section>"""
-    info = levels(sig, plan)
-    boundary_side = {1: "Above", -1: "Below"}.get(sig.get("side"))
-    invalid_side = {1: "Below", -1: "Above"}.get(sig.get("side"))
-    trigger = f"{boundary_side} {info['trigger']}" if boundary_side and info["trigger"] != MISSING else info["trigger"]
-    invalidate = f"{invalid_side} {info['invalidation']}" if invalid_side and info["invalidation"] != MISSING else info["invalidation"]
-    invalid_label = "Movement invalidation"
-    if state == "INVALIDATED" and positive(sig.get("prior_invalidation")):
-        invalid_label, invalidate = "Broken level", number(sig["prior_invalidation"])
-    fields = [("Trigger to watch",trigger),(info["target_label"],info["target"]),
-              (invalid_label,invalidate),("Horizon",info["horizon"])]
+    info = levels(sig, plan) if side else None
+    if side and info:
+        trigger = f"{'Above' if side==1 else 'Below'} {info['trigger']}" if info["trigger"]!=MISSING else MISSING
+        invalidate = number(positive(plan.get("stop")))
+        fields = [("Confirmed trigger",trigger),(info["target_label"],info["target"]),
+                  ("Trade Plan invalidation",invalidate),("Horizon",info["horizon"])]
+    elif state=="INVALIDATED" and positive(sig.get("prior_invalidation")):
+        fields=[("Broken level",number(sig["prior_invalidation"]))]
+    else:
+        fields=[]
     level_html = "".join(f'<div class="mv-level"><span class="mv-meta">{escape(k)}</span><b>{escape(v)}</b></div>' for k,v in fields)
     palette = ["#7bbaff","#68e1ac","#ffa3ae","#ffbb76","#77d9ee","#e8a9ff","#b8c8db"]
     scores = sig.get("scores") or {}
