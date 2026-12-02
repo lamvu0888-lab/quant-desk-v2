@@ -64,6 +64,9 @@ def run_worker(once=False):
     next_swing = 0.0
     scheduler = scan_pool = scan_task = None
     next_scan = 0.0
+    research = None
+    next_research = 0.0
+    research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
     plan_symbols = () if scheduler_requested else None
 
     def process_advice():
@@ -75,6 +78,13 @@ def run_worker(once=False):
         with ledger.lock() as assert_lock:
             ledger.start(clock())
             print("Paper worker connected to the Trade Plan journal.", flush=True)
+            if research_pool:
+                from paper_abc_scheduler import planning_window, scan_plans
+                from v3_daily import paper_daily
+                preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
+                              "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
+                scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
+                print("Paper session review enabled; records observations without placing entries.", flush=True)
             if not once and scheduler_requested:
                 if not advisor or not journal.dsn:
                     print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)
@@ -85,7 +95,6 @@ def run_worker(once=False):
                         preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                                       "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                         scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
-                        scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
                         plan_symbols = SYMBOLS
                         print("Paper A/B/C scheduler enabled for SPY, SPX, QQQ; plans only.", flush=True)
                     except Exception as exc:
@@ -131,11 +140,23 @@ def run_worker(once=False):
                     print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
                     if once:
                         raise
-                if scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan and planning_window(clock()):
+                now = clock()
+                # Run once at startup to catch recent sessions, then poll only in the
+                # scheduled report/feedback window rather than searching all night.
+                review_close = rth_bounds(active_session(now))[1] if research_pool else None
+                review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
+                if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
+                        and session_state(now)["status"] != "OPEN" and (research is None or review_window)):
+                    if research is not None and research.exception() is not None:
+                        print(f"Paper session review failed ({type(research.exception()).__name__}).", flush=True)
+                    next_research = time.monotonic() + 120
+                    research = research_pool.submit(paper_daily, journal, now)
+                if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
+                        and (session_state(now)["status"] == "OPEN" or scheduler and planning_window(now))):
                     if scan_task is not None and scan_task.exception() is not None:
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60
-                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference)
+                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference, review_journal=journal)
                 if advisor and plan_symbols != () and (pending is None or pending.done()):
                     if pending is not None:
                         try:
@@ -147,6 +168,8 @@ def run_worker(once=False):
                     return
                 time.sleep(5 if session_state()["status"] == "OPEN" else 15)
     finally:
+        if research_pool:
+            research_pool.shutdown(wait=True, cancel_futures=True)
         if swing_pool:
             swing_pool.shutdown(wait=True, cancel_futures=True)
         if scan_pool:

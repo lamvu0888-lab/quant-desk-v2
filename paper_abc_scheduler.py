@@ -1,4 +1,4 @@
-"""Queue A/B/C display plans without running alert or paper-entry scans."""
+"""Queue display plans and record research without generating paper entries or alerts."""
 from decision_flow import build_decision
 from discord_monitor import monitor_dte
 from market_session import ET, active_session, rth_bounds, session_state
@@ -23,18 +23,29 @@ def planning_window(now):
     return None
 
 
-def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock):
+def history_symbols(journal):
+    rows = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
+    allowed = rows[0]["payload"].get("history", ()) if rows else SYMBOLS
+    return tuple(s for s in SYMBOLS if s in allowed)
+
+
+def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *, review_journal=None):
     now = now_fn()
     window = planning_window(now)
     if window == "PREMARKET":
-        scenarios.premarket(SYMBOLS, now)
+        if scenarios:
+            scenarios.premarket(SYMBOLS, now)
         return
-    if window != "OPEN":
+    if session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None):
         return
+    recorded = history_symbols(review_journal) if review_journal is not None else ()
     for symbol in SYMBOLS:
         now = now_fn()
-        if planning_window(now) != "OPEN":
+        if session_state(now)["status"] != "OPEN":
             break
+        queue = scenarios is not None and planning_window(now) == "OPEN"
+        if not queue and symbol not in recorded:
+            continue
         try:
             dte = monitor_dte(store, symbol, active_session(now), now, schwab)
             source = price_source(symbol, preference, webull, schwab)
@@ -47,7 +58,15 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             ctx, prices = route_price(ctx, preference)
             read = read_workspace(ctx, prices=prices)
             plan, *_ = build_decision(ctx, read, warm_options=False, defer_contract=True)
-            if plan.get("symbol") == symbol and plan.get("price_context_ready") and not display_plan(plan):
+            if plan.get("symbol") != symbol or display_plan(plan):
+                continue
+            if symbol in recorded:
+                try:
+                    from v3_movement import record
+                    record(review_journal, ctx, read, plan, paper_review=True)
+                except Exception as exc:
+                    print(f"Paper research recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+            if queue and plan.get("price_context_ready"):
                 scenarios.daily(plan, read, now)
         except Exception as exc:
             print(f"Paper A/B/C planning unavailable for {symbol} ({type(exc).__name__}).", flush=True)

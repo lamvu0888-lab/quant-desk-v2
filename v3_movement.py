@@ -217,11 +217,15 @@ def resolve_state(sig, previous):
     return sig
 
 
-def record(journal, ctx, read, plan):
+def record(journal, ctx, read, plan, *, paper_review=False):
     sig = plan.get("movement_v3")
-    if not enabled("RECORD") or not live_signal(sig) or simulated_context(ctx, read) or not sig["at"]:
+    if not (paper_review or enabled("RECORD")) or not live_signal(sig) or simulated_context(ctx, read):
         return None
-    key = scan_key(ctx, sig)
+    if not sig["at"] and not paper_review:
+        return None
+    no_bar_slot = ctx.now.replace(second=0, microsecond=0).isoformat()
+    key = (scan_key(ctx, sig) if sig["at"] else
+           f"v3:paper-health:{sig['version']}:{sig['mode']}:{ctx.ticker}:{ctx.scope}:{no_bar_slot}:{ctx.price_provider}")
     fresh = read.get("bars_ready") and read["minute_close"] and timedelta(0) <= ctx.now-read["minute_close"] < MINUTE
     bar = read["candles"][-1] if fresh and read["candles"] else {}
     if bar and (bar.get("forming") or not bar.get("closed",True)):

@@ -299,3 +299,25 @@ def test_strategy_journal_capture_controls(monkeypatch):
     assert strategy_record(plan)=={"status":"WAIT"}
     monkeypatch.setenv("QD_V3_RECORD","true")
     assert "movement_v3" in strategy_record(plan) and "v3_quote_samples" not in strategy_record(plan)
+
+
+def test_paper_session_review_reports_waits_with_no_trades(monkeypatch, tmp_path):
+    from v3_daily import paper_daily
+    monkeypatch.setenv("QD_V3_RECORD", "false")
+    monkeypatch.setenv("QD_V3_OPENAI", "false")
+    monkeypatch.setenv("QD_V3_ML", "false")
+    j=Journal(tmp_path/"paper-research.sqlite",dsn="")
+    rows=fake_records()
+    for row in rows:
+        payload={**row["payload"],"decision":"WAIT","blockers":["Flow unavailable","Flow unavailable"]}
+        j.insert(row["id"],"SPY","v3_scan",str(DAY),datetime.fromisoformat(row["origin"]),payload)
+    paper_daily(j,CLOSE+timedelta(minutes=14))
+    assert not j.records("DESK","v3_report",scope=str(DAY))
+    paper_daily(j,CLOSE+timedelta(minutes=16))
+    paper_daily(j,CLOSE+timedelta(minutes=17))
+    reports=j.records("DESK","v3_report",scope=str(DAY))
+    assert len(reports)==1
+    assert reports[0]["payload"]["SPY"]["wait_reasons"]==[{"reason":"Flow unavailable","scans":len(rows)}]
+    assert reports[0]["payload"]["SPY"]["paper"]=={}
+    assert reports[0]["payload"]["SPX"]["coverage"].startswith("No eligible")
+    assert not j.records("DESK","v3_feedback",scope=str(DAY))
