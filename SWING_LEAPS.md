@@ -36,8 +36,8 @@ decisions. The standalone Paper Trading page still shows simulated results only.
    `options` and `signals` scopes; the latter two are used for research
    enrichment. Actual entitlement and response availability must be verified.
    Exact live option bid/ask comes via the existing Webull/Schwab market-data
-   route; no brokerage order credentials are added. If quotes fail validation,
-   the simulation keeps the shares baseline but skips the option leg.
+   route; no brokerage order credentials are added. If the exact contract or quotes fail validation,
+   the decision is a skip, not a share entry.
 3. Keep AI off on the first live smoke test. If approved data-use terms and
    existing OpenAI budget/credentials allow it, set `QD_SWING_AI_ENABLED=true`
    in that worker. Uses the existing OpenAI routine model and V3 spend caps;
@@ -72,18 +72,22 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   trigger; same price/earnings gates apply to both cohorts. News classification
   is a headline keyword heuristic, not verification of materiality. Separate
   books compare returns, not recommendations; the initial signal is long-only.
-- Shares are a bar-based approximation with 5 bps per side. LEAPS can add one
-  exactly matched, current two-sided broker option quote with a maximum 15%
-  bid/ask spread and configurable debit ceiling (default $1,000; hard ceiling
-  $5,000). Matched shares may fill at a different time from the option, which
-  is disclosed in the saved timestamps. LEAPS debit spreads are comparison-only
-  in this revision, not simulated execution. Up to five open positions per
-  horizon/rule track. Trades exit on completed 15-minute invalidation/target
-  or 10 (Swing)/63 (LEAPS) exchange sessions. Gaps, missing quotes and corporate
-  actions can change real fills; returns are experiments, not forward promises.
-- AI reviews explain Watch/Wait/Pass at the shortlist level. The morning review
-  is conditional on >=2% opening gap or a high-impact news category. The AI
-  result cannot place, approve, or veto any simulated fill.
+- New entries are long calls only: Swing research looks 21–60 calendar days
+  out, and LEAPS looks 365–850 days out. An exact broker bid/ask must pass
+  freshness and the 15% spread limit. Debit spreads remain research-only.
+  Stock prices determine triggers and exits but no new share trades are opened.
+  Historical share records are retained and labeled, not converted.
+- Each independent rule book has $20,000 of combined open Swing and LEAPS
+  option debit including entry fees, and up to five positions per horizon.
+  The intraday book is unchanged. The optional AI review recommends a per-ticker
+  full-loss budget. It can constrain a call to less than the available debit,
+  never override the cap or deterministic gates. If no valid recommendation
+  exists, the conservative per-position fallback is $1,000 including the
+  entry fee. Recommendations use existing close and conditional morning
+  slots and never cause a new call on each poll.
+- Options exit on executable bids after a completed 15-minute invalidation or
+  target, or 10 (Swing)/63 (LEAPS) exchange sessions. Missing option quotes are
+  not filled synthetically; losing the entire debit is possible.
 
 ## Verification
 

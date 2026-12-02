@@ -61,9 +61,12 @@ def decisions_panel(dsn,path,session,mode):
         return
     st.dataframe([{"Ticker":p["symbol"],"Paper book":p["variant"],"Decision":p["result"],
                    "Why":p["reason"] + (f" ({p['catalyst']})" if p.get("catalyst") else ""),
-                   "Last change (ET)":eastern_time(p["evaluated"]),"Simulated share fill":p.get("share_entry"),
-                   "Observed entry bar open":p.get("entry_open"),"LEAPS contract":p.get("option_code"),
-                   "LEAPS check":p.get("option_check")} for p in records],hide_index=True,width="stretch")
+                   "Last change (ET)":eastern_time(p["evaluated"]),
+                   "Option contract":p.get("option_code"),"Option fill time (ET)":eastern_time(p.get("option_opened")),
+                   "Expiry":p.get("option_expiry"),"Strike":p.get("option_strike"),
+                   "Option premium":p.get("option_entry"),"Loss budget":p.get("loss_budget_usd"),
+                   "Loss budget source":p.get("loss_budget_source"),"Option check":p.get("option_check"),
+                   "Historical simulated share fill":p.get("share_entry"),"Underlying entry bar open":p.get("entry_open")} for p in records],hide_index=True,width="stretch")
 
 
 def demo():
@@ -109,20 +112,16 @@ def detail(p):
                        column_config={"Original":st.column_config.LinkColumn("Original")})
     else:
         st.caption("News: "+("No matching recent headlines." if p["news_status"]=="available" else p["news_status"]+"."))
-    if p["mode"]!="LEAPS":
-        return
-    st.caption("Confirmed weekly filter: "+p.get("weekly_trend","synthetic example"))
-    st.dataframe([p["fundamentals"]],hide_index=True,width="stretch")
+    if p["mode"]=="LEAPS":
+        st.caption("Confirmed weekly filter: "+p.get("weekly_trend","synthetic example"))
+        st.dataframe([p["fundamentals"]],hide_index=True,width="stretch")
     ideas=p.get("contracts") or {}
     call=ideas.get("call")
     spread=ideas.get("spread")
     if not call:
-        st.info("Shares only / pass on the option. No qualifying long-dated contract was available in this snapshot.")
+        st.info("No qualifying contract was saved in this snapshot. New paper entries require an eligible option.")
         return
-    comparisons=[{"Structure":"Shares (per share)","Entry reference":p["trigger"],"Max loss (underlying to zero)":p["trigger"],
-        "Expiration break-even":None,"Underlying at target: gross expiry P/L":p["target"]-p["trigger"],
-        "Flat at expiration: gross P/L":0},
-        {"Structure":"Long call (100 multiplier)","Entry reference":call["ask"]*100,"Max loss (underlying to zero)":call["cost"],
+    comparisons=[{"Structure":"Long call (100 multiplier)","Entry reference":call["ask"]*100,"Max loss (underlying to zero)":call["cost"],
          "Expiration break-even":call["breakeven"],"Underlying at target: gross expiry P/L":round(100*(max(0,p["target"]-call["strike"])-call["ask"]),2),
          "Flat at expiration: gross P/L":round(100*(max(0,p["trigger"]-call["strike"])-call["ask"]),2)}]
     if spread:
@@ -226,8 +225,8 @@ def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,public_s
 
 def paper_view(connect,symbol=None,*,preview=False):
     with st.expander("Swing & LEAPS paper experiments"):
-        st.caption("Separate from intraday. Baseline vs news-filtered. Share fills use observed bar opens with 5 bps per side; "
-                   "eligible LEAPS use post-trigger broker bid/ask and fees. No real orders.")
+        st.caption("Separate from intraday. New Swing and LEAPS entries use options only, with post-trigger broker quotes and fees. "
+                   "Historical share simulations remain labeled. No real orders.")
         if preview:
             st.info("Preview: the worker saves simulated tracks when enabled. No demo fills count toward their performance.")
             return
@@ -251,16 +250,19 @@ def paper_view(connect,symbol=None,*,preview=False):
         for mode in ("Swing","LEAPS"):
             for version in ("Baseline","News filtered"):
                 group=[p for p in records if p["mode"]==mode and p["variant"]==version]
-                closed=[p["share_return_pct"] for p in group if "share_return_pct" in p]
-                option=[p["option_return_pct"] for p in group if "option_return_pct" in p]
+                options=[p for p in group if p.get("option_code")]
+                prior=sum(bool(p.get("share_entry")) for p in group)
+                returns=[p["option_return_pct"] for p in options if "option_return_pct" in p]
                 if group:
-                    st.caption(f"{mode} Â· {version}: {len(group)} entries; {len(closed)} share exits"
-                               +(f", average share return {sum(closed)/len(closed):+.2f}%" if closed else "")
-                               +(f"; {len(option)} matched option exits, average {sum(option)/len(option):+.2f}%" if option else ""))
-        st.dataframe([{"Ticker":p["symbol"],"Book":p["mode"],"Rule set":p["variant"],"State":p["state"],"Share entry time (ET)":eastern_time(p["opened"]),
-            "Shares entry":p["share_entry"],"Share exit time (ET)":eastern_time(p.get("share_closed")),
-            "Shares exit":p.get("share_exit"),"Shares return %":p.get("share_return_pct"),
+                    st.caption(f"{mode} · {version}: {len(options)} option entries, {len(returns)} option exits"
+                               +(f", average option return {sum(returns)/len(returns):+.2f}%" if returns else "")
+                               +(f"; {prior} historical share simulations" if prior else ""))
+        st.dataframe([{"Ticker":p["symbol"],"Book":p["mode"],"Rule set":p["variant"],"State":p["state"],"Entry type":"Option only" if p.get("instrument")=="option" else "Historical share simulation"+(" + option" if p.get("option_code") else ""),
             "Option":p.get("option_code"),"Option entry time (ET)":eastern_time(p.get("option_opened")),
+            "Share entry time (ET)":eastern_time(p["opened"]) if p.get("share_entry") is not None else "",
+            "Expiry":p.get("option_expiry"),"Strike":p.get("option_strike"),"Entry premium":p.get("option_entry"),
+            "Shares entry":p.get("share_entry"),"Share exit time (ET)":eastern_time(p.get("share_closed")),
+            "Shares exit":p.get("share_exit"),"Shares return %":p.get("share_return_pct"),
             "Option exit time (ET)":eastern_time(p.get("option_closed")),
             "Option net P/L":p.get("option_pnl"),"Exit reason":p.get("exit_reason")}
             for p in sorted(records,key=lambda p:p["opened"],reverse=True)[:200]],hide_index=True,width="stretch")
