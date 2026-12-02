@@ -17,7 +17,7 @@ from gemini_views import paper_comparison
 from early_flow import EARLY, STANDARD
 from entry_comparison import paired_entries, summarize
 from market_session import ET, active_session, rth_bounds, session_state
-from paper_engine import HEARTBEAT_MAX_AGE, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
+from paper_engine import DAILY_STOP, HEARTBEAT_MAX_AGE, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
 from research_journal import Journal
 from settings import Settings
@@ -271,6 +271,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     meta.get("loss_stop") == today, meta.get("gemini_loss_stop") == today)
         finally:
             db.close()
+
+    st.caption(f"Day-trade paper limits: ${MAX_DEBIT:,.0f} open premium and entry fees, "
+               f"up to two contracts, and a ${abs(DAILY_STOP):,.0f} daily loss halt.")
 
     @st.fragment(run_every=None if paused else 5)
     def view():

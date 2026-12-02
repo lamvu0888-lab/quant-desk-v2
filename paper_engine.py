@@ -29,7 +29,7 @@ MINUTE = timedelta(minutes=1)
 QUOTE_AGE = 30
 ENTRY_WINDOW = 90
 FEE = 0.65
-MAX_DEBIT = 3000
+MAX_DEBIT = 5000
 DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
