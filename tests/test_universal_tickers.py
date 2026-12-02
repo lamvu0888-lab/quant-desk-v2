@@ -138,9 +138,9 @@ def test_account_risk_and_contract_capacity_across_symbols():
     risk=SessionRisk()
     halted=dict.fromkeys(LOSS_KEYS,False)
     risk.include(dict(base,symbol="NVDA",track=BASELINE),NOW)
-    assert risk.buying_power(EARLY)==pytest.approx((1799.35,1))
+    assert risk.buying_power(EARLY)==pytest.approx((3799.35,1))
     risk.include(dict(base,symbol="AAPL",track=EARLY),NOW)
-    assert risk.buying_power(BASELINE)==pytest.approx((598.7,0))
+    assert risk.buying_power(BASELINE)==pytest.approx((2598.7,0))
     assert risk.remaining(EARLY,halted)[0]==0
     risk=SessionRisk()
     for symbol,track in (("NVDA",BASELINE),("TSLA",EARLY)):
