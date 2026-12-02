@@ -1,5 +1,6 @@
-"""Post-close research pipeline driven by the existing monitor worker. Can also run locally."""
+"""Post-close research pipeline shared by the monitor and paper worker."""
 from instrument_universe import DEFAULT_MONITORED, is_security
+from collections import Counter
 from v3_provenance import live_record, display_plan
 from datetime import datetime, timezone
 from itertools import permutations
@@ -68,14 +69,32 @@ def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
     return {"status":"HTTP acknowledged"}
 
 
-def daily(journal,now,*,webhook=None,permissions=None):
+def paper_daily(journal, now):
+    """Use the existing stage leases and paid-feedback guard, without notifying Discord."""
+    from paper_abc_scheduler import history_symbols
+    settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
+    symbols = history_symbols(journal)
+    permissions = {**(settings[0]["payload"] if settings else {"ai": symbols, "ml": symbols}),
+                   "history": symbols, "discord": ()}
+    return daily(journal, now, permissions=permissions, paper_review=True)
+
+
+def blockers(rows):
+    reasons = Counter()
+    for row in rows:
+        if row["payload"].get("decision") not in ("ENTER LONG", "ENTER SHORT"):
+            reasons.update({s for s in row["payload"].get("blockers", []) if isinstance(s, str) and s})
+    return [{"reason": s, "scans": n} for s, n in reasons.most_common(8)]
+
+
+def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
     if permissions is None:
         settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
         permissions = settings[0]["payload"] if settings else {k: DEFAULT_MONITORED for k in ("history","ai","ml","discord")}
     symbols = tuple(permissions.get("history", ()))
     if not symbols:
         return
-    if not enabled("RECORD"): return
+    if not (paper_review or enabled("RECORD")): return
     day=active_session(now)
     days=calendar().sessions_in_range(calendar().session_offset(day.isoformat(),-2),day.isoformat())
     for session in days:
@@ -111,6 +130,11 @@ def daily(journal,now,*,webhook=None,permissions=None):
                     journal.insert(f"v3:events:{scope}:{s}",s,"v3_events",scope,now,events)
                     counts={k:sum(e["classification"]==k for e in events["events"]) for k in ("early","late","wrong_direction","missed")}
                     value[s]=dict(recorded=len(rows),unavailable=len(health),independent_events=counts,paper=paper.get(s,{}),pricing=pricing_errors(rows),episodes=event_summary(rows),profile=profile(labels),horizons=[summary(labels,h) for h in HORIZONS])
+                    value[s]["coverage"] = ("Recorded observations; gaps are not scored" if rows
+                                            else "No eligible recorded scans; missed trades cannot be assessed")
+                    value[s]["wait_reasons"] = blockers([*rows,*health])
+                    value[s]["decision_counts"] = dict(Counter(
+                        row["payload"].get("decision") or "Unknown" for row in rows))
                     from rank_research import end_of_day
                     from gemini_strategy import abc_outcomes
                     value[s]["contract_selection"] = end_of_day(journal,s,scope,now)

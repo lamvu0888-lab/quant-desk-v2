@@ -43,3 +43,7 @@ For separate cloud services, use shared PostgreSQL. In a separate Render worker 
 ## Verification
 
 From the extracted folder, run `python -m pytest tests/test_paper_dashboard.py -q` for tests using local fixtures. Live cloud credentials and actual service deployment must be verified in your own environment.
+
+## After-close session research
+
+The PostgreSQL-backed Paper worker records research observations for SPY, SPX and QQQ during regular hours, honoring their history permissions. It reuses the A/B/C scan where possible, but does not create paper entries or Discord alerts through this path. After close, open AI Learning in Quant Desk to see coverage, price events, why setups waited and why the simulator skipped entries. Fills are not required; gaps without usable observations are not scored. Existing research flags and budgets govern optional OpenAI feedback and challenger validation. Reports do not change production rules.

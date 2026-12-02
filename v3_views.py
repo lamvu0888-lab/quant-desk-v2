@@ -84,6 +84,15 @@ def learning(ctx):
         st.caption(f"Recorded detector configuration · {metadata}")
     if view:
         latest = next((r["payload"].get(ctx.ticker,{}) for r in reports if r["scope"]==view["session"]), {})
+        if latest.get("coverage"):
+            st.caption(latest["coverage"] + ". Price events are not confirmed option fills.")
+        if latest.get("wait_reasons") or any(book.get("skip_reasons") for book in latest.get("paper", {}).values()):
+            with st.expander("Why setups waited or paper entries were skipped"):
+                for row in latest.get("wait_reasons", []):
+                    st.write(f"{row['scans']} observed scans: {row['reason']}")
+                for track, book in latest.get("paper", {}).items():
+                    for reason, count in book.get("skip_reasons", {}).items():
+                        st.write(f"{track} paper book · {count} skipped: {reason}")
         results = latest.get("contract_selection") or {}
         if results:
             with st.expander("Did the selected contract outperform its alternatives?"):

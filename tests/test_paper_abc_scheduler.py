@@ -78,3 +78,21 @@ def test_primary_webull_route_receives_quote_and_history_snapshots(monkeypatch):
     assert [(ctx.ticker, ctx.webull_prices) for ctx in contexts] == [
         ("SPY", snapshots), ("SPX", None), ("QQQ", snapshots)]
     assert [args[0][0] for args in feed.prices.call_args_list] == [["SPY"], ["QQQ"]]
+
+
+def test_paper_review_records_wait_without_queuing_closeout_plan(monkeypatch):
+    scenarios, journal, recorder = Mock(), Mock(), Mock()
+    journal.records.return_value = [{"payload":{"history":["SPY"]}}]
+    monkeypatch.setattr(schedule, "Desk", lambda symbol, *args, **kwargs: Mock(ticker=symbol))
+    monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
+    monkeypatch.setattr(schedule, "route_price", lambda ctx, preference: (ctx, {}))
+    monkeypatch.setattr(schedule, "read_workspace", lambda *args, **kwargs: {"test": True})
+    monkeypatch.setattr(schedule, "build_decision", lambda ctx, *a, **k: (
+        {"symbol":ctx.ticker, "price_context_ready":False, "status":"WAIT", "missing":["Flow unavailable"]},))
+    monkeypatch.setattr("v3_movement.record", recorder)
+    schedule.scan_plans(scenarios, None, None, None, now_fn=lambda:at(20, 56), review_journal=journal)
+    recorder.assert_called_once()
+    assert recorder.call_args.args[1].ticker == "SPY"
+    assert recorder.call_args.args[3]["status"] == "WAIT"
+    assert recorder.call_args.kwargs == {"paper_review": True}
+    scenarios.daily.assert_not_called()
