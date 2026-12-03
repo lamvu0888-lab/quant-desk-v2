@@ -185,6 +185,16 @@ def checklist(sig, plan):
             details.append(detail + ".")
     if cvd is not None:
         details.append(f"CVD source · {quality.get('cvd') or MISSING}.")
+    cash_index = sig.get("symbol") == "SPX" or plan.get("symbol") == "SPX"
+    from schwab_futures import proxy_caption
+    sampled = proxy_caption(sig.get("futures_cvd"))
+    feed_status = sig.get("futures_feed_status") or {}
+    if cash_index and cvd is None:
+        details.append("SPX has no native trading volume. Observed CVD requires synchronized ES or MES footprint.")
+        if feed_status:
+            details.append(" · ".join(f"{root}: {state['footprint']}" for root, state in feed_status.items()) + ".")
+        if sampled:
+            details.append(sampled + ".")
     flow_next = {"Conflicting":"Watch whether premium flow and signed volume return to the same direction.",
                  "Supportive":"Watch whether both remain aligned into the next completed minute."}.get(flow_status,
                  "Await three aligned, observed one-minute intervals for each input.")
@@ -198,18 +208,18 @@ def checklist(sig, plan):
         motion += f" The latest change in velocity is {number(accel, signed=True)} volatility units."
     out.append(Indicator("Momentum and relative volume", momentum_status,
                          f"Velocity {number(velocity, signed=True)} · Volume {number(rv_ratio)}×" if rv_ratio is not None else f"Velocity {number(velocity, signed=True)} · Volume unavailable",
-                         motion, "Watch for price and participation to strengthen in the same direction.", price_at))
+                         motion + (" SPX is a cash index with no native trading volume." if cash_index else ""), "Watch for price and participation to strengthen in the same direction.", price_at))
 
     cross = sig.get("cross_market") or {}
-    from schwab_futures import proxy_caption
-    sampled = proxy_caption(sig.get("futures_cvd"))
     peer = cross.get("symbol")
     cross_status = alignment(cross.get("direction"), side) if peer else MISSING
     out.append(Indicator("Cross-market confirmation", cross_status,
                          f"{peer} {number(cross.get('change_pct'), 3, signed=True)}%" if peer else MISSING,
                          " ".join(filter(None, (
                              f"{cross.get('source') or 'Futures'} {peer} moved {direction_text(cross.get('direction'))} over the aligned minute." if peer else
-                             "No synchronized peer price is available for this scan.", sampled))),
+                             (" · ".join(f"{root}: {state['price']}" for root, state in feed_status.items())
+                              or "No synchronized peer price is available for this scan."),
+                             "Price confirmation does not require footprint." if cash_index else None))),
                          "Watch for agreement on the next aligned close." if peer else "Await an observed peer return with a matching close.",
                          time_label(cross.get("at"))))
 
