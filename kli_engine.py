@@ -16,6 +16,11 @@ from v3_provenance import display_plan, simulated_context, simulated_feed
 
 TRACK = "Key Level Intelligence"
 MINUTE = timedelta(minutes=1)
+OPENING_FALLBACK = "Opening · broker confirmation"
+
+
+def opening_fallback_window(now, bounds):
+    return bool(bounds and bounds[0] <= now < min(bounds[1], bounds[0] + timedelta(minutes=30)))
 WEIGHTS = {"level": 20, "structure": 20, "cvd": 15, "netflow": 15, "dealer": 10,
            "momentum": 10, "volume": 5, "location": 5}
 MODES = ("1m", "2x1m", "3x1m", "3m", "5m")
@@ -282,6 +287,30 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     reward = side*(targets[0]-spot) if targets else 0
     risk = side*(spot-stop)
     rr = reward/risk if risk>0 else 0
+    # Only the KLI paper path has an opening exception. Check the latest *completed*
+    # five-minute flow bin on its own clock, so valid contrary flow cannot be hidden
+    # simply because the cash decision happens at a one-minute boundary.
+    latest_five_close = bounds[0] + ((closed-bounds[0]) // (5*MINUTE)) * 5*MINUTE
+    latest_five = (_flow_values(read.get("flow"),ctx,latest_five_close,5,1)[0]
+                   if latest_five_close > bounds[0] else None)
+    opening_no_flow = (opening_fallback_window(ctx.now,bounds) and ctx.price_provider in ("Webull","Schwab")
+                       and all(value is None for value in (*flow1,latest_five))
+                       and not simulated_feed(minute_flow) and not simulated_feed(read.get("flow")))
+    opening_holds = (tail[-2]["time"] >= tail[i]["time"] and
+                     all(side*(bar["close"]-boundary)>0 for bar in tail[-2:]) and
+                     side*(tail[-1]["close"]-tail[-2]["close"])>0)
+    # SPX has no cash share volume. Its exact cash candle range can confirm
+    # expansion, while ES/MES footprint contributes only observed pressure.
+    index_expansion = ctx.ticker == "SPX" and vol_change is not None and vol_change >= 1.25
+    opening_broker_confirmed = (opening_no_flow and opening_holds and directional_cvd and
+                                side*cvd >= .5 and momentum is not None and momentum*side>0 and
+                                (not breaking or index_expansion or relative is not None and relative>=1.25))
+    if opening_no_flow:
+        plan["data_quality"]["netflow"]="Unavailable in opening window"
+    if opening_broker_confirmed:
+        plan.update(confirmation_mode=OPENING_FALLBACK, opening_fallback=True,
+                    rule_version="KLI.1-opening-broker")
+        confirm["opening_broker"] = True
     aligned = current_flow is not None and current_flow*side>0
     momentum_ok = momentum is not None and momentum*side>0
     same_dealer = any("dealer" in x.lower() or "gex" in x.lower() for x in zone.get("families",[]))
@@ -299,8 +328,12 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
         return _return(plan,"AVOID","Entry is extended from the level or structural stop.")
     if len(targets)<2 or rr<MIN_REWARD_R or plan["hold"]<1:
         return _return(plan,"AVOID","Two remaining significant targets, sufficient structural reward/risk and an open holding window required.")
-    if confirm[chosen] is not True:
-        return _return(plan,watch,f"Waiting for {chosen} synchronized completed directional price and options premium confirmation.")
+    if confirm[chosen] is not True and not opening_broker_confirmed:
+        reason = ("Tradytics flow unavailable. Opening exception needs two completed closes holding the level, "
+                  "aligned observed broker footprint and directional momentum."
+                  if opening_no_flow else
+                  f"Waiting for {chosen} synchronized completed directional price and options premium confirmation.")
+        return _return(plan,watch,reason)
     if observed and side*cvd < 0:
         return _return(plan,watch,"Observed directional footprint opposes the reaction.")
     if breaking and not (relative is not None and relative>=1 or vol_change is not None and vol_change>1 or

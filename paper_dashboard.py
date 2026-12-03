@@ -85,7 +85,7 @@ def run_worker(once=False):
                 preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                               "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                 scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
-                print("Paper session review enabled; records observations without placing entries.", flush=True)
+                print("Paper session review and permission-gated KLI paper scanning enabled.", flush=True)
             if not once and scheduler_requested:
                 if not advisor or not journal.dsn:
                     print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)

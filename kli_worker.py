@@ -3,7 +3,7 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 
-from market_session import session_state
+from market_session import rth_bounds, session_state
 from movement_detector import ENTRY_COOLDOWN
 from paper_engine import ENTRY, clock
 from terminal_data import feed_has_delay, time_or_none
@@ -33,7 +33,7 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
             or "monitor" not in flags or session_state(ctx.now)["status"] != "OPEN"
             or display_plan(original) or simulated_context(ctx, read)):
         return
-    from kli_engine import build_kli
+    from kli_engine import build_kli, opening_fallback_window
     plan = build_kli(ctx, read, original)
     if display_plan(plan):
         return
@@ -43,7 +43,8 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     bar_at = _iso(read.get("minute_close"))
     keys = ("status", "score", "setup", "direction", "atr", "zone", "evidence", "confirmations",
             "market_context", "gamma_environment", "regime", "flow", "cvd", "reasons", "missing",
-            "entry", "trigger", "stop", "tp1", "tp2", "hold", "version", "reaction_at", "confirmation_mode")
+            "entry", "trigger", "stop", "tp1", "tp2", "hold", "version", "reaction_at", "confirmation_mode",
+            "opening_fallback", "rule_version")
     summary = {k: plan.get(k) for k in keys}
     # Store a compact zone description; historical reaction paths can be reconstructed from closed bars.
     zone_fields = ("id", "price", "low", "high", "as_of", "strength", "families", "sources", "explanation",
@@ -68,7 +69,7 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     # Distinct decisions in the same bar survive when gates change or a contract becomes eligible.
     fingerprint = [symbol, session, scope, ctx.price_provider, bar_at or ctx.now.replace(second=0,microsecond=0).isoformat(),
                    zone_id, summary["status"], summary["setup"], summary["direction"],
-                   summary["confirmations"], summary["missing"], summary["reasons"], summary["original_status"]]
+                   summary["confirmations"], summary["opening_fallback"], summary["missing"], summary["reasons"], summary["original_status"]]
     scan_id = "kli-scan:" + sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     ranking = plan.get("contract_recommendation") or {}
     selected = ranking.get("selected") or {}
@@ -76,7 +77,8 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     summary["contract_status"] = ranking.get("status")
     summary["contract_reason"] = ranking.get("reason")
     eligible = ("paper" in flags and plan.get("status") in ENTRY and selected and ranking.get("status") == "qualified"
-                and session_state(captured)["status"] == "OPEN" and captured-ctx.now < timedelta(seconds=90))
+                and session_state(captured)["status"] == "OPEN" and captured-ctx.now < timedelta(seconds=90)
+                and (not plan.get("opening_fallback") or opening_fallback_window(captured,rth_bounds(ctx.session))))
     with journal.connection() as db:
         inserted = journal._insert(db, scan_id, symbol, "kli_scan", session, captured, summary)
         if inserted and eligible and journal._claim_entry_window(db, symbol, "KLI", captured, ENTRY_COOLDOWN):

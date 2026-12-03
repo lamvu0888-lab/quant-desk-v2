@@ -1,4 +1,4 @@
-"""Queue display plans and record research without generating paper entries or alerts."""
+"""Queue display plans, record research and produce independent KLI paper-only intents."""
 from dataclasses import replace
 import time
 
@@ -35,10 +35,16 @@ def context_window(now):
     return bool(bounds and bounds[0]-timedelta(minutes=35) <= now < bounds[0])
 
 
-def permitted_symbols(journal, feature):
+def watch_permissions(journal):
     rows = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
-    settings = rows[0]["payload"] if rows else {}
-    allowed = settings.get(feature) if isinstance(settings, dict) else None
+    payload = rows[0]["payload"] if rows else {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def permitted_symbols(journal, feature, *, settings=None):
+    if settings is None:
+        settings = watch_permissions(journal)
+    allowed = settings.get(feature)
     return tuple(dict.fromkeys(s for s in allowed if is_security(s))) if isinstance(allowed,list) else ()
 
 
@@ -107,7 +113,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     now = now_fn()
     if scenarios is not None:
         scenarios.drain()
-    ai_symbols = permitted_symbols(review_journal, "ai") if review_journal is not None else SYMBOLS
+    settings = watch_permissions(review_journal) if review_journal is not None else {}
+    ai_symbols = permitted_symbols(review_journal, "ai", settings=settings) if review_journal is not None else SYMBOLS
     window = planning_window(now)
     if window == "PREMARKET":
         if scenarios:
@@ -118,13 +125,18 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         return
     if session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None):
         return
-    recorded = history_symbols(review_journal) if review_journal is not None else ()
-    for symbol in dict.fromkeys((*ai_symbols, *recorded)):
+    recorded = permitted_symbols(review_journal, "history", settings=settings)
+    permitted_paper = set(permitted_symbols(review_journal, "paper", settings=settings))
+    monitored = permitted_symbols(review_journal, "monitor", settings=settings)
+    # Paper can generate KLI when Discord is suspended. Never enroll from defaults,
+    # and use the same journal scan IDs and ticker/setup cooldown as Discord.
+    kli_symbols = tuple(s for s in monitored if s in permitted_paper or s in recorded)
+    for symbol in dict.fromkeys((*kli_symbols, *ai_symbols, *recorded)):
         now = now_fn()
         if session_state(now)["status"] != "OPEN":
             break
         queue = scenarios is not None and symbol in ai_symbols and planning_window(now) == "OPEN"
-        if not queue and symbol not in recorded:
+        if not queue and symbol not in recorded and symbol not in kli_symbols:
             continue
         try:
             dte = monitor_dte(store, symbol, active_session(now), now, schwab)
@@ -132,7 +144,13 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             ctx = Desk(symbol, now, store, False, False, dte, True, source,
                        webull_store=webull, schwab_store=schwab)
             ctx.expiry_waiting = dte is None
+            if symbol in kli_symbols:
+                ctx.journal = review_journal
             ctx, prices, attempts = _pick_pair(ctx, preference, now_fn)
+            if symbol in kli_symbols:
+                # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
+                ctx.monitor_features = ("monitor",) + (("paper",) if symbol in permitted_paper else ()) + (
+                    ("history",) if symbol in recorded else ()) + (("ai",) if symbol in ai_symbols else ())
             now = ctx.now
             if session_state(now)["status"] != "OPEN":
                 continue
@@ -152,6 +170,12 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     record(review_journal, ctx, read, plan, paper_review=True)
                 except Exception as exc:
                     print(f"Paper research recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+            if symbol in kli_symbols:
+                try:
+                    from kli_worker import record_scan
+                    record_scan(review_journal, ctx, read, plan, ctx.monitor_features, allow_ai=False, get_now=now_fn)
+                except Exception as exc:
+                    print(f"Paper KLI recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             if queue and plan.get("price_context_ready") and any(not p["reasons"] for p in attempts):
                 scenarios.daily(plan, read, now)
             elif queue:

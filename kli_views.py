@@ -106,9 +106,10 @@ def _contract(ctx, plan):
                    f"modeled tail loss {money(selected.get('tail_loss'))}")
 
 
-def key_level_panel(ctx, read, original_plan, positions):
+def key_level_panel(ctx, read, original_plan, positions, *, plan=None):
     from kli_engine import build_kli
-    plan = build_kli(ctx, read, original_plan)
+    if plan is None:
+        plan = build_kli(ctx, read, original_plan)
     zones = plan.get("zones") or []
     spot = numeric(plan.get("spot", plan.get("price")))
     support, resistance = _bounds(zones, spot)

@@ -296,8 +296,7 @@ def option_entry_panel(ctx, plan):
              small=True)
 
 
-def journal_panel(ctx, plan, read=None):
-    scenario_panel(ctx, plan, read)
+def record_browser_transition(ctx, plan):
     scope_key = (ctx.ticker, current_scope(ctx), ctx.preview)
     history = st.session_state.setdefault("qd25_dashboard_changes", {})
     events = history.setdefault(scope_key, [])
@@ -306,6 +305,13 @@ def journal_panel(ctx, plan, read=None):
         events.append({"fingerprint": current, "Time ET": et_time(plan["detected"]), "Status": plan["status"],
                        "Setup": plan["setup"], "Reason": (plan["blocks"] or plan["missing"] or plan["evidence"] or ["—"])[0]})
         del events[:-60]
+    return events
+
+
+def journal_panel(ctx, plan, read=None, *, include_scenarios=True):
+    if include_scenarios:
+        scenario_panel(ctx, plan, read)
+    events = record_browser_transition(ctx, plan)
     with st.expander("Setup transitions and paper outcomes", expanded=True, on_change="rerun", key="qd25_history_exp") as detail:
         if not detail.open:
             return
