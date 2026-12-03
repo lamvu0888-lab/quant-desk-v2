@@ -1,5 +1,5 @@
 """Post-close research pipeline shared by the monitor and paper worker."""
-from instrument_universe import DEFAULT_MONITORED, is_security
+from instrument_universe import is_security, worker_permissions
 from collections import Counter
 from v3_provenance import live_record, display_plan
 from datetime import datetime, timezone
@@ -88,11 +88,7 @@ def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
 
 def paper_daily(journal, now):
     """Use the existing stage leases and paid-feedback guard, without notifying Discord."""
-    from paper_abc_scheduler import history_symbols
-    settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-    symbols = history_symbols(journal)
-    permissions = {**(settings[0]["payload"] if settings else {"ai": symbols, "ml": symbols}),
-                   "history": symbols, "discord": ()}
+    permissions = {**worker_permissions(journal), "discord": ()}
     return daily(journal, now, permissions=permissions, paper_review=True)
 
 
@@ -106,8 +102,7 @@ def blockers(rows):
 
 def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
     if permissions is None:
-        settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-        permissions = settings[0]["payload"] if settings else {k: DEFAULT_MONITORED for k in ("history","ai","ml","discord")}
+        permissions = worker_permissions(journal)
     symbols = tuple(permissions.get("history", ()))
     if not symbols:
         return
@@ -152,6 +147,8 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                     journal.insert(f"v3:events:{scope}:{s}",s,"v3_events",scope,now,events)
                     counts={k:sum(e["classification"]==k for e in events["events"]) for k in ("early","late","wrong_direction","missed")}
                     value[s]=dict(recorded=len(rows),unavailable=len(health),independent_events=counts,paper=paper.get(s,{}),pricing=pricing_errors(rows),episodes=event_summary(rows),profile=profile(labels),horizons=[summary(labels,h) for h in HORIZONS])
+                    from confirmation_research import comparison
+                    value[s]["confirmation_research"] = comparison(rows, labels)
                     value[s]["coverage"] = ("Recorded observations; gaps are not scored" if rows
                                             else "No eligible recorded scans; missed trades cannot be assessed")
                     value[s]["wait_observations"] = count_waits(rows,health)

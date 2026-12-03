@@ -58,3 +58,14 @@ def feature_map(config):
                 raise ValueError("Invalid monitor flags")
         out[symbol] = frozenset(flags) if "monitor" in flags else frozenset()
     return out
+
+
+def worker_permissions(journal):
+    """Only a persisted, well-formed permission list authorizes background work."""
+    rows = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
+    config = rows[0]["payload"] if rows else {}
+    permissions = {}
+    for key in FEATURES:
+        members = config.get(key) if isinstance(config, dict) else None
+        permissions[key] = tuple(dict.fromkeys(s for s in members if is_security(s))) if isinstance(members, list) else ()
+    return permissions

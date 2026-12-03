@@ -165,6 +165,7 @@ def test_full_plan_entry_exit_review_and_next_plan(tmp_path, monkeypatch):
     journal = Journal(tmp_path/"desk.sqlite", dsn="")
     monitor = ScenarioMonitor(journal, clock=lambda: now[0])
     q = monitor.jobs
+    journal.insert("permissions", "DESK", "watch_permissions", "watchlist", now[0], {"paper":["SPY"], "ai":["SPY"]})
     book = PaperLedger(journal, advisor=q)
     book.start(now[0])
     earlier, feed = deepcopy(plan), deepcopy(read)
@@ -254,6 +255,7 @@ def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_p
     j = Journal(tmp_path/"desk.sqlite", dsn="")
     q = AdvisorQueue(j)
     q.start()
+    j.insert("permissions", "DESK", "watch_permissions", "watchlist", now, {"paper":["SPY"], "ai":["SPY"]})
     b = PaperLedger(j,q)
     b.start(now - MINUTE)
     def row(ident, track, state):

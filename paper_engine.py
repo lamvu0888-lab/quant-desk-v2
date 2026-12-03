@@ -1,5 +1,5 @@
 """Paper execution over confirmed Quant Desk journal entries."""
-from instrument_universe import FEATURES, is_security
+from instrument_universe import FEATURES, is_security, worker_permissions
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -29,7 +29,7 @@ MINUTE = timedelta(minutes=1)
 QUOTE_AGE = 30
 ENTRY_WINDOW = 90
 FEE = 0.65
-MAX_DEBIT = 5000
+MAX_DEBIT = 3000
 DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
@@ -85,9 +85,8 @@ class PaperLedger:
 
     def queue_reviews(self):
         """Closed positions are the durable outbox even if advisory tables or Google are unavailable."""
-        settings = self.journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
-        members = settings[0]["payload"].get("ai", []) if settings else None
-        if members == []:
+        members = worker_permissions(self.journal)["ai"]
+        if not members:
             return
         flags = ("CAST(p.body AS jsonb)->'plan'->'monitor_features'" if self.journal.dsn
                  else "json_extract(p.body, '$.plan.monitor_features')")
@@ -686,8 +685,7 @@ class PaperWorker:
             recent_closed = book.rows(db, "WHERE session=? AND state='CLOSED' AND updated>=?", str(day),
                                       stamp(now-timedelta(minutes=19)))
             halted = {track: book.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
-        settings = book.journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-        paper_allowed = set(settings[0]["payload"]["paper"]) if settings else None
+        paper_allowed = set(worker_permissions(book.journal)["paper"])
         open_rows = [trade for trade in active if trade["state"] == "OPEN"]
         follow = [t for t in recent_closed if t["plan"].get("structural_risk") and
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
@@ -752,7 +750,7 @@ class PaperWorker:
                 continue
             track = trade.get("track", BASELINE)
             try:
-                if paper_allowed is not None and trade["symbol"] not in paper_allowed:
+                if trade["symbol"] not in paper_allowed:
                     skip(trade, "Paper trading disabled for ticker")
                 elif track == SHADOW and trade["symbol"] in shadow_open:
                     skip(trade, "Another Gemini paper position is open for this ticker")

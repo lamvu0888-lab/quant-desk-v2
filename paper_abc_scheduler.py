@@ -13,7 +13,7 @@ from data_utils import field
 from webull_feed import price_source
 from datetime import timedelta
 
-SYMBOLS = ("SPY", "SPX", "QQQ")
+from instrument_universe import DEFAULT_MONITORED as SYMBOLS, worker_permissions
 
 
 def planning_window(now):
@@ -33,12 +33,6 @@ def context_window(now):
         return False
     bounds = rth_bounds(now.astimezone(ET).date())
     return bool(bounds and bounds[0]-timedelta(minutes=35) <= now < bounds[0])
-
-
-def history_symbols(journal):
-    rows = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
-    allowed = rows[0]["payload"].get("history", ()) if rows else SYMBOLS
-    return tuple(s for s in SYMBOLS if s in allowed)
 
 
 def _cash_gate(ctx, prices):
@@ -103,21 +97,23 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     if scenarios is not None:
         scenarios.drain()
     window = planning_window(now)
+    permissions = worker_permissions(review_journal) if review_journal is not None else {"ai": SYMBOLS, "history": ()}
+    ai_symbols = permissions["ai"] if scenarios is not None else ()
     if window == "PREMARKET":
-        if scenarios:
-            scenarios.premarket(SYMBOLS, now)
+        if ai_symbols:
+            scenarios.premarket(ai_symbols, now)
         return
-    if scenarios is not None and context_window(now):
-        scenarios.prewarm(SYMBOLS,now)
+    if ai_symbols and context_window(now):
+        scenarios.prewarm(ai_symbols,now)
         return
     if session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None):
         return
-    recorded = history_symbols(review_journal) if review_journal is not None else ()
-    for symbol in SYMBOLS:
+    recorded = permissions["history"]
+    for symbol in dict.fromkeys((*ai_symbols, *recorded)):
         now = now_fn()
         if session_state(now)["status"] != "OPEN":
             break
-        queue = scenarios is not None and planning_window(now) == "OPEN"
+        queue = symbol in ai_symbols and planning_window(now) == "OPEN"
         if not queue and symbol not in recorded:
             continue
         try:

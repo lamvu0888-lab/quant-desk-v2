@@ -30,6 +30,7 @@ def qualified(plan, at, strike):
 @pytest.mark.parametrize("early", [False, True])
 def test_worker_from_confirmed_alert_to_partial_and_stop(tmp_path, monkeypatch, early):
     journal = Journal(tmp_path / "desk.sqlite3", dsn="")
+    journal.insert("permissions", "DESK", "watch_permissions", "watchlist", START, {"paper":["SPY"], "ai":["SPY"]})
     book = PaperLedger(journal)
     book.start(START)
     if early:
@@ -126,7 +127,7 @@ def test_next_listed_expiration_and_slow_classification():
 def test_dashboard_starts_and_filters():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py").run()
     assert not app.exception
-    assert any("$5,000" in caption.value and "$1,000" in caption.value for caption in app.caption)
+    assert any("$3,000" in caption.value and "$1,000" in caption.value for caption in app.caption)
     assert app.metric[0].label == "Realized P/L"
     assert app.metric[1].value == "$61.40"
     assert app.metric[2].value == "1"

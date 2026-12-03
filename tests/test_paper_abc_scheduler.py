@@ -99,3 +99,14 @@ def test_paper_review_records_wait_without_queuing_closeout_plan(monkeypatch):
     assert recorder.call_args.args[3]["status"] == "WAIT"
     assert recorder.call_args.kwargs == {"paper_review": True}
     scenarios.daily.assert_not_called()
+
+
+def test_saved_permissions_drive_background_jobs_without_default_paid_symbols():
+    journal, scenarios = Mock(), Mock()
+    journal.records.return_value = [{"payload": {"ai": ["NVDA"], "history": ["AMD"]}}]
+    schedule.scan_plans(scenarios, None, None, None, now_fn=lambda: at(14, 5), review_journal=journal)
+    scenarios.premarket.assert_called_once_with(("NVDA",), at(14, 5))
+    scenarios.reset_mock()
+    journal.records.return_value = []
+    schedule.scan_plans(scenarios, None, None, None, now_fn=lambda: at(14, 5), review_journal=journal)
+    scenarios.premarket.assert_not_called()

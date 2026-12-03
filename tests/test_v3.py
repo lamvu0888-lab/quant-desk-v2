@@ -140,13 +140,14 @@ def fake_records(n=40):
 
 def test_no_lookahead_and_ambiguous_mature_labels(tmp_path):
     rows=fake_records()
-    assert not matured(rows[:4])
+    three = lambda records: [r for r in matured(records) if r["horizon"] == 3]
+    assert not three(rows[:4])
     # 3-minute label starts one minute AFTER a late scan, dropping the partly observed candle.
-    first=matured(rows[:5])[0]
+    first=three(rows[:5])[0]
     assert first["outcome"]=="up" and first["arrival_seconds"]==119
     rows[2]["payload"]["ohlcv"]["low"]=99.
-    assert matured(rows[:5])[0]["outcome"]=="ambiguous"
-    assert not matured(rows[:2]+rows[3:5])
+    assert three(rows[:5])[0]["outcome"]=="ambiguous"
+    assert not three(rows[:2]+rows[3:5])
     assert summary(matured(rows),5)["origins"]>0 and event_summary(rows)["episodes"]>0
     assert benchmark(matured(rows))["status"]=="Collecting observations"
     assert pricing_errors(rows)=={"matched":0}
@@ -178,6 +179,7 @@ def test_daily_and_retry_dont_double_count(tmp_path,monkeypatch):
     j=Journal(tmp_path/"db",dsn="")
     monkeypatch.setenv("QD_V3_RECORD","1");monkeypatch.setenv("QD_V3_ML","1")
     for row in fake_records(): j.insert(row["id"],"SPY","v3_scan",str(DAY),datetime.fromisoformat(row["origin"]),row["payload"])
+    j.insert("config", "DESK", "watch_permissions", "watchlist", CLOSE, {"history":["SPY"], "ml":["SPY"]})
     daily(j,CLOSE+timedelta(minutes=16))
     assert len(j.records("DESK","v3_report"))==1 and not j.records("DESK","v3_training")
     daily(j,CLOSE+timedelta(minutes=61));daily(j,CLOSE+timedelta(minutes=62))
@@ -186,7 +188,7 @@ def test_daily_and_retry_dont_double_count(tmp_path,monkeypatch):
 
 def test_contract_page_and_risk_limits(monkeypatch):
     from paper_engine import MAX_DEBIT,DAILY_STOP
-    assert (MAX_DEBIT, DAILY_STOP) == (5000, -1000)
+    assert (MAX_DEBIT, DAILY_STOP) == (3000, -1000)
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/"terminal.py"),default_timeout=40).run()
     app.selectbox(key="desk_page").set_value("Contracts").run()
     assert not app.exception and app.get("plotly_chart")
@@ -307,6 +309,7 @@ def test_paper_session_review_reports_waits_with_no_trades(monkeypatch, tmp_path
     monkeypatch.setenv("QD_V3_OPENAI", "false")
     monkeypatch.setenv("QD_V3_ML", "false")
     j=Journal(tmp_path/"paper-research.sqlite",dsn="")
+    j.insert("enabled", "DESK", "watch_permissions", "watchlist", OPEN, {"history":["SPY","SPX"]})
     rows=fake_records()
     for row in rows:
         payload={**row["payload"],"decision":"WAIT","blockers":["Flow unavailable","Flow unavailable"]}
@@ -330,6 +333,7 @@ def test_paper_review_diagnostics_distinguish_fills_books_and_source_coverage(mo
     monkeypatch.setenv("QD_V3_OPENAI","false")
     monkeypatch.setenv("QD_V3_ML","false")
     j=Journal(tmp_path/"learning.sqlite",dsn="")
+    j.insert("enabled", "DESK", "watch_permissions", "watchlist", OPEN, {"history":["SPY","SPX"]})
     ledger=PaperLedger(j)
     ledger.start(OPEN)
     with j.connection() as db:
