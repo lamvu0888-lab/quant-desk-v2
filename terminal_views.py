@@ -1470,6 +1470,10 @@ def trade_plan(ctx):
         st.caption(decision["v3_input_issue"])
     nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
     journal_panel(ctx, shown, read=read)
+    with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:
+        if review.open:
+            from v3_views import trade_learning_evidence
+            trade_learning_evidence(ctx)
     st.download_button("Download current trade plan (JSON)", json.dumps(shown, indent=2, allow_nan=False),
                        file_name=ctx.title("trade_plan_v26.json"), mime="application/json", key="qd25_plan_export")
     discord_history(ctx)
