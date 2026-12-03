@@ -155,7 +155,7 @@ class ScenarioMonitor:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-scan")
         self.pending = {}
         self._futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-reference")
-        self._futures_task = self._futures_key = None
+        self._futures_task = self._futures_key = self._latest_future = None
 
     def planner_wait(self, symbol, day, phase, now, reason, **evidence):
         """Latest sanitized gate per symbol/day/phase; not a job, plan or paper candidate."""
@@ -198,11 +198,8 @@ class ScenarioMonitor:
         # Independent observation, never a plan/entry or a dependency of the paid queue.
         self.journal.insert("abc-futures:"+now.replace(second=0,microsecond=0).isoformat(),
                             "SPX", "abc_futures_reference", day, now, result)
+        self._latest_future = (day, result)
         return result
-
-    def futures_ref(self, day):
-        rows = self.journal.records("SPX", "abc_futures_reference", scope=day, limit=1)
-        return rows[0]["payload"] if rows else None
 
     def premarket(self, symbols, now):
         day = now.astimezone(ET).date()
@@ -236,13 +233,11 @@ class ScenarioMonitor:
             raise
         if symbol == "SPX":
             # Futures are optional; take only an already-finished observation at/before the plan clock.
-            try:
-                ref = self.futures_ref(day)
-                if (ref and ref.get("coverage") == "complete" and time_or_none(ref.get("end"))
-                        and time_or_none(ref.get("observed_at")) and utc(ref["end"]) <= utc(ref["observed_at"]) <= now):
-                    context["Overnight futures reference"] = ref
-            except Exception:
-                pass
+            observed = self._latest_future
+            ref = observed[1] if observed and observed[0] == day else None
+            if (ref and ref.get("coverage") == "complete" and time_or_none(ref.get("end"))
+                    and time_or_none(ref.get("observed_at")) and utc(ref["end"]) <= utc(ref["observed_at"]) <= now):
+                context["Overnight futures reference"] = ref
         spot = levels.get("PRE close") or levels.get("RTH close")
         if spot and len(set(levels.values())) >= 3:
             snap = dict(session=day,symbol=symbol,as_of=now.isoformat(),spot=spot,levels=levels,

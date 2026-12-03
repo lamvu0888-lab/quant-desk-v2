@@ -15,7 +15,7 @@ FIVE = timedelta(minutes=5)
 
 
 def summarize(rows, start, end, step):
-    bars = {}
+    bars, conflicting = {}, set()
     for row in rows:
         at = time_or_none(field(row, "time", "timestamp", "time_utc"))
         if not at or not start <= at <= end - step or (at-start) % step:
@@ -25,7 +25,11 @@ def summarize(rows, start, end, step):
             continue
         o, h, l, c = values
         if l <= min(o, c) <= max(o, c) <= h:
+            if at in bars and bars[at] != values:
+                conflicting.add(at)
             bars[at] = values
+    for at in conflicting:
+        del bars[at]
     times = sorted(bars)
     result = {"bars": len(times), "expected": (end-start)//step}
     if times:

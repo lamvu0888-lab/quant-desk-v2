@@ -103,6 +103,7 @@ def test_late_cash_response_before_open_recovers_without_duplicate_job(tmp_path)
     monitor = ScenarioMonitor(journal,clock=lambda:AT,webull=None,schwab=schwab)
     # Future-only values before/after plan clock may NEVER become eligible cash anchors.
     ref = dict(coverage="complete", end=AT.isoformat(), observed_at=(AT+2*MIN).isoformat(),high=901)
+    monitor._latest_future = (str(day), ref)
     journal.insert("future","SPX","abc_futures_reference",str(day), AT, ref)
     assert monitor.draft("SPX", str(day), AT) is None
     wait, = journal.records("SPX","abc_plan_gate",scope=str(day))
@@ -220,3 +221,52 @@ def test_unsupported_primary_exception_attempts_next_provider_without_disclosing
     chosen,_,checks=_pick_pair(ctx,"Auto",lambda:RTH,pause=lambda _:None)
     assert chosen.price_provider == "Webull"
     assert "private" not in str(checks) and checks[0]["reasons"] == ["Cash price inputs could not be read."]
+
+def test_late_futures_request_never_blocks_confirmed_cash_queue(tmp_path, monkeypatch):
+    from threading import Event
+    started, release = Event(), Event()
+    web=Webull(); journal=Journal(tmp_path/"independent.sqlite", dsn="")
+    monitor=ScenarioMonitor(journal,clock=lambda:AT,webull=web)
+    day=str(AT.date())
+    def slow(now, store):
+        started.set()
+        assert release.wait(4)
+        return {"end":now.isoformat(),"coverage":"complete","ticker":"ESZ6",
+                "source":"Webull futures","reference_only":True,"high":900}
+    monkeypatch.setattr("gemini_strategy.overnight_context",slow)
+    try:
+        monitor.premarket(["SPX"],AT)
+        assert started.wait(1)
+        monitor.pending["SPX"].result(timeout=2)
+        with journal.connection() as db:
+            job=monitor.jobs.session_plan(db,"SPX",day)
+        assert job["state"]=="queued" and "Overnight futures reference" not in job["input"]["sessions"]
+        assert 900 not in job["input"]["levels"].values()
+    finally:
+        release.set()
+        monitor.close()
+    assert journal.records("SPX","abc_futures_reference",scope=day)[0]["payload"]["high"] == 900
+
+
+def test_short_prior_cash_session_and_closed_deadline(tmp_path):
+    early=AT.replace(month=11,day=30)  # Previous session was the shortened Friday, November 27.
+    web=Webull()
+    ctx,levels=session_context("SPX",early,web,None)
+    assert ctx["RTH"]["bars"] == ctx["RTH"]["expected"] == 42
+    journal=Journal(tmp_path/"late.sqlite", dsn="")
+    monitor=ScenarioMonitor(journal,clock=lambda:rth_bounds(early.date())[0],webull=web)
+    assert monitor.draft("SPX",str(early.date()),early) is None
+    rows_=journal.records("SPX","abc_plan_gate",scope=str(early.date()))
+    assert len(rows_) == 1 and "closed before" in rows_[0]["payload"]["reason"]
+    with journal.connection() as db:
+        assert db.execute("SELECT count(*) FROM qd_gemini_job").fetchone() == (0,)
+    monitor.close()
+
+
+def test_conflicting_duplicate_bar_cannot_certify_cash_coverage():
+    from gemini_sessions import summarize
+    start=AT.replace(minute=0,second=0)
+    series=rows(start,3,FIVE)
+    conflict=dict(series[1],high=999)
+    out=summarize([*series, conflict],start,start+3*FIVE,FIVE)
+    assert out["bars"] == 2 and out["high"] != 999
