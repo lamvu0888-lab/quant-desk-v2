@@ -64,4 +64,12 @@ def test_user_trade_plan_contains_read_only_review_expander():
     app = AppTest.from_file(path,default_timeout=30).run()
     app.selectbox(key="desk_page").set_value("Trade Plan").run()
     assert not app.exception
+    assert not any(e.label=="What the Movement Detector missed" for e in app.expander)
+    app.session_state["trade_strategy_details"] = True
+    app.run()
+    app.selectbox(key="trade_detail_selector").set_value("Movement Intelligence").run()
+    assert not app.exception
     assert any(e.label=="What the Movement Detector missed" for e in app.expander)
+    app.selectbox(key="trade_detail_selector").set_value("ChatGPT A/B/C").run()
+    assert not app.exception
+    assert any(e.label=="A/B/C paper plan" for e in app.expander)

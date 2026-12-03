@@ -364,6 +364,10 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     bounds = rth_bounds(trade["session"])
     if not bounds or not bounds[0] <= now < bounds[1] or (now - alert).total_seconds() >= ENTRY_WINDOW:
         return skip(trade, "Fill window elapsed · " + trade["reason"])
+    if plan.get("opening_fallback"):
+        from kli_engine import opening_fallback_window
+        if not opening_fallback_window(now, bounds):
+            return skip(trade, "Opening broker-confirmation entry window elapsed")
     quote = ctx.chart_quote
     if not quote or not 0 <= (now - quote["at"]).total_seconds() <= 45:
         trade["reason"] = "Waiting for current underlying price"
@@ -386,6 +390,8 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
     row = executable_quotes(webull, getattr(ctx,"schwab_store",None), [spec.code], get_now).get(spec.code)
     filled_at = get_now()
+    if plan.get("opening_fallback") and not opening_fallback_window(filled_at, bounds):
+        return skip(trade, "Opening broker-confirmation entry window elapsed during lookup")
     deadline = min(ceil_minute(alert) + timedelta(minutes=plan["hold"]), bounds[1] - timedelta(seconds=30),
                    spec.last_trade, spec.expires)
     if filled_at >= time_or_none(ranking["expires_at"]):

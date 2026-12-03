@@ -59,3 +59,20 @@ and defer fill verification to the next naturally eligible opportunity.
   unchanged comparison baseline. Log a proposed adjustment and test it in
   forward paper evaluation before considering any change; do not promote it
   on a promising result from one session.
+
+## Focused Trade Plan and opening KLI
+
+The Trade Plan headline is a read-only recommendation, not a new order router. It
+prioritizes management of an actual open paper position. For new setups it
+shows WAIT on qualified opposite directions; otherwise context can focus
+KLI, a fresh recorded A/B/C candidate, confirmation by Movement, or the
+Original strategy. Movement does not create an independent paper entry.
+Draft A/B/C scenarios and raw Movement observations remain available under
+Strategy details and history; neither can become a confirmed entry on its own.
+
+For live acceptance, separately verify the hosted Streamlit tab, the Render
+Paper worker's deployed revision and startup, and one session's stored KLI
+observations for a ticker with explicit monitor and paper permissions. A
+strategy selector or a scan is not evidence of a fill. Check the paper journal
+for exact ticker, strategy, source, fill status, and any skip reason. No real
+orders are involved.

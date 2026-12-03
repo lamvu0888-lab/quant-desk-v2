@@ -31,5 +31,11 @@ def test_trade_plan_kli_panel_on_nonbenchmark_ticker_in_preview(monkeypatch):
     app.run()
     assert not app.exception
     assert app.session_state["desk_ticker"] == "AMD"
+    assert any(h.value == "Current Trade Plan" for h in app.subheader)
+    assert not any(h.value == "Key Level Intelligence" for h in app.subheader)
+    app.session_state["trade_strategy_details"] = True
+    app.run()
+    app.selectbox(key="trade_detail_selector").set_value("Key Level Intelligence").run()
+    assert not app.exception
     assert any(h.value == "Key Level Intelligence" for h in app.subheader)
     assert any(e.label == "Key level reaction history" for e in app.expander)

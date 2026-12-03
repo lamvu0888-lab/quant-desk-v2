@@ -1450,43 +1450,95 @@ def movement_page(ctx):
 
 
 def trade_plan(ctx):
+    import sqlite3
+    import psycopg
+
     from contract_plan_view import contract_panel, pinned_positions, position_panel, rank_mode
+    from contract_recommendation import configured_mode
+    from decision_ui import record_browser_transition
+    from kli_engine import build_kli
+    from kli_views import key_level_panel
+    from market_session import session_state
+    from movement_command import confirmed_direction
+    from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
+
     read = read_workspace(ctx)
     positions = pinned_positions(ctx, all_tracks=True)
-    mode = rank_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
+    mode = configured_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
-    if positions:
-        st.subheader("Manage open paper position")
-        for position in positions:
-            position_panel(position, ctx.now)
-        with st.expander("Current underlying setup"):
-            shown = command_panel(ctx, decision, iv, read["candles"], key="trade")
-    else:
-        shown = command_panel(ctx, decision, iv, read["candles"], key="trade", track=True,
-                              bar_ok=read["bars_usable"])
-        if shown.get("contract_recommendation") and not shown.get("outcome"):
-            contract_panel(ctx, shown)
-        elif not decision.get("rank_contracts"):
-            option_entry_panel(ctx, decision)
-    if v3_enabled("PLAN", True) and decision.get("movement_v3"):
-        sig = decision["movement_v3"]
-        st.caption(f"Movement timing · {sig['state']} · {sig['action']}")
-    if decision.get("v3_input_issue"):
-        st.caption(decision["v3_input_issue"])
-    from kli_views import key_level_panel
-    key_level_panel(ctx, read, decision, positions)
-    nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
-    journal_panel(ctx, shown, read=read)
-    with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:
-        if review.open:
-            from v3_views import trade_learning_evidence
-            trade_learning_evidence(ctx)
-    st.download_button("Download current trade plan (JSON)", json.dumps(shown, indent=2, allow_nan=False),
-                       file_name=ctx.title("trade_plan_v26.json"), mime="application/json", key="qd25_plan_export")
-    discord_history(ctx)
-    with st.expander("Range and options flow context", on_change="rerun", key="qd25_legacy_trade") as advanced:
-        if advanced.open:
-            detailed_trade_plan(ctx, read)
+    record_browser_transition(ctx, decision)
+    is_open = session_state(ctx.now)["status"] == "OPEN"
+    kli = build_kli(ctx, read, decision) if not positions and (is_open or ctx.preview) else {}
+    sig = decision.get("movement_v3") if v3_enabled("PLAN", True) else None
+    movement_side, _ = confirmed_direction(decision, sig, ctx.now) if sig else (0, None)
+    abc = None
+    if is_open and ctx.journal and not ctx.preview and not positions:
+        try:
+            rows = ctx.journal.records(ctx.ticker, "gemini_entry", scope=str(ctx.session), limit=12)
+            abc = recent_abc_candidate(rows, symbol=ctx.ticker, session=ctx.session, source=ctx.price_provider,
+                                       dte=ctx.dte, now=ctx.now)
+        except (OSError, sqlite3.Error, psycopg.Error):
+            pass
+    focus = choose_focus(decision, kli, movement_side=movement_side, abc=abc, positions=positions,
+                         available=is_open or ctx.preview)
+    shown = focus["plan"]
+    with st.container(border=True):
+        st.subheader("Current Trade Plan")
+        st.caption(f"{ctx.ticker} · {ctx.price_provider} · {'Illustrative preview' if ctx.preview else 'Paper only'}")
+        st.markdown(f"**{focus['status']}** · {focus['strategy'] or 'No strategy selected'}")
+        st.write(focus["reason"])
+        if positions:
+            for position in positions:
+                position_panel(position, ctx.now)
+        elif shown.get("trigger") is not None:
+            st.write(f"Trigger {amount(shown['trigger'])} · Stop {amount(shown.get('stop'))} · "
+                     f"Targets {amount(shown.get('tp1'))} / {amount(shown.get('tp2'))}")
+            if shown.get("setup"):
+                st.caption(shown["setup"])
+            if focus["status"] in {"ENTER LONG", "ENTER SHORT"}:
+                selected = (shown.get("contract_recommendation") or {}).get("selected") or {}
+                if contract := selected.get("label") or selected.get("contract"):
+                    st.write(f"Paper contract: {contract}")
+                if shown.get("opening_fallback"):
+                    st.caption("Opening exception · Tradytics unavailable; broker price and pressure confirmed.")
+                st.caption("A qualified setup is not a paper fill. The worker still checks execution and risk.")
+        st.caption("Strategy focus updates with current evidence. Strategy details are optional.")
+    with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:
+        if details.open:
+            view = st.selectbox("Inspect", (ORIGINAL, KLI, MOVEMENT, ABC, "History & data"), key="trade_detail_selector")
+            if view == ORIGINAL:
+                detail_decision, detail_iv = decision, iv
+                if mode and (detail_mode := rank_mode()) != mode:
+                    detail_decision, detail_iv = dashboard_decision(ctx, read, mode=detail_mode)
+                original = command_panel(ctx, detail_decision, detail_iv, read["candles"], key="trade", track=not positions,
+                                         bar_ok=read["bars_usable"])
+                if not positions and original.get("contract_recommendation") and not original.get("outcome"):
+                    contract_panel(ctx, original)
+                elif not positions and not decision.get("rank_contracts"):
+                    option_entry_panel(ctx, decision)
+            elif view == KLI:
+                key_level_panel(ctx, read, decision, positions, plan=kli or None)
+            elif view == MOVEMENT:
+                if sig:
+                    st.caption(f"Movement timing · {sig['state']} · {sig['action']}")
+                if decision.get("v3_input_issue"):
+                    st.caption(decision["v3_input_issue"])
+                nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
+                with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:
+                    if review.open:
+                        from v3_views import trade_learning_evidence
+                        trade_learning_evidence(ctx)
+            elif view == ABC:
+                from gemini_views import scenario_panel
+                scenario_panel(ctx, decision, read)
+            else:
+                journal_panel(ctx, decision, read=read, include_scenarios=False)
+                discord_history(ctx)
+                with st.expander("Range and options flow context", on_change="rerun", key="qd25_legacy_trade") as advanced:
+                    if advanced.open:
+                        detailed_trade_plan(ctx, read)
+            st.download_button("Download current trade plan (JSON)", json.dumps(shown or decision, indent=2, allow_nan=False),
+                               file_name=ctx.title("trade_plan.json"), mime="application/json", key="qd25_plan_export")
 
 
 def detailed_trade_plan(ctx, read):
