@@ -1,12 +1,13 @@
 """Decision-facing option workspace regressions using a labeled, deterministic preview."""
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 from contract_sources import contract_chain
-from contract_workspace import auto_scenario, contract_label, listed_chain, moneyness, number
+from contract_workspace import auto_scenario, contract_label, listed_chain, moneyness, nearby_strike_window, number
 from terminal_demo import DEMO_AT, DemoStore
 from terminal_views import Desk
 
@@ -47,11 +48,45 @@ def test_chain_default_nearest_strike_and_provider_freshness(ticker,side):
 
 
 def test_readable_classification_and_missing_values():
-    assert moneyness(100,"call",100.1,100)=="ATM"
-    assert moneyness(98,"put",100.1,100)=="OTM"
-    assert moneyness(98,"call",100.1,100)=="ITM"
+    assert moneyness(100,"call",100)=="ATM"
+    assert moneyness(100,"call",100.1)=="ITM"
+    assert moneyness(98,"put",100.1)=="OTM"
+    assert moneyness(98,"call",100.1)=="ITM"
     assert number(None,percent=True)=="Unavailable"
     assert number(.194,1,percent=True)=="19.4%"
+
+
+@pytest.mark.parametrize("side, lower, upper", [("call", "ITM", "OTM"), ("put", "OTM", "ITM")])
+def test_nearest_distinct_strikes_are_balanced_and_keep_exact_atm(side, lower, upper):
+    rows = [(SimpleNamespace(strike=k), {}, "Fresh quote") for k in range(85, 116)]
+    rows.append((SimpleNamespace(strike=99), {}, "Fresh quote"))
+    window, groups = nearby_strike_window(rows, 100, side)
+    assert groups[lower] == set(range(90, 100))
+    assert groups[upper] == set(range(101, 111))
+    assert groups["ATM"] == {100}
+    assert len(window) == 22  # the extra listed series does not use another strike slot
+    sparse, groups = nearby_strike_window(rows[:3], 100.1, side)
+    assert len(sparse) == 3 and not groups["ATM"] and not groups[upper]
+
+
+def test_strike_grid_renders_balanced_counts_in_the_contract_ui():
+    app = AppTest.from_string("""
+from types import SimpleNamespace
+from contract_workspace import chain_selection
+import streamlit as st
+ctx = SimpleNamespace(ticker="SPX")
+side = st.segmented_control("Side", ["call", "put"], default="call", key="test_side")
+rows = [(SimpleNamespace(strike=k, code=str(k)), {}, "Fresh quote") for k in range(85, 116)]
+chain_selection(rows, ctx, 100, "expiry", side)
+""", default_timeout=30).run()
+    for side in ("call", "put"):
+        app.segmented_control(key="test_side").set_value(side).run()
+        assert not app.exception
+        assert any(f"{side.title()} strikes vs. SPX 100 · 10/10 ITM · 10/10 OTM · ATM shown separately"
+                   in c.value for c in app.caption)
+        frame = app.dataframe[0].value
+        assert len(frame) == 21
+        assert frame["Type"].value_counts().to_dict() == {"ITM": 10, "OTM": 10, "ATM": 1}
 
 
 def test_all_detail_panels_and_manual_analysis():

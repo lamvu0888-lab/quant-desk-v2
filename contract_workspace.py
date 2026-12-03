@@ -88,10 +88,25 @@ def listed_chain(ctx, feed, expiry, side, spot):
     return rows
 
 
-def moneyness(strike, side, spot, atm):
-    if strike==atm:
+STRIKES_PER_MONEYNESS = 10
+
+
+def moneyness(strike, side, spot):
+    """Use strike vs. the exact underlying, not the closest contract as a proxy for ATM."""
+    if strike == spot:
         return "ATM"
-    return "ITM" if (spot-strike)*(1 if side=="call" else -1)>0 else "OTM"
+    return "ITM" if (spot - strike) * (1 if side == "call" else -1) > 0 else "OTM"
+
+
+def nearby_strike_window(rows, spot, side):
+    """Cap distinct prices, retaining multiple verified contracts at a chosen strike."""
+    groups = {"ITM": set(), "OTM": set(), "ATM": set()}
+    for spec, _, _ in sorted(rows, key=lambda entry: (abs(entry[0].strike - spot), entry[0].strike)):
+        strikes = groups[moneyness(spec.strike, side, spot)]
+        if len(strikes) < STRIKES_PER_MONEYNESS:
+            strikes.add(spec.strike)
+    selected = set().union(*groups.values())
+    return [entry for entry in rows if entry[0].strike in selected], groups
 
 
 def chain_selection(rows, ctx, spot, expiry, side):
@@ -103,7 +118,17 @@ def chain_selection(rows, ctx, spot, expiry, side):
         for suffix in ("money","sort","ask","delta","spread","fresh"):
             st.session_state.pop(prefix+"_"+suffix,None)
         st.session_state[prefix+"_revision"]=int(st.session_state.get(prefix+"_revision",0))+1
-    atm=rows[0][0].strike
+    window, groups = nearby_strike_window(rows, spot, side)
+    st.caption(f"{side.title()} strikes vs. {ctx.ticker} {format_strike(spot)}"
+               + f" · {len(groups['ITM'])}/10 ITM · {len(groups['OTM'])}/10 OTM"
+               + (" · ATM shown separately." if groups["ATM"] else " · No exact ATM strike."))
+    if min(len(groups["ITM"]), len(groups["OTM"])) < STRIKES_PER_MONEYNESS:
+        st.caption("Showing available verified listings only. The selected expiration or feed sample may have fewer than 10 strikes in a group.")
+    if link and link.get("expiry") == expiry and link.get("side") == side:
+        linked = next((entry for entry in rows if entry[0].code == link.get("code")), None)
+        if linked is not None and linked not in window:
+            window = window + [linked]
+            st.caption("The Trade Plan contract is included separately from the nearest-strike counts.")
     with st.expander("Filter strikes"):
         mny=st.segmented_control("Moneyness",["All","ATM","ITM","OTM"],default="All",key=prefix+"_money") or "All"
         sort=st.selectbox("Sort strikes",["Nearest price","Tightest spread","Highest volume","Lowest ask","Highest absolute Delta"],key=prefix+"_sort")
@@ -126,9 +151,9 @@ def chain_selection(rows, ctx, spot, expiry, side):
             val=abs(spec.strike-spot)
         return val is None,val or 0.,abs(spec.strike-spot),spec.code
     filtered=[]
-    for entry in rows:
+    for entry in window:
         spec,row,status=entry
-        category=moneyness(spec.strike,side,spot,atm)
+        category=moneyness(spec.strike,side,spot)
         ask=positive(row.get("ask")); width=spread_fraction(row); d=numeric(row.get("delta"))
         if mny!="All" and category!=mny or fresh and status!="Fresh quote":
             continue
@@ -150,7 +175,7 @@ def chain_selection(rows, ctx, spot, expiry, side):
             root=spec.code.split(next(c for c in spec.code if c.isdigit()),1)[0]
             label+=f" · {spec.settlement.split(' · ')[0]} ({root})"
         return label
-    labels=[{"Strike":strike_label(spec),"Type":moneyness(spec.strike,side,spot,atm),
+    labels=[{"Strike":strike_label(spec),"Type":moneyness(spec.strike,side,spot),
              "Bid":number(row.get("bid"),dollar=True),"Ask":number(row.get("ask"),dollar=True)} for spec,row,_ in filtered]
     # A new list identity prevents a stale row index picking another contract after quotes reorder.
     digest=sha256("|".join(v[0].code for v in filtered).encode()).hexdigest()[:12]
@@ -158,7 +183,7 @@ def chain_selection(rows, ctx, spot, expiry, side):
     selected=st.session_state.get(selkey)
     idx=next((i for i,e in enumerate(filtered) if e[0].code==selected),0)
     table=st.dataframe(labels,hide_index=True,width="stretch",row_height=28,
-                       height=min(5,len(filtered))*28+35,key=prefix+"_chain_"+digest+str(st.session_state.get(prefix+"_revision",0)),
+                       height=min(10,len(filtered))*28+35,key=prefix+"_chain_"+digest+str(st.session_state.get(prefix+"_revision",0)),
                        on_select="rerun",selection_mode="single-row-required",selection_default={"selection":{"rows":[idx]}})
     picked=table.selection.rows
     idx=picked[0] if picked and picked[0]<len(filtered) else idx
@@ -286,7 +311,7 @@ def contracts(ctx):
     a,b=st.columns(2)
     exp=a.selectbox("Expiration",dates,format_func=lambda d:f"{(d-today).days}DTE · {d:%b %d, %Y}",key="opc_exp_"+ctx.ticker)
     side=b.segmented_control("Side",["call","put"],default="call",format_func=str.title,key="opc_side") or "call"
-    feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP")
+    feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP",workspace=True)
     rows=listed_chain(ctx,feed,exp.isoformat(),side,spot)
     if not rows:
         if feed.snapshot and feed.snapshot.meta.get("coverage_note"):
