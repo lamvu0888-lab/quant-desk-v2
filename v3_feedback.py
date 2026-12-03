@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from v3_movement import enabled, THRESHOLDS, active_mode
 from rank_profiles import PROFILE_GUIDE, TILTS
+from session_diagnostics import public_wait_counts
 
 BOUNDS={"ignition_threshold":(50,85),"persistence_minutes":(1,5),"cooldown_minutes":(1,15),"contract_rank_profile":(0,len(TILTS)-1)}
 CURRENT={"ignition_threshold":65,"persistence_minutes":3,"cooldown_minutes":3,"contract_rank_profile":0}
@@ -60,7 +61,7 @@ def budget_status(journal,day):
 REPORT_LIMITS = {"recorded":64, "unavailable":64, "independent_events":280, "episodes":500,
                  "paper":460, "abc_outcomes":480, "futures_cvd":800, "horizons":1200,
                  "pricing":950, "contract_selection":1400, "profile":460, "heldout":340,
-                 "model_metrics":400}
+                 "model_metrics":400, "wait_observations":850}
 
 
 def wire_size(value):
@@ -108,6 +109,9 @@ def bounded_section(value, limit):
 def research_aggregate(day, report):
     symbols = {s:{k:v for k,v in block.items() if k in REPORT_LIMITS}
                for s,block in report.items() if is_security(s) and isinstance(block,dict)}
+    for block in symbols.values():
+        if "wait_observations" in block:
+            block["wait_observations"] = public_wait_counts(block["wait_observations"])
     data = {"session":str(day),"symbols":symbols,"current":parameters()}
     if wire_size(data) > 24000:
         data["symbols"] = {s:{k:bounded_section(v, REPORT_LIMITS[k]) for k,v in block.items()}
@@ -129,6 +133,8 @@ def feedback(journal,day,report,*,transport=None,lookup=None,now=None):
               f"For contract_rank_profile, the only valid experiments are {PROFILE_GUIDE}. "
               "Propose a profile only with matched-outcome evidence. Frozen quotes, Greeks and IV fits are required for their respective profiles. "
               "A missing measurement is unscorable. A fully measured filter declining every candidate represents a zero-dollar no-trade. "
+              "Wait categories overlap. Feed-health observations are not evaluated setups, missed trades or option fills. "
+              "Paper books can share an entry; never add their fills. Do not infer tradable misses from data gaps. "
               "Propose one bounded offline experiment. Do not change risk limits or production.")
     try:
         model, effort = policy(os.getenv, "research")

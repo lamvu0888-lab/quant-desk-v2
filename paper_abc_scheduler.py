@@ -1,10 +1,15 @@
 """Queue display plans and record research without generating paper entries or alerts."""
-from decision_flow import build_decision
+from dataclasses import replace
+import time
+
+from decision_flow import build_decision, price_quote_issues
 from discord_monitor import monitor_dte
 from market_session import ET, active_session, rth_bounds, session_state
 from paper_engine import clock
-from terminal_views import Desk, read_workspace, route_price
-from v3_provenance import display_plan
+from terminal_views import Desk, read_price, read_workspace
+from v3_provenance import display_plan, simulated_feed
+from terminal_data import time_or_none, chart_buckets
+from data_utils import field
 from webull_feed import price_source
 from datetime import timedelta
 
@@ -29,8 +34,67 @@ def history_symbols(journal):
     return tuple(s for s in SYMBOLS if s in allowed)
 
 
+def _cash_gate(ctx, prices):
+    """Same-source price/clock contract as build_decision; flow is NOT a plan prerequisite."""
+    quote = ctx.quote()
+    issues = price_quote_issues(ctx, quote, setup_close=prices.get("minute_close"))
+    if ctx.price_provider == "Schwab" and getattr(ctx.schwab_quote, "error", None):
+        status = ctx.schwab_quote.error.status
+        allowed = {"ACCESS DENIED","AUTH REQUIRED","AUTH UNAVAILABLE","COOLDOWN","DELAYED","NO QUOTE",
+                   "NO SESSION","SYMBOL UNAVAILABLE","UNAVAILABLE","READ ERROR"}
+        issues = ["Schwab cash quote: " + (status if status in allowed else "unavailable") + "."]
+    if not prices.get("bars_ready") or simulated_feed(prices.get("bars")):
+        issues.append(f"Waiting for fresh completed {ctx.price_provider} cash candles.")
+    elif not issues:
+        bars5 = chart_buckets(prices["candles"], 5)
+        last = time_or_none(bars5[-1]["time_utc"]) + timedelta(minutes=5) if bars5 else None
+        if not last or last.astimezone(ET).date() != ctx.session or not timedelta(0) <= ctx.now-last <= timedelta(minutes=7):
+            issues.append("No recent completed five-minute cash bar.")
+    q = time_or_none(field(quote, "price_at", "time"))
+    m = prices.get("minute_close")
+    return {"source":ctx.price_provider, "reasons":issues, "quote_at":q.isoformat() if q else None,
+            "minute_close":m.isoformat() if m else None}
+
+
+def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
+    """Bounded cache reread. Never splice two providers or reuse memoized quote state."""
+    sources = [base.price_provider]
+    if preference == "Auto":
+        sources.extend(name for name, store in (("Schwab",base.schwab_store), ("Webull",base.webull_store),
+                                                ("Tradytics",base.store)) if store and name != base.price_provider)
+    attempts = {}
+    first = None
+    for delay in (0, .4, .8, 1.6):
+        if delay:
+            # All stores coalesce in-flight work. Never force a refresh or create a second AI job.
+            if not any((base.webull_store,base.schwab_store,base.store)):
+                break
+            pause(delay)
+        for source in sources:
+            try:
+                snap = None
+                if source == "Webull" and base.webull_store:
+                    snap = base.webull_store.prices([base.ticker]).get(base.ticker)
+                candidate = replace(base, price_provider=source, webull_prices=snap, now=now_fn())
+                pair = read_price(candidate)
+                gate = _cash_gate(candidate, pair)
+                attempts[source] = gate
+                if not gate["reasons"]:
+                    if source != base.price_provider:
+                        candidate.price_fallback = f"Preferred {base.price_provider} cash pair did not pass the plan checks."
+                    return candidate, pair, list(attempts.values())
+                if first is None or source == base.price_provider:
+                    first = (candidate, pair)
+            except Exception:
+                attempts[source] = {"source":source,"reasons":["Cash price inputs could not be read."]}
+    ctx, prices = first or (base, None)
+    return ctx, prices, list(attempts.values())
+
+
 def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *, review_journal=None):
     now = now_fn()
+    if scenarios is not None:
+        scenarios.drain()
     window = planning_window(now)
     if window == "PREMARKET":
         if scenarios:
@@ -49,13 +113,19 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         try:
             dte = monitor_dte(store, symbol, active_session(now), now, schwab)
             source = price_source(symbol, preference, webull, schwab)
-            # Desk consumes supplied Webull quote/history snapshots; it doesn't fetch
-            # them for a primary Webull route as part of route_price().
-            prices_by_symbol = webull.prices([symbol]) if source == "Webull" and webull else {}
             ctx = Desk(symbol, now, store, False, False, dte, True, source,
-                       webull_store=webull, webull_prices=prices_by_symbol.get(symbol), schwab_store=schwab)
+                       webull_store=webull, schwab_store=schwab)
             ctx.expiry_waiting = dte is None
-            ctx, prices = route_price(ctx, preference)
+            ctx, prices, attempts = _pick_pair(ctx, preference, now_fn)
+            now = ctx.now
+            if session_state(now)["status"] != "OPEN":
+                continue
+            queue = queue and planning_window(now) == "OPEN"
+            if prices is None:
+                if queue:
+                    scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
+                                           "No cash price source could be read.", providers=attempts)
+                continue
             read = read_workspace(ctx, prices=prices)
             plan, *_ = build_decision(ctx, read, warm_options=False, defer_contract=True)
             if plan.get("symbol") != symbol or display_plan(plan):
@@ -66,8 +136,15 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     record(review_journal, ctx, read, plan, paper_review=True)
                 except Exception as exc:
                     print(f"Paper research recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
-            if queue and plan.get("price_context_ready"):
+            if queue and plan.get("price_context_ready") and any(not p["reasons"] for p in attempts):
                 scenarios.daily(plan, read, now)
+            elif queue:
+                scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
+                                       "No verified cash quote and completed candle pair for this scan.",
+                                       providers=attempts)
         except Exception as exc:
+            if queue:
+                scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
+                                       "The worker could not complete this exact-symbol price scan.")
             print(f"Paper A/B/C planning unavailable for {symbol} ({type(exc).__name__}).", flush=True)
 

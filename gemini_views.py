@@ -16,7 +16,40 @@ def session_view(symbol, day, identity, _journal):
         daily = jobs.session_plan(db, symbol, day)
         versions = jobs.run(db,"SELECT id,state,input,result FROM qd_gemini_job WHERE kind='plan' AND symbol=? AND session=? ORDER BY created DESC",symbol,day).fetchall()
     scans = _journal.records(symbol, "gemini_scan", scope=day, limit=60)
-    return daily, scans, versions
+    gates = _journal.records(symbol, "abc_plan_gate", scope=day, limit=2)
+    futures = _journal.records("SPX", "abc_futures_reference", scope=day, limit=1) if symbol == "SPX" else []
+    return daily, scans, versions, gates, (futures[0]["payload"] if futures else None)
+
+
+def _futures_reference(ref):
+    if not ref:
+        return
+    if ref.get("coverage") != "complete":
+        st.caption("Overnight ES/MES reference unavailable or incomplete; not used for SPX levels.")
+        return
+    st.caption(f"Overnight futures context only · {ref['ticker']} · {ref['bars']}/{ref['expected']} completed 5m bars "
+               f"through {et_time(ref['end'])} · low {ref['low']:,.2f}, high {ref['high']:,.2f}, "
+               f"last {ref['close']:,.2f}. These are not SPX prices or entry signals.")
+
+
+def _gate_panel(gates, symbol):
+    for row in gates:
+        data = row["payload"]
+        st.write(f"{data['phase']} check · {et_time(row['origin'])} · {data['reason']}")
+        if data.get("coverage"):
+            st.caption(f"Cash session {data['cash_session']} · " + "; ".join(
+                f"{src}: {item['bars']}/{item['expected']} bars ({item['status']})"
+                for src, item in data["coverage"].items()))
+        for provider in data.get("providers", []):
+            quote, close = provider.get('quote_at'), provider.get('minute_close')
+            st.caption(f"{provider['source']}: {' '.join(provider['reasons'])} "
+                       f"Quote {et_time(quote) if quote else 'unavailable'} · "
+                       f"minute close {et_time(close) if close else 'unavailable'}.")
+        ref = data.get("cash_reference")
+        if symbol == "SPX" and ref and ref.get("ticker") == symbol and ref.get("reference_only"):
+            st.write(f"Provisional cash watch only · {ref['source']} · {ref['session']}")
+            st.caption(f"A: watch above prior high {ref['high']:,.2f}. B: watch below prior low {ref['low']:,.2f}. "
+                       "C: wait inside the range or after a failed break. Not a published plan or paper entry.")
 
 
 def scenario_panel(ctx, plan=None, read=None):
@@ -28,7 +61,7 @@ def scenario_panel(ctx, plan=None, read=None):
             identity = hashlib.sha256(f"{ctx.journal.dsn}\0{ctx.journal.path}".encode()).hexdigest()
             at = getattr(ctx,"now",None)
             day = at.astimezone(ET).date() if at and session_state(at)["status"] == "PREMARKET" else ctx.session
-            daily, scans, versions = session_view(ctx.ticker, str(day), identity, ctx.journal)
+            daily, scans, versions, gates, futures = session_view(ctx.ticker, str(day), identity, ctx.journal)
         except Exception:
             st.caption("AI planning journal unavailable. Check the workers’ setup and the dashboard’s read access.")
             return
@@ -68,8 +101,17 @@ def scenario_panel(ctx, plan=None, read=None):
                                "Measurement": r["measure"]} for r in reviews], hide_index=True, width="stretch")
         elif daily:
             st.info(f"Session plan {daily['state']}. {daily['issue'] or 'Waiting for a validated advisor response.'}")
+            if gates:
+                with st.expander("Last recorded worker input checks (not the current job status)"):
+                    _gate_panel(gates, ctx.ticker)
         else:
-            st.caption("No plan recorded for this ticker and session. The monitor needs fresh completed bars and price levels.")
+            st.caption("WAIT · No published plan for this ticker and session.")
+            if gates:
+                _gate_panel(gates, ctx.ticker)
+            else:
+                st.caption("No worker diagnostic recorded for this session. The exact reason is unknown.")
+        if ctx.ticker == "SPX" and futures:
+            _futures_reference(futures)
         if scans:
             items = []
             for row in scans:

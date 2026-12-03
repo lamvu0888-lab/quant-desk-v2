@@ -4,6 +4,7 @@ from collections import Counter
 from v3_provenance import live_record, display_plan
 from datetime import datetime, timezone
 from itertools import permutations
+from session_diagnostics import count_waits, reason_category
 import os
 from market_session import active_session, calendar, rth_bounds
 from v3_challenger import delayed_online, lead_lag, profile, replay_proposal, threshold_search
@@ -15,6 +16,8 @@ from v3_research import archive, benchmark, matured, summary, pricing_errors, ev
 
 def paper_results(journal,scope):
     from paper_engine import realized
+    from market_session import ET
+    from terminal_data import time_or_none
     rows=[]
     with journal.connection() as db:
         for table in ("qd_paper_trade","qd_exit_trial"):
@@ -28,11 +31,25 @@ def paper_results(journal,scope):
         trade=json.loads(raw)
         symbol=trade.get("symbol")
         if not is_security(symbol) or display_plan(trade) or display_plan(trade.get("plan")):continue
-        group=stats.setdefault(symbol,{}).setdefault(trade.get("track","baseline"),{"closed":0,"skipped":0,"net":0.})
-        if trade.get("state")=="CLOSED":
+        group=stats.setdefault(symbol,{}).setdefault(trade.get("track","baseline"),{"entries":0,"open":0,"unresolved":0,"closed":0,"skipped":0,"skip_reasons":{},"net":0.})
+        state = trade.get("state")
+        opened = time_or_none(trade.get("opened"))
+        if (state in ("OPEN","CLOSED","UNRESOLVED") and type(trade.get("qty")) is int
+                and trade["qty"] > 0 and opened and opened.astimezone(ET).date().isoformat() == scope):
+            group["entries"] += 1
+            if state in ("OPEN","UNRESOLVED"):
+                group[state.lower()] += 1
+        if state=="CLOSED":
             group["closed"]+=1
             group["net"]+=realized(trade)
-        elif trade.get("state")=="SKIPPED":group["skipped"]+=1
+        elif state=="SKIPPED":
+            group["skipped"]+=1
+            reason = trade.get("reason") or ""
+            expired = isinstance(reason, str) and reason.startswith("Fill window elapsed · ")
+            context = reason.partition(" · ")[2] if expired else reason
+            label = reason_category(context)
+            label = ("Fill window elapsed: " + label) if expired else label
+            group["skip_reasons"][label] = group["skip_reasons"].get(label, 0) + 1
     return stats
 
 
@@ -132,6 +149,7 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                     value[s]=dict(recorded=len(rows),unavailable=len(health),independent_events=counts,paper=paper.get(s,{}),pricing=pricing_errors(rows),episodes=event_summary(rows),profile=profile(labels),horizons=[summary(labels,h) for h in HORIZONS])
                     value[s]["coverage"] = ("Recorded observations; gaps are not scored" if rows
                                             else "No eligible recorded scans; missed trades cannot be assessed")
+                    value[s]["wait_observations"] = count_waits(rows,health)
                     value[s]["wait_reasons"] = blockers([*rows,*health])
                     value[s]["decision_counts"] = dict(Counter(
                         row["payload"].get("decision") or "Unknown" for row in rows))
