@@ -257,6 +257,7 @@ def test_paper_worker_uses_alerts_original_price_provider(tmp_path, monkeypatch)
     import paper_engine
     from test_paper_dashboard import PLAN
     journal = Journal(tmp_path / "paper.sqlite", dsn="")
+    journal.insert("permissions", "DESK", "watch_permissions", "watchlist", NOW, {"paper":["SPX"], "ai":["SPX"]})
     book = paper_engine.PaperLedger(journal)
     book.start(NOW)
     journal.record_candidate("test-id", "SPX", "0DTE", NOW,

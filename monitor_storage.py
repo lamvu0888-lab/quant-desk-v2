@@ -91,7 +91,7 @@ class SharedStore:
         return response.json()
 
     def watchlist(self):
-        value, sha = self.read(CONFIG_PATH, dict(DEFAULT))
+        value, sha = self.read(CONFIG_PATH, {**DEFAULT, "enabled": False, "symbols": []})
         if not isinstance(value, dict):
             raise ValueError('Watchlist must be a JSON object')
         result = {**DEFAULT, **value}

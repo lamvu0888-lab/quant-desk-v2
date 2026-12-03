@@ -30,6 +30,7 @@ def qualified(plan, at, strike):
 @pytest.mark.parametrize("early", [False, True])
 def test_worker_from_confirmed_alert_to_partial_and_stop(tmp_path, monkeypatch, early):
     journal = Journal(tmp_path / "desk.sqlite3", dsn="")
+    journal.insert("permissions", "DESK", "watch_permissions", "watchlist", START, {"paper":["SPY"], "ai":["SPY"]})
     book = PaperLedger(journal)
     book.start(START)
     if early:

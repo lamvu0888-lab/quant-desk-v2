@@ -41,6 +41,8 @@ def matured(records):
             start=processed.replace(second=0,microsecond=0)
             if start<processed: start+=MINUTE
             for h in HORIZONS:
+                if str(h) not in sig["forecasts"]:
+                    continue
                 future=[by_time.get(start+i*MINUTE) for i in range(1,h+1)]
                 if any(e is None for e in future): continue
                 # Start at the first complete observable post-decision minute, including its opening gap.
@@ -204,9 +206,9 @@ def event_summary(records,horizon=5):
     examples=matured(records)
     origins=[r for r in examples if r["horizon"]==horizon]
     by=defaultdict(list)
-    for r in origins:by[(r["symbol"],r["session"])].append(r)
+    for r in origins:by[(r["symbol"],r["session"],r["source"],r["scope"],r["version"],r["mode"])].append(r)
     outcomes=Counter();latencies=[];episodes=alerts=0;covered=set(); false=0
-    for (sym,day),rows in by.items():
+    for (sym,day,source,scope,version,mode),rows in by.items():
         rows.sort(key=lambda r:r["at"])
         alerts_list=[];events=[];end=None;last_side=0;last_warning=0
         for r in rows:
@@ -221,10 +223,10 @@ def event_summary(records,horizon=5):
                 end=touch;last_side=r["label"]
         matched=set()
         for start,touch,direction in events:
-            candidates=[(i,t,s) for i,(t,s) in enumerate(alerts_list) if start-timedelta(minutes=horizon)<=t<=touch and i not in matched]
+            candidates=[(i,t,s) for i,(t,s) in enumerate(alerts_list) if start-timedelta(minutes=horizon)<=t<=touch-MINUTE and i not in matched]
             good=next(((i,t) for i,t,s in candidates if s==direction),None)
             if good:
-                matched.add(good[0]);latencies.append((touch-good[1]).total_seconds())
+                matched.add(good[0]);latencies.append((touch-MINUTE-good[1]).total_seconds())
                 outcomes["early" if good[1]<=start else "after_origin_before_touch"]+=1
             elif candidates:outcomes["wrong_direction"]+=1
             else:outcomes["missed"]+=1
@@ -281,7 +283,7 @@ def market_events(records, health_rows, horizon=5):
                     if not row:continue
                     observed=time_or_none(row["origin"])
                     sig=row["payload"]["signal"]
-                    if not t-horizon*MINUTE<=observed<=touch or sig.get("state")=="CONFLICTING PRESSURE":continue
+                    if not t-horizon*MINUTE<=observed<=touch-MINUTE or sig.get("state")=="CONFLICTING PRESSURE":continue
                     if any(tag in sig["state"] for tag in ("IGNITION","EXPANSION","PRESSURE")):
                         watches.append((observed,sig))
                 hit=next(((at,s) for at,s in sorted(watches,key=lambda x:x[0]) if s["side"]==side),None)
@@ -290,7 +292,8 @@ def market_events(records, health_rows, horizon=5):
                 magnitude=(max(v["high"] for v in seen)-closes[-1] if up else closes[-1]-min(v["low"] for v in seen))
                 events.append(dict(symbol=symbol,session=session,source=source,origin=t.isoformat(),touch=touch.isoformat(),
                                    direction=side,barrier_points=threshold,magnitude_to_touch=magnitude,
-                                   classification=category,lead_to_touch_seconds=(touch-hit[0]).total_seconds() if hit else None,
+                                   classification=category,touch_earliest=(touch-MINUTE).isoformat(),
+                                   lead_to_touch_seconds=(touch-MINUTE-hit[0]).total_seconds() if hit else None,
                                    delay_from_origin_seconds=(hit[0]-t).total_seconds() if hit else None,
                                    excursion_at_warning=side*(hit[1]["price"]-closes[-1]) if hit else None,
                                    origin_state=r["payload"]["signal"]["state"],decision=r["payload"]["decision"],

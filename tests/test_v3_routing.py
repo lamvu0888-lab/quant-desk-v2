@@ -115,6 +115,7 @@ def test_historical_preview_is_excluded_from_reports_models_and_export(monkeypat
         j.insert(row["id"],"SPY","v3_scan",str(DAY),row["origin"],row["payload"])
     assert market_events(contaminated,[])["eligible_origins"] == 0
     assert matured(contaminated) == [] and training_records(j,"SPY",str(DAY)) == []
+    j.insert("config", "DESK", "watch_permissions", "watchlist", CLOSE, {"history":["SPY"], "ml":["SPY"]})
     daily(j, CLOSE+timedelta(minutes=16))
     assert j.records("DESK","v3_report",scope=str(DAY)) == []
     live = fake_records(1)[0]
@@ -158,6 +159,7 @@ def test_research_selects_the_configured_build_and_mode(monkeypatch, tmp_path):
     assert archive(entries,tmp_path,"SPY",DAY) == 3
     assert evaluate(tmp_path,"SPY")["days"][0]["recorded"] == 1
     assert evaluate(tmp_path,"SPY",version="previous")["days"][0]["recorded"] == 1
+    j.insert("config", "DESK", "watch_permissions", "watchlist", CLOSE, {"history":["SPY"], "ml":["SPY"]})
     daily(j,CLOSE+timedelta(minutes=16))
     summary = j.records("DESK","v3_report",scope=str(DAY))[0]["payload"]
     assert summary["research_config"] == {"version":VERSION,"mode":"Conservative"}

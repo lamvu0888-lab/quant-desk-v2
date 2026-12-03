@@ -67,12 +67,12 @@ def run_worker(once=False):
     research = None
     next_research = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
-    plan_symbols = () if scheduler_requested else None
+    from instrument_universe import worker_permissions
 
     def process_advice():
         if not scheduler_requested:
             ledger.queue_reviews()
-        return advisor.process_one(client, clock, plan_symbols=plan_symbols)
+        return advisor.process_one(client, clock, allowed_symbols=worker_permissions(journal)["ai"], plans_only=scheduler_requested)
 
     try:
         with ledger.lock() as assert_lock:
@@ -91,12 +91,11 @@ def run_worker(once=False):
                 else:
                     try:
                         from gemini_strategy import ScenarioMonitor
-                        from paper_abc_scheduler import SYMBOLS, context_window, scan_plans
+                        from paper_abc_scheduler import context_window, scan_plans
                         preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                                       "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                         scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
-                        plan_symbols = SYMBOLS
-                        print("Paper A/B/C scheduler enabled for SPY, SPX, QQQ; plans only.", flush=True)
+                        print("Paper A/B/C scheduler enabled for AI-permitted watchlist symbols.", flush=True)
                     except Exception as exc:
                         print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
             if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
@@ -132,8 +131,7 @@ def run_worker(once=False):
                             review_key = "review:" + str(session)
                             if ledger.meta(db, review_key) is None:
                                 baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
-                                permissions = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
-                                ml = set(permissions[0]["payload"]["ml"]) if permissions else None
+                                ml = set(worker_permissions(journal)["ml"])
                                 ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
                         last_review = session
                 except Exception as exc:
@@ -157,7 +155,7 @@ def run_worker(once=False):
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60
                     scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference, review_journal=journal)
-                if advisor and plan_symbols != () and (pending is None or pending.done()):
+                if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
                     if pending is not None:
                         try:
                             pending.result()
