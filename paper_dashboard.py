@@ -63,7 +63,8 @@ def run_worker(once=False):
     swing = swing_pool = swing_task = None
     next_swing = 0.0
     scheduler = scan_pool = scan_task = None
-    next_scan = 0.0
+    watchlist = watch_pool = watch_task = None
+    next_scan = next_watchlist = 0.0
     research = None
     next_research = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
@@ -80,8 +81,18 @@ def run_worker(once=False):
             ledger.start(clock())
             print("Paper worker connected to the Trade Plan journal.", flush=True)
             if research_pool:
-                from paper_abc_scheduler import context_window, scan_plans
+                from paper_abc_scheduler import context_window, paper_closeout, scan_plans
+                from paper_watchlist import PaperWatchlist, watchlist_source
                 from v3_daily import paper_daily
+                try:
+                    source = watchlist_source(config)
+                    if source is not None:
+                        watchlist = PaperWatchlist(journal, source)
+                        watch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-watchlist")
+                    else:
+                        print("Original/Early scanning waits for a configured shared watchlist source.", flush=True)
+                except ValueError:
+                    print("Original/Early scanning waits for valid shared watchlist settings.", flush=True)
                 preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                               "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                 scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
@@ -111,6 +122,9 @@ def run_worker(once=False):
                     print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
             while True:
                 assert_lock()
+                if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= next_watchlist):
+                    next_watchlist = time.monotonic() + 30
+                    watch_task = watch_pool.submit(watchlist.refresh, clock)
                 if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
                     if swing_task is not None:
                         error = swing_task.exception()
@@ -152,11 +166,13 @@ def run_worker(once=False):
                     next_research = time.monotonic() + 120
                     research = research_pool.submit(paper_daily, journal, now)
                 if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
-                        and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now))):
+                        and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
+                             or watchlist and watchlist.ready() and paper_closeout(now))):
                     if scan_task is not None and scan_task.exception() is not None:
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60
-                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference, review_journal=journal)
+                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
+                                                 review_journal=journal, watchlist=watchlist)
                 if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
                     if pending is not None:
                         try:
@@ -174,6 +190,8 @@ def run_worker(once=False):
             swing_pool.shutdown(wait=True, cancel_futures=True)
         if scan_pool:
             scan_pool.shutdown(wait=True, cancel_futures=True)
+        if watch_pool:
+            watch_pool.shutdown(wait=True, cancel_futures=True)
         if scheduler:
             scheduler.close()
         if reviews:

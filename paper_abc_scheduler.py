@@ -109,7 +109,13 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
     return ctx, prices, list(attempts.values())
 
 
-def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *, review_journal=None):
+def paper_closeout(now):
+    bounds = rth_bounds(now.astimezone(ET).date())
+    return bool(bounds and bounds[1] <= now <= bounds[1] + timedelta(minutes=20))
+
+
+def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *,
+               review_journal=None, watchlist=None):
     now = now_fn()
     if scenarios is not None:
         scenarios.drain()
@@ -123,7 +129,9 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     if scenarios is not None and context_window(now):
         scenarios.prewarm(ai_symbols,now)
         return
-    if session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None):
+    paper_enabled = review_journal is not None and watchlist is not None and watchlist.ready()
+    closeout = paper_enabled and paper_closeout(now)
+    if not closeout and (session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None)):
         return
     recorded = permitted_symbols(review_journal, "history", settings=settings)
     permitted_paper = set(permitted_symbols(review_journal, "paper", settings=settings))
@@ -131,11 +139,13 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     # Paper can generate KLI when Discord is suspended. Never enroll from defaults,
     # and use the same journal scan IDs and ticker/setup cooldown as Discord.
     kli_symbols = tuple(s for s in monitored if s in permitted_paper or s in recorded)
-    for symbol in dict.fromkeys((*kli_symbols, *ai_symbols, *recorded)):
+    scan_symbols = tuple(s for s in kli_symbols if s in permitted_paper) if closeout else (
+        *kli_symbols, *ai_symbols, *recorded)
+    for symbol in dict.fromkeys(scan_symbols):
         now = now_fn()
-        if session_state(now)["status"] != "OPEN":
+        if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
             break
-        queue = scenarios is not None and symbol in ai_symbols and planning_window(now) == "OPEN"
+        queue = not closeout and scenarios is not None and symbol in ai_symbols and planning_window(now) == "OPEN"
         if not queue and symbol not in recorded and symbol not in kli_symbols:
             continue
         try:
@@ -149,10 +159,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             ctx, prices, attempts = _pick_pair(ctx, preference, now_fn)
             if symbol in kli_symbols:
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
-                ctx.monitor_features = ("monitor",) + (("paper",) if symbol in permitted_paper else ()) + (
+                permitted_here = symbol in permitted_paper and (watchlist is None or watchlist.allows(symbol))
+                ctx.monitor_features = ("monitor",) + (("paper",) if permitted_here else ()) + (
                     ("history",) if symbol in recorded else ()) + (("ai",) if symbol in ai_symbols else ())
             now = ctx.now
-            if session_state(now)["status"] != "OPEN":
+            if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
                 continue
             queue = queue and planning_window(now) == "OPEN"
             if prices is None:
@@ -160,9 +171,18 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
                                            "No cash price source could be read.", providers=attempts)
                 continue
-            read = read_workspace(ctx, prices=prices)
+            read = read_workspace(ctx, prices=prices, include_flow=False) if closeout else read_workspace(ctx, prices=prices)
             plan, *_ = build_decision(ctx, read, warm_options=False, defer_contract=True)
             if plan.get("symbol") != symbol or display_plan(plan):
+                continue
+            if (paper_enabled and symbol in kli_symbols and "paper" in ctx.monitor_features
+                    and watchlist.allows(symbol)):
+                try:
+                    from monitor_engine import process_paper_scan
+                    process_paper_scan(review_journal, ctx, read, flags=ctx.monitor_features, plan=plan)
+                except Exception as exc:
+                    print(f"Original/Early paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+            if closeout:
                 continue
             if symbol in recorded:
                 try:
@@ -173,7 +193,10 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             if symbol in kli_symbols:
                 try:
                     from kli_worker import record_scan
-                    record_scan(review_journal, ctx, read, plan, ctx.monitor_features, allow_ai=False, get_now=now_fn)
+                    flags = ctx.monitor_features
+                    if watchlist is not None and not watchlist.allows(symbol):
+                        flags = tuple(flag for flag in flags if flag != "paper")
+                    record_scan(review_journal, ctx, read, plan, flags, allow_ai=False, get_now=now_fn)
                 except Exception as exc:
                     print(f"Paper KLI recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             if queue and plan.get("price_context_ready") and any(not p["reasons"] for p in attempts):

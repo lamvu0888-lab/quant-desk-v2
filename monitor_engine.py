@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from instrument_universe import FEATURES
 import hashlib
+from copy import deepcopy
 from datetime import timedelta
 
 from data_utils import utc
@@ -123,17 +124,42 @@ def dry_run_decision(ctx, read):
 
 def process_scan(journal, ctx, read, *, check_move=True):
     plan, _ = build_decision(ctx, read, warm_options=False, defer_contract=True)
+    return _process_scan(journal, ctx, read, plan, getattr(ctx, "monitor_features", FEATURES),
+                         check_move=check_move, paper_only=False)
+
+
+def process_paper_scan(journal, ctx, read, *, flags, plan=None):
+    """Use the incumbent Original and Early gates with no external delivery dependency.
+
+    Callers provide the persisted watchlist permissions for this ticker. A prebuilt
+    point-in-time plan is copied, so the independent KLI and A/B/C paths still
+    get their original, unmodified evidence.
+    """
+    if journal is None or not {"monitor", "paper"}.issubset(flags or ()):
+        return plan
+    if plan is None:
+        plan, _ = build_decision(ctx, read, warm_options=False, defer_contract=True)
+    if (plan.get("symbol") != ctx.ticker or plan.get("session") != str(ctx.session)
+            or plan.get("source") != ctx.price_provider or getattr(ctx, "paused", False)):
+        return plan
+    _, processed = _process_scan(journal, ctx, read, deepcopy(plan),
+                                 tuple(flag for flag in flags if flag != "discord"),
+                                 check_move=False, paper_only=True)
+    return processed
+
+
+def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only):
     if display_plan(plan) or simulated_context(ctx, read):
         plan["demo"] = True
         return [], plan
-    flags = getattr(ctx, "monitor_features", FEATURES)
     plan["monitor_features"] = list(flags)
     scope, symbol, now = plan_scope(plan), ctx.ticker, ctx.now
     market_open = session_state(now)["status"] == "OPEN"
     alerts = []
-    for event in journal.records(symbol,"paper_management",scope=str(ctx.session),limit=24):
-        if timedelta(0) <= now-utc(event["origin"]) <= timedelta(minutes=2):
-            alerts.append((event["id"],event["payload"]))
+    if not paper_only:
+        for event in journal.records(symbol,"paper_management",scope=str(ctx.session),limit=24):
+            if timedelta(0) <= now-utc(event["origin"]) <= timedelta(minutes=2):
+                alerts.append((event["id"],event["payload"]))
     entry_alert = None
     # Candles must be usable for outcomes even when options flow is missing.
     if (read.get("bars_usable", True) and not read["bars"].error and not feed_has_delay(read["bars"]) and read["candles"]
@@ -151,7 +177,9 @@ def process_scan(journal, ctx, read, *, check_move=True):
                 exit_id = event_id("exit", event["id"])
                 exited = {**notification(finished), "semantic": ["EXIT", finished["direction"], finished["setup"]],
                           "quality": ["data", False], "explanation": f"Tracked setup closed by {outcome['state'].lower()}."}
-                if journal.insert(exit_id, symbol, "decision", plan_scope(finished), now, exited) and now - utc(outcome["at"]) <= FIVE_MINUTES:
+                inserted = journal.insert(exit_id, symbol, "decision", plan_scope(finished), now, exited)
+                if (inserted and not paper_only and payload.get("paper_producer") != "standalone"
+                        and now - utc(outcome["at"]) <= FIVE_MINUTES):
                     alerts.append((exit_id, exited))
         settle_hedges(journal, symbol, read["candles"], now)
     if not market_open:
@@ -224,14 +252,16 @@ def process_scan(journal, ctx, read, *, check_move=True):
                 alert_id = event_id("entry", scope, symbol, signal_bar, plan["setup"])
                 is_entry = plan["status"] in ENTRY_STATES
                 payload = {"plan": strategy_record(candidate), "model": model, "decision_status": plan["status"],
-                           "paper_only": "paper" in flags and "discord" not in flags}
+                           "paper_only": paper_only or ("paper" in flags and "discord" not in flags)}
+                if paper_only:
+                    payload["paper_producer"] = "standalone"
                 inserted, reserved = journal.record_candidate(candidate_id, symbol, scope, now, payload,
                                                                alert_id=alert_id if is_entry else None,
                                                                cooldown=ENTRY_COOLDOWN)
                 if reserved:
                     entry_alert = alert_id
                 elif inserted and is_entry:
-                    plan["discord_suppression"] = "10-minute ticker/setup cooldown."
+                    plan["paper_suppression" if paper_only else "discord_suppression"] = "10-minute ticker/setup cooldown."
 
     if "contract_recommendation" not in plan:
         plan = finalize_contract(ctx, plan, read)
@@ -276,7 +306,9 @@ def process_scan(journal, ctx, read, *, check_move=True):
         decision_id = event_id("decision", scope, symbol, now.isoformat(), fingerprint)
         payload = {**notification(plan), "semantic": semantic, "quality": reason_key}
         journal.insert(decision_id, symbol, "decision", scope, now, payload)
-    if ("history" in flags or "discord" in flags) and plan.get("movement_v3"):
+    # The standalone scheduler collects its existing paper-review evidence
+    # separately; do not create even a possible Discord transition here.
+    if not paper_only and ("history" in flags or "discord" in flags) and plan.get("movement_v3"):
         from v3_movement import enabled, record, scan_key, transition
         try:
             sig = plan["movement_v3"]
@@ -290,6 +322,6 @@ def process_scan(journal, ctx, read, *, check_move=True):
                 alerts.append(notice)
         except Exception as exc:
             print(f"V3 recording unavailable ({type(exc).__name__}).", flush=True)
-    if entry_alert:
+    if entry_alert and not paper_only:
         alerts.append((entry_alert, notification(plan)))
     return alerts, plan
