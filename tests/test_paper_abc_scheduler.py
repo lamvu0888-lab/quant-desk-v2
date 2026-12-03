@@ -25,10 +25,10 @@ def test_premarket_queues_only_requested_tickers():
 
 def test_open_queues_fresh_exact_symbols_without_creating_paper_entries(monkeypatch):
     scenarios = Mock()
-    desk = lambda symbol, *args, **kwargs: Mock(ticker=symbol)
+    desk = lambda symbol, *args, **kwargs: Mock(ticker=symbol,now=args[0])
     monkeypatch.setattr(schedule, "Desk", desk)
     monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
-    monkeypatch.setattr(schedule, "route_price", lambda ctx, preference: (ctx, {}))
+    monkeypatch.setattr(schedule, "_pick_pair", lambda ctx, preference, now_fn: (ctx, {}, [{"source":"fixture","reasons":[]}]))
     monkeypatch.setattr(schedule, "read_workspace", lambda *args, **kwargs: {})
     def decision(ctx, read, **kwargs):
         if ctx.ticker == "SPX":
@@ -70,10 +70,13 @@ def test_primary_webull_route_receives_quote_and_history_snapshots(monkeypatch):
     monkeypatch.setattr(schedule, "price_source", lambda *args: "Webull" if args[0] != "SPX" else "Schwab")
     monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
     contexts = []
-    def route(ctx, preference):
+    def read(ctx):
         contexts.append(ctx)
-        raise RuntimeError("stop at routing boundary")
-    monkeypatch.setattr(schedule, "route_price", route)
+        return {"bars_ready": True}
+    monkeypatch.setattr(schedule, "read_price", read)
+    monkeypatch.setattr(schedule, "_cash_gate", lambda ctx, prices: {"source":ctx.price_provider,"reasons":[]})
+    monkeypatch.setattr(schedule, "read_workspace", lambda *a, **kw: {})
+    monkeypatch.setattr(schedule, "build_decision", lambda ctx,*a,**kw: ({"symbol":ctx.ticker},))
     schedule.scan_plans(Mock(), None, feed, None, now_fn=lambda: at(16, 0))
     assert [(ctx.ticker, ctx.webull_prices) for ctx in contexts] == [
         ("SPY", snapshots), ("SPX", None), ("QQQ", snapshots)]
@@ -83,9 +86,9 @@ def test_primary_webull_route_receives_quote_and_history_snapshots(monkeypatch):
 def test_paper_review_records_wait_without_queuing_closeout_plan(monkeypatch):
     scenarios, journal, recorder = Mock(), Mock(), Mock()
     journal.records.return_value = [{"payload":{"history":["SPY"]}}]
-    monkeypatch.setattr(schedule, "Desk", lambda symbol, *args, **kwargs: Mock(ticker=symbol))
+    monkeypatch.setattr(schedule, "Desk", lambda symbol, *args, **kwargs: Mock(ticker=symbol,now=args[0]))
     monkeypatch.setattr(schedule, "monitor_dte", lambda *args: 0)
-    monkeypatch.setattr(schedule, "route_price", lambda ctx, preference: (ctx, {}))
+    monkeypatch.setattr(schedule, "_pick_pair", lambda ctx, preference, now_fn: (ctx, {}, [{"source":"fixture","reasons":[]}]))
     monkeypatch.setattr(schedule, "read_workspace", lambda *args, **kwargs: {"test": True})
     monkeypatch.setattr(schedule, "build_decision", lambda ctx, *a, **k: (
         {"symbol":ctx.ticker, "price_context_ready":False, "status":"WAIT", "missing":["Flow unavailable"]},))

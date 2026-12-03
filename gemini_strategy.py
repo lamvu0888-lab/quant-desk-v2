@@ -8,7 +8,7 @@ from data_utils import utc
 from decision_engine import ENTRY_STATES, MIN_REWARD_R
 from decision_flow import apply_model_gate, model_summary
 from desk_analytics import FIVE_MINUTES, MINUTE, candles_on
-from gemini_sessions import session_context, revision_reason, summarize, review_window
+from gemini_sessions import session_context, revision_reason, summarize, review_window, overnight_context
 from gemini_advisor import FLOW_CHOICES, SHADOW, AdvisorQueue, evidence, packed, unpack_plan
 from v3_provenance import display_plan, live_record
 from market_session import ET, calendar, rth_bounds, session_state
@@ -148,16 +148,34 @@ class ScenarioMonitor:
     def __init__(self, journal, clock=None, webull=None, schwab=None):
         self.providers = webull, schwab
         self.next_pre = {}
+        self._last_gate = {}
         self.journal, self.jobs = journal, AdvisorQueue(journal)
         self.jobs.start()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-scan")
         self.pending = {}
+        self._futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-reference")
+        self._futures_task = self._futures_key = None
 
-    def submit(self, plan, read, now, ctx=None):
-        if display_plan(plan):
+    def planner_wait(self, symbol, day, phase, now, reason, **evidence):
+        """Latest sanitized gate per symbol/day/phase; not a job, plan or paper candidate."""
+        key = f"abc-wait:{day}:{symbol}:{phase}"
+        payload = dict(phase=phase, reason=reason, **evidence)
+        previous = self._last_gate.get((symbol, phase))
+        if previous and previous[0] == key and previous[1] == payload and now-previous[2] < timedelta(minutes=5):
             return
-        # Coalesce slow scans per ticker instead of delaying regular alerts or replaying a backlog.
+        try:
+            with self.journal.connection() as db:
+                self.jobs.run(db, """INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload)
+                    VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,payload=excluded.payload
+                    WHERE qd25_observation.origin <= excluded.origin""", key, symbol, "abc_plan_gate", day,
+                    utc(now).isoformat(timespec="microseconds"), packed(payload))
+            self._last_gate[(symbol,phase)] = (key, payload, now)
+        except Exception as exc:
+            print(f"Paper A/B/C diagnostic unavailable for {symbol} ({type(exc).__name__}).",flush=True)
+
+    def drain(self):
+        # Observe failures before replacing completed futures, even when premarket ends.
         for symbol, task in list(self.pending.items()):
             if task.done():
                 try:
@@ -165,14 +183,42 @@ class ScenarioMonitor:
                 except Exception as exc:
                     print(f"ABC paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                 del self.pending[symbol]
+
+    def submit(self, plan, read, now, ctx=None):
+        if display_plan(plan):
+            return
+        self.drain()
         symbol = plan["symbol"]
         if symbol not in self.pending:
             self.pending[symbol] = self.pool.submit(self.record, plan, read, now, ctx)
+
+    def _reference(self, now, day):
+        result = overnight_context(now, self.providers[0])
+        result["observed_at"] = self.clock().isoformat()
+        # Independent observation, never a plan/entry or a dependency of the paid queue.
+        self.journal.insert("abc-futures:"+now.replace(second=0,microsecond=0).isoformat(),
+                            "SPX", "abc_futures_reference", day, now, result)
+        return result
+
+    def futures_ref(self, day):
+        rows = self.journal.records("SPX", "abc_futures_reference", scope=day, limit=1)
+        return rows[0]["payload"] if rows else None
 
     def premarket(self, symbols, now):
         day = now.astimezone(ET).date()
         if now < rth_bounds(day)[0] - timedelta(minutes=30):
             return
+        if self.providers[0] and "SPX" in symbols:
+            bucket = (day, now.hour, now.minute // 5)
+            if self._futures_task and self._futures_task.done():
+                try:
+                    self._futures_task.result()
+                except Exception as exc:
+                    print(f"SPX overnight reference unavailable ({type(exc).__name__}).", flush=True)
+                self._futures_task = None
+            if self._futures_task is None and bucket != self._futures_key:
+                self._futures_key = bucket
+                self._futures_task = self._futures_pool.submit(self._reference, now, str(day))
         for symbol in symbols:
             if now >= self.next_pre.get(symbol, now) and (symbol not in self.pending or self.pending[symbol].done()):
                 self.next_pre[symbol] = now + timedelta(minutes=2)
@@ -183,16 +229,37 @@ class ScenarioMonitor:
             latest = self.jobs.session_plan(db,symbol,day)
         if latest and latest["state"] != "expired":
             return
-        context, levels = session_context(symbol,now,*self.providers)
+        try:
+            context, levels = session_context(symbol,now,*self.providers)
+        except Exception:
+            self.planner_wait(symbol, day, "Premarket", now, "Unable to validate the prior session or price history.")
+            raise
+        if symbol == "SPX":
+            # Futures are optional; take only an already-finished observation at/before the plan clock.
+            try:
+                ref = self.futures_ref(day)
+                if (ref and ref.get("coverage") == "complete" and time_or_none(ref.get("end"))
+                        and time_or_none(ref.get("observed_at")) and utc(ref["end"]) <= utc(ref["observed_at"]) <= now):
+                    context["Overnight futures reference"] = ref
+            except Exception:
+                pass
         spot = levels.get("PRE close") or levels.get("RTH close")
         if spot and len(set(levels.values())) >= 3:
             snap = dict(session=day,symbol=symbol,as_of=now.isoformat(),spot=spot,levels=levels,
                         source=context["PRE" if "PRE close" in levels else "RTH"]["source"],
                         sessions=context,stage="Premarket",reason="Scheduled premarket draft")
-            self.publish_request(snap,latest,now,rth_bounds(day)[0])
+            return self.publish_request(snap,latest,now,rth_bounds(day)[0])
+        rth = context.get("RTH", {})
+        evidence = dict(cash_session=(rth.get("start") or "")[:10], distinct_cash_levels=len(set(levels.values())),
+                        coverage=rth.get("attempts",{}))
+        if symbol == "SPX":
+            evidence.update(cash_reference=context.get("Cash daily reference"))
+        self.planner_wait(symbol, day, "Premarket", now, "Incomplete exact-symbol cash history."
+                          if not spot else "Fewer than three distinct eligible cash levels.", **evidence)
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self._futures_pool.shutdown(wait=True, cancel_futures=True)
 
     def previous_checks(self, db, symbol, day):
         prior = str(calendar().previous_session(day).date())
@@ -268,6 +335,8 @@ class ScenarioMonitor:
         if complete:
             snapshot["levels"].update({"Opening 15m high":opening["high"],"Opening 15m low":opening["low"]})
         if len(set(snapshot["levels"].values())) < 3:
+            self.planner_wait(symbol, session, "Regular", now, "Fewer than three distinct eligible cash levels.",
+                              distinct_cash_levels=len(set(snapshot["levels"].values())))
             return daily
         return self.publish_request(snapshot,daily,now,close-timedelta(minutes=5))
 
@@ -275,6 +344,8 @@ class ScenarioMonitor:
         symbol, session = snapshot["symbol"], snapshot["session"]
         deadline = min(now+timedelta(minutes=10),cutoff).timestamp()
         if deadline <= max(now,self.clock()).timestamp():
+            self.planner_wait(symbol, session, "Premarket" if snapshot.get("stage") == "Premarket" else "Regular",
+                              now, "Plan window closed before the verified snapshot could be queued.")
             return previous
         # Include only completed research strictly preceding this snapshot and scoped to this ticker.
         lessons = []

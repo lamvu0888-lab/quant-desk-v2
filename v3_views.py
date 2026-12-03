@@ -86,10 +86,25 @@ def learning(ctx):
         latest = next((r["payload"].get(ctx.ticker,{}) for r in reports if r["scope"]==view["session"]), {})
         if latest.get("coverage"):
             st.caption(latest["coverage"] + ". Price events are not confirmed option fills.")
+        books = latest.get("paper", {})
+        for track, book in books.items():
+            if "entries" in book:
+                st.write(f"{track} paper book · {book['entries']} simulated {'entry' if book['entries']==1 else 'entries'} · "
+                         f"{book.get('open',0)} still open · {book.get('closed',0)} closed · "
+                         f"{book.get('unresolved',0)} unresolved · {book.get('skipped',0)} skipped")
+        if any("entries" in book for book in books.values()):
+            st.caption("Comparison books may copy the same entry. Counts are per book at report time, not additive.")
         if latest.get("wait_reasons") or any(book.get("skip_reasons") for book in latest.get("paper", {}).values()):
             with st.expander("Why setups waited or paper entries were skipped"):
+                coverage = latest.get("wait_observations") or {}
+                if coverage:
+                    for key, name in (("directional_scans","directional scan records"), ("feed_health","feed-health records")):
+                        bucket = coverage.get(key, {})
+                        st.caption(f"{bucket.get('non_entry',0)} non-entry observations out of "
+                                   f"{bucket.get('observations',0)} {name}.")
+                st.caption("One observation can have several reasons. Counts are not individual missed trades.")
                 for row in latest.get("wait_reasons", []):
-                    st.write(f"{row['scans']} observed scans: {row['reason']}")
+                    st.write(f"{row['scans']} recorded observations: {row['reason']}")
                 for track, book in latest.get("paper", {}).items():
                     for reason, count in book.get("skip_reasons", {}).items():
                         st.write(f"{track} paper book · {count} skipped: {reason}")

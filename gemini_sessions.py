@@ -1,7 +1,11 @@
 """Point-in-time session context for the experimental paper planner."""
 from datetime import datetime, time, timedelta
 
-from data_utils import field, records, reported_delay, utc
+import re
+
+from data_utils import BudgetPause, field, records, reported_delay, utc
+from futures_proxy import choose_contract
+from v3_provenance import simulated_feed
 from market_session import ET, calendar, rth_bounds
 from my_webull_adapter import category_for
 from terminal_data import positive, time_or_none
@@ -31,43 +35,129 @@ def summarize(rows, start, end, step):
     return result
 
 
+def _verified_schwab(feed, symbol, session=None):
+    if not feed or feed.error or not feed.snapshot or simulated_feed(feed):
+        return False
+    meta = feed.snapshot.meta
+    return (meta.get("source") == "Schwab" and meta.get("symbol") == symbol
+            and (session is None or meta.get("session") == str(session))
+            and not meta.get("delay_minutes"))
+
+
+def prior_cash_reference(schwab, symbol, prior, now):
+    """A finalized *separate daily series*. Never manufacture missing cash minute bars."""
+    if not schwab:
+        return None
+    feed = schwab.get("daily", symbol=symbol)
+    if not _verified_schwab(feed, symbol) or rth_bounds(prior)[1] > now:
+        return None
+    matches = []
+    for row in feed.obj.get("candles", []):
+        at = time_or_none(row.get("time_utc"))
+        if (not at or at.date() != prior or at > now or row.get("closed") is not True
+                or row.get("forming") or row.get("symbol", symbol) != symbol):
+            continue
+        values = {k: positive(row.get(k)) for k in ("open","high","low","close")}
+        if all(values.values()) and values["low"] <= min(values["open"], values["close"]) <= max(values["open"], values["close"]) <= values["high"]:
+            matches.append(values)
+    return (dict(**matches[0], session=str(prior), ticker=symbol, source="Schwab daily",
+                 reference_only=True) if len(matches) == 1 else None)
+
+
+def overnight_context(now, webull):
+    """One exact delivery contract over the overnight window; never cash trigger/stop/target inputs."""
+    day = now.astimezone(ET).date()
+    start = datetime.combine(day-timedelta(days=1), time(18), ET)
+    end = min(now, rth_bounds(day)[0])
+    end = start + ((end-start)//FIVE)*FIVE
+    result = dict(start=start.isoformat(), end=end.isoformat(), source="Webull futures",
+                  expected=(end-start)//FIVE, coverage="unavailable", reference_only=True, attempts=[])
+    if not webull or webull.settings.endpoint != "api.webull.com" or end <= start:
+        return result
+    for root in ("ES", "MES"):
+        attempt = {"root":root}
+        result["attempts"].append(attempt)
+        try:
+            client = webull._client()
+            instruments = webull._option_request("ABC futures contracts", client.data.instrument.get_futures_instrument,
+                                                  category="US_FUTURES", code=root, status="OC")
+            contract = choose_contract(records(instruments), root, day)
+            if not re.fullmatch(root + r"[HMUZ][0-9]{1,2}", contract):
+                attempt["reason"] = "Unverified quarterly contract"
+                continue
+            bars = webull._option_request("ABC overnight futures", client.data.futures_market_data.get_futures_history_bars,
+                                         symbols=contract, category="US_FUTURES", timespan="M5", count="200",
+                                         start_time=int(start.timestamp()*1000), end_time=int(end.timestamp()*1000),
+                                         real_time_required=True)
+            if not _symbol_in_payload(bars, contract) or reported_delay(bars, contract) != 0:
+                attempt["reason"] = "Contract or zero-delay entitlement unverified"
+                continue
+            rows = records(bars, contract)
+            stats = summarize(rows, start, end, FIVE)
+            attempt.update(ticker=contract, bars=stats["bars"])
+            if stats["expected"] > 0 and stats["bars"] == stats["expected"]:
+                result.update(**stats, root=root, ticker=contract, coverage="complete")
+                return result
+            attempt["reason"] = "Incomplete overnight bars"
+        except BudgetPause:
+            attempt["reason"] = "Provider request budget cooling down"
+            break
+        except Exception:
+            attempt["reason"] = "Contract or history unavailable"
+    return result
+
+
 def session_context(symbol, now, webull, schwab):
     day = now.astimezone(ET).date()
     prior = calendar().previous_session(str(day)).date()
     opened, closed = rth_bounds(prior)
     def local(d, hour):
         return datetime.combine(d, time(hour), ET)
-    windows = {"RTH": (opened, closed), "ATH": (closed, local(prior, 20)),
-               "OVN": (local(day-timedelta(days=1),20), local(day,4)),
-               "PRE": (local(day,4), min(now, rth_bounds(day)[0]))}
+    windows = {"RTH": (opened, closed)}
+    if symbol != "SPX":
+        windows.update({"ATH": (closed, local(prior, 20)),
+                        "OVN": (local(day-timedelta(days=1),20), local(day,4)),
+                        "PRE": (local(day,4), min(now, rth_bounds(day)[0]))})
     context, levels = {}, {}
     for name, (start, end) in windows.items():
-        ticker = "SPY" if symbol == "SPX" and name != "RTH" else symbol
         stats = {}
+        attempts = {}
         source = "Webull"
         if name == "RTH" and schwab:
             feed = schwab.get("history", session=str(prior), symbol=symbol)
-            stats = summarize(feed.obj.get("candles", []), start, end, FIVE/5)
-            if stats["bars"] == stats["expected"]:
-                source = "Schwab"
-            else:
-                stats = {}
+            checked = _verified_schwab(feed, symbol, prior)
+            obs = summarize(feed.obj.get("candles", []) if checked else [], start, end, FIVE/5)
+            attempts["Schwab M1"] = {"bars":obs["bars"], "expected":obs["expected"],
+                                     "status":"verified" if checked else "loading" if feed.loading else "unavailable"}
+            if obs["bars"] > 0 and obs["bars"] == obs["expected"]:
+                stats, source = obs, "Schwab"
         if not stats and webull and webull.settings.endpoint == "api.webull.com":
+            attempt = {"bars":0, "expected":(end-start)//FIVE, "status":"unavailable"}
+            attempts["Webull M5"] = attempt
             try:
                 raw = webull._option_request("Session history", webull._client().data.market_data.get_batch_history_bar,
-                    symbols=[ticker], category=category_for(ticker), timespan="M5", count="200",
+                    symbols=[symbol], category=category_for(symbol), timespan="M5", count="200",
                     trading_sessions=name, real_time_required=True, start_time=int(start.timestamp()*1000),
                     end_time=int(end.timestamp()*1000))
-                if _symbol_in_payload(raw, ticker) and not reported_delay(raw, ticker):
-                    rows = [r for r in records(raw,ticker) if field(r,"trading_session","trading_sessions") in (None,name)]
+                delay = reported_delay(raw, symbol)
+                if _symbol_in_payload(raw, symbol) and (delay == 0 or (delay is None and symbol != "SPX")):
+                    rows = [r for r in records(raw,symbol) if field(r,"trading_session","trading_sessions") in (None,name)]
                     stats = summarize(rows,start,end,FIVE)
+                    attempt.update(bars=stats["bars"],status="verified")
+                else:
+                    attempt["status"] = "symbol/delay unverified"
             except Exception:
                 pass
-        context[name] = dict(stats, ticker=ticker, source=source, start=start.isoformat(), end=end.isoformat(),
-                             coverage="complete" if stats.get("bars") and stats["bars"] == stats["expected"]
+        context[name] = dict(stats, ticker=symbol, source=source, start=start.isoformat(), end=end.isoformat(),
+                             attempts=attempts, coverage="complete" if stats.get("bars") and stats["bars"] == stats["expected"]
                              else "partial" if stats.get("bars") else "unavailable")
-        if ticker == symbol and context[name]["coverage"] == "complete":
+        if context[name]["coverage"] == "complete":
             levels.update({f"{name} {k}": stats[k] for k in ("open","high","low","close")})
+    if symbol == "SPX" and now < rth_bounds(day)[0]:
+        if not levels:
+            reference = prior_cash_reference(schwab, symbol, prior, now)
+            if reference:
+                context["Cash daily reference"] = reference
     return context, levels
 
 

@@ -321,3 +321,68 @@ def test_paper_session_review_reports_waits_with_no_trades(monkeypatch, tmp_path
     assert reports[0]["payload"]["SPY"]["paper"]=={}
     assert reports[0]["payload"]["SPX"]["coverage"].startswith("No eligible")
     assert not j.records("DESK","v3_feedback",scope=str(DAY))
+
+
+def test_paper_review_diagnostics_distinguish_fills_books_and_source_coverage(monkeypatch,tmp_path):
+    from paper_engine import PaperLedger
+    from v3_daily import paper_daily
+    from v3_feedback import research_aggregate
+    monkeypatch.setenv("QD_V3_OPENAI","false")
+    monkeypatch.setenv("QD_V3_ML","false")
+    j=Journal(tmp_path/"learning.sqlite",dsn="")
+    ledger=PaperLedger(j)
+    ledger.start(OPEN)
+    with j.connection() as db:
+        def save(ident,track,state,table="qd_paper_trade",**extra):
+            body=dict(id=ident,symbol="SPY",origin=OPEN.isoformat(),session=str(DAY),
+                      track=track,state=state,plan={},fills=[],**extra)
+            db.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?,?)",
+                       (ident,body["origin"],str(DAY),CLOSE.isoformat(),state,json.dumps(body)))
+        save("one","Standard 5m","OPEN",opened=OPEN.isoformat(),qty=2)
+        save("one","Adaptive Exit","OPEN","qd_exit_trial",opened=OPEN.isoformat(),qty=2)
+        save("two","Standard 5m","CLOSED",opened=OPEN.isoformat(),qty=1)
+        save("three","Standard 5m","SKIPPED",reason="Fill window elapsed · Dollar-risk, executable size or debit budget cannot cover a contract")
+        save("four","Standard 5m","UNRESOLVED",opened=OPEN.isoformat(),qty=1)
+        save("five","Standard 5m","PENDING")
+        save("six","Standard 5m","OPEN",opened=OPEN.isoformat(),qty=0)
+        save("seven","Standard 5m","OPEN",opened=(OPEN-timedelta(days=1)).isoformat(),qty=1)
+        save("eight","Standard 5m","SKIPPED",reason="private provider details")
+    for i,row in enumerate(fake_records(6)):
+        health=i>2
+        payload={**row["payload"], "blockers":["Directional options-flow confirmation.",
+                          "Two consecutive completed 5m options-flow intervals in the setup direction."]
+                 if not health else ["Waiting for a Tradytics quote from the setup candle close or later.",
+                                     "Waiting for a current Tradytics regular-session price.", "private provider details"]}
+        if i==0: payload["decision"]="ENTER LONG"
+        j.insert(row["id"],"SPY","v3_health" if health else "v3_scan",str(DAY),datetime.fromisoformat(row["origin"]),payload)
+    paper_daily(j,CLOSE+timedelta(minutes=16))
+    report=j.records("DESK","v3_report",scope=str(DAY))[0]["payload"]
+    b=report["SPY"]["paper"]
+    assert b["Standard 5m"]==dict(entries=3,open=1,closed=1,unresolved=1,net=0.,skipped=2,skip_reasons={
+        "Fill window elapsed: Risk, debit or sizing limit":1,"Other or unspecified":1})
+    assert b["Adaptive Exit"]["entries"]==1
+    counts=report["SPY"]["wait_observations"]
+    assert counts["directional_scans"]=={"observations":3,"non_entry":2,"categories":{"Directional options flow":2}}
+    assert counts["feed_health"]["categories"]=={"Quote did not reach setup candle":3,"Current underlying quote unavailable":3,"Other or unspecified":3}
+    # Data-quality findings flow to existing optional feedback, but no raw cause or inbound keys.
+    counts["feed_health"]["categories"]["private provider details"]=8
+    counts["feed_health"]["categories"]["Directional options flow"]="private provider details"
+    answer=research_aggregate(DAY,report)
+    assert "private provider details" not in json.dumps(answer)
+    assert answer["symbols"]["SPY"]["wait_observations"]["feed_health"]["categories"]["Quote did not reach setup candle"]==3
+
+    script = f"""
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from research_journal import Journal
+from v3_views import learning
+learning(SimpleNamespace(preview=False, journal=Journal({str(j.path)!r}, dsn=''), ticker='SPY', now=datetime.now(timezone.utc)))
+"""
+    at=AppTest.from_string(script).run()
+    assert not at.exception
+    assert any("Standard 5m paper book · 3 simulated entries" in m.value for m in at.markdown)
+    assert any("Adaptive Exit paper book · 1 simulated entry" in m.value for m in at.markdown)
+    assert any("2 non-entry observations out of 3 directional scan records" in c.value for c in at.caption)
+    assert any("3 non-entry observations out of 3 feed-health records" in c.value for c in at.caption)
+    assert any("Counts are not individual missed trades" in c.value for c in at.caption)
+    assert any("1 skipped: Fill window elapsed: Risk, debit or sizing limit" in m.value for m in at.markdown)
