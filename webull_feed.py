@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
-from futures_proxy import activity, choose_contract
+from futures_proxy import activity, choose_contract, footprint_points, merge_footprint
 from live_chain import contract_symbol, occ_info, unwrap
 from market_session import ET, rth_bounds, session_state
 from my_webull_adapter import WebullSDKAdapter, WebullSymbolUnavailable, category_for, normalize_candles, normalize_quote
@@ -95,13 +95,15 @@ class WebullFeedStore:
         self._adapter_lock = threading.Lock()
         self._lock = threading.RLock()
         self._closed = False
-        self._entries = {kind: OrderedDict() for kind in ("quote", "history", "options", "futures", "footprint")}
+        self._entries = {kind: OrderedDict() for kind in ("quote", "history", "options", "futures", "futures_footprint", "footprint")}
         self._category_hints = OrderedDict()
         self._pending = {kind: 0 for kind in self._entries}
         self._pools = {kind: ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"webull-{kind}")
                        for kind in self._entries}
         # Only the option worker accesses the discovery cache.
         self._contracts = OrderedDict()
+        # Prices discover one contract per root/session; footprint always uses that exact contract.
+        self._futures_contracts = OrderedDict()
 
     def _client(self):
         with self._adapter_lock:
@@ -208,8 +210,16 @@ class WebullFeedStore:
             return OPTION_REFRESH_SECONDS if opened else 60
         if kind == "footprint":
             return 20 if opened else 180
-        if kind == "futures":
-            return 65 if opened else 180
+        if kind in ("futures", "futures_footprint"):
+            if not opened:
+                return 180
+            points = snapshot.data.get("points", [])
+            last = time_or_none(points[-1].get("time")) if points else None
+            if not last:
+                return 15
+            # Refresh shortly after the next minute closes, not every 65 seconds
+            # (which drifts past the exact cash close). Retry an upstream lag.
+            return max(BAR_RETRY_SECONDS, (last + MINUTE - now).total_seconds() + 2)
         if kind == "quote":
             return self.quote_poll_seconds if opened else 30
         if not opened:
@@ -276,36 +286,67 @@ class WebullFeedStore:
             entry = self._entry("futures", key)
             if not (paused or self._closed or entry.feed.loading) and time.monotonic() >= entry.due:
                 self._schedule("futures", {key: entry}, self._read_futures, key)
-            return entry.feed
+            feed = entry.feed
+            if feed.error or not feed.snapshot or not feed.obj.get("contract"):
+                return feed
+            contract = feed.obj["contract"]
+            fp_key = (contract, str(day))
+            footprint = self._entry("futures_footprint", fp_key)
+            if (not (paused or self._closed or footprint.feed.loading) and
+                    time.monotonic() >= footprint.due):
+                self._schedule("futures_footprint", {fp_key: footprint}, self._read_futures_footprint, fp_key)
+            fp = footprint.feed
+            bars = feed.obj["points"]
+            points = merge_footprint(bars, fp.obj.get("points", [])) if not fp.error else bars
+            status = (fp.error.status if fp.error else "Aligned footprint available"
+                      if any(point["delta"] is not None for point in points) else
+                      "Waiting for aligned zero-delay footprint")
+            return replace(feed, snapshot=replace(feed.snapshot, data={
+                **feed.obj, "points": points, "footprint_status": status,
+            }))
 
     def _read_futures(self, key):
         root, day = key
         opened, closed = rth_bounds(day)
         now = datetime.now(UTC)
         client = self._client()
-        instruments = client.request("Futures contracts", client.data.instrument.get_futures_instrument,
-                                     self.budget, category="US_FUTURES", code=root, status="OC")
-        contract = choose_contract(records(instruments), root, day)
+        if not (contract := self._futures_contracts.get(key)):
+            instruments = client.request("Futures contracts", client.data.instrument.get_futures_instrument,
+                                         self.budget, category="US_FUTURES", code=root, status="OC")
+            contract = choose_contract(records(instruments), root, day)
+            self._futures_contracts[key] = contract
+            if len(self._futures_contracts) > 16:
+                self._futures_contracts.popitem(last=False)
         bars = client.request("Futures candles", client.data.futures_market_data.get_futures_history_bars,
                               self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
-                              count="420", real_time_required=False,
+                              count="420", real_time_required=True,
                               start_time=int(opened.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
-        footprint = None
-        try:
-            footprint = client.request("Futures footprint", client.data.futures_market_data.get_futures_footprint,
-                                       self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
-                                       count="420", real_time_required=False, trading_sessions="RTH")
-        except (DataError, BudgetPause):
-            pass
-        try:
-            points = activity(bars, footprint, contract, now, day)
-        except DataError:
-            if footprint is None:
-                raise
-            points = activity(bars, None, contract, now, day)
+        if not _symbol_in_payload(bars, contract):
+            raise DataError("Futures candles: the requested contract identity is unverified.")
+        # Use the request start, not receipt, to reject a forming minute even if
+        # the download crossed its close. Explicitly unclosed bars stay excluded.
+        points = activity(bars, None, contract, now, day)
         return {key: Snapshot({"contract": contract, "points": points},
-                              {"symbol": contract, "delay_minutes": reported_delay(bars, contract),
+                              {"symbol": contract, "delay_minutes": 0,
                                "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, datetime.now(UTC))}
+
+    def _read_futures_footprint(self, key):
+        contract, day = key
+        now = datetime.now(UTC)
+        client = self._client()
+        try:
+            payload = client.request("Futures footprint", client.data.futures_market_data.get_futures_footprint,
+                                     self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
+                                     count="420", real_time_required=False, trading_sessions="RTH")
+        except DataError as exc:
+            message = safe_error(exc)
+            if "HTTP 403" in message or "MARKET_DATA_NOT_SUBSCRIBED" in message:
+                return {key: FeedError("FOOTPRINT ACCESS DENIED", "Webull rejected the footprint request.", 300)}
+            raise
+        if not _symbol_in_payload(payload, contract) or reported_delay(payload, contract) != 0:
+            raise DataError("Futures footprint: contract or zero-delay entitlement unverified.")
+        points = footprint_points(payload, contract, now, day)
+        return {key: Snapshot({"points": points}, {"symbol": contract, "delay_minutes": 0}, datetime.now(UTC))}
 
     def _read_prices(self, kind, category, previous):
         client = self._client()

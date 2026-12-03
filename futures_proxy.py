@@ -1,12 +1,14 @@
 """Read-only ES/MES activity for SPX; futures prices never replace index prices."""
 from datetime import timedelta
+import re
 from data_utils import DataError, number, records, reported_delay, utc
 from market_session import rth_bounds
 
 
 def choose_contract(rows, root, day):
     choices = [r for r in rows if isinstance(r, dict) and r.get('code') == root
-               and str(r.get('symbol', '')).startswith(root) and r.get('status') == 'OC'
+               and re.fullmatch(re.escape(root) + r'[HMUZ][0-9]{1,2}', str(r.get('symbol', '')))
+               and r.get('status') == 'OC'
                and str(r.get('last_trading_date', '')) >= str(day)]
     if not choices:
         raise DataError(f'No active {root} contract returned by Webull')
@@ -28,25 +30,51 @@ def activity(bars_payload, footprint_payload, contract, now, day):
             continue
         prices[stamp] = {key: positive(row.get(key)) for key in ("open", "high", "low", "close")}
         bars[stamp] = number(row.get('volume'), 'futures contracts', minimum=0)
-    delta = {}
-    if footprint_payload is not None and reported_delay(footprint_payload, contract) == 0:
-        for row in records(footprint_payload, contract):
-            stamp = utc(row.get('time'))
-            if stamp not in bars or row.get('buy_total') is None or row.get('sell_total') is None:
+    points = [{'time': (stamp + timedelta(minutes=1)).isoformat(), 'volume': volume,
+               **prices[stamp], 'delta': None, 'cvd': None} for stamp, volume in sorted(bars.items())]
+    signed = footprint_points(footprint_payload, contract, now, day)
+    return merge_footprint(points, signed) if signed else points
+
+
+def footprint_points(payload, contract, now, day):
+    """Only finalized exact-session and explicitly zero-delay provider prints."""
+    bounds = rth_bounds(day)
+    if payload is None or not bounds or reported_delay(payload, contract) != 0:
+        return []
+    points = {}
+    duplicate = set()
+    for row in records(payload, contract):
+        try:
+            stamp = utc(row.get("time"))
+            if (stamp.second or stamp.microsecond or not bounds[0] <= stamp < bounds[1]
+                    or stamp + timedelta(minutes=1) > now or row.get("forming") or row.get("closed") is False
+                    or row.get("symbol", contract) != contract):
                 continue
-            buy, sell = number(row['buy_total'], 'buy contracts', minimum=0), number(row['sell_total'], 'sell contracts', minimum=0)
-            if buy + sell <= bars[stamp] * 1.1:
-                delta[stamp] = buy - sell
-    points, cumulative, previous = [], 0, None
-    for stamp, volume in sorted(bars.items()):
-        if stamp not in delta or (previous and stamp - previous != timedelta(minutes=1)):
+            buy = number(row.get("buy_total"), "buy contracts", minimum=0)
+            sell = number(row.get("sell_total"), "sell contracts", minimum=0)
+        except DataError:
+            continue
+        if stamp in points:
+            duplicate.add(stamp)
+        points[stamp] = dict(time=(stamp + timedelta(minutes=1)).isoformat(), delta=buy-sell, volume=buy+sell)
+    return [points[stamp] for stamp in sorted(points) if stamp not in duplicate]
+
+
+def merge_footprint(bars, signed):
+    """Never substitute unsigned volume, a different minute, or a different source."""
+    by_time = {point["time"]: point for point in signed}
+    result, cumulative, previous = [], 0, None
+    for bar in bars:
+        stamp = utc(bar["time"])
+        point = by_time.get(bar["time"])
+        delta = point["delta"] if point and point["volume"] <= bar["volume"] * 1.1 else None
+        if delta is None or (previous and stamp - previous != timedelta(minutes=1)):
             cumulative = 0
-        if stamp in delta:
-            cumulative += delta[stamp]
-        points.append({'time': (stamp + timedelta(minutes=1)).isoformat(), 'volume': volume,
-                       **prices[stamp], 'delta': delta.get(stamp), 'cvd': cumulative if stamp in delta else None})
+        if delta is not None:
+            cumulative += delta
+        result.append({**bar, "delta": delta, "cvd": cumulative if delta is not None else None})
         previous = stamp
-    return points
+    return result
 
 
 def price_confirmation(points, close, contract):

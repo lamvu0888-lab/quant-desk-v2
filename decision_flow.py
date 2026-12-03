@@ -113,14 +113,26 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     footprint_source = "Footprint unavailable"
     cvd_proxy = None
     cross_market = None
+    futures_status = {}
     if (ctx.ticker == "SPX" and ctx.webull_store and
             callable(getattr(ctx.webull_store, "futures_activity", None)) and minute_close and not ctx.paused):
         for root in ("ES", "MES"):
             feed = ctx.webull_store.futures_activity(root, ctx.now, ctx.session, paused=ctx.paused)
             if feed.error or not feed.snapshot or simulated_feed(feed) or feed_has_delay(feed) or feed.snapshot.meta.get("delay_minutes") != 0:
+                futures_status[root] = {
+                    "price": ("Webull rejected the candle request" if feed.error and "HTTP 403" in str(feed.error)
+                              else "Waiting for verified zero-delay Webull candles"),
+                    "footprint": "Waiting for a verified contract",
+                }
                 continue
+            aligned = price_confirmation(feed.obj.get("points", []), minute_close, feed.obj.get("contract"))
+            futures_status[root] = {
+                "price": "Aligned completed candles" if aligned else "Waiting for two matching completed futures candles",
+                "footprint": ("Webull denied footprint access" if feed.obj.get("footprint_status") == "FOOTPRINT ACCESS DENIED"
+                              else "Waiting for three matching finalized footprint minutes"),
+            }
             if not cross_market:
-                cross_market = price_confirmation(feed.obj.get("points", []), minute_close, feed.obj.get("contract"))
+                cross_market = aligned
             if not points and feed.obj.get("points"):
                 points = feed.obj["points"]
                 footprint_source = f"{root} footprint proxy"
@@ -148,7 +160,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     if future_proxy:
         leg = future_proxy["legs"][future_proxy["primary"]]
         change = leg.get("change_pct")
-        if change is not None:
+        if change is not None and cross_market is None:
             cross_market = {"symbol":leg["contract"], "at":leg["time"], "change_pct":change,
                             "direction":int(change > 0) - int(change < 0), "source":"Schwab",
                             "method":"sampled futures return", "shadow":True}
@@ -303,6 +315,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     if sig:
         if ctx.ticker == "SPX":
             sig["futures_cvd"] = future_proxy
+            sig["futures_feed_status"] = futures_status
             legs = (future_proxy or {}).get("legs", {})
             sig["features"].update(proxy_es=legs.get("ES", {}).get("imbalance"),
                                    proxy_mes=legs.get("MES", {}).get("imbalance"),
