@@ -131,15 +131,23 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
     return False
 
 
-def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False):
+def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
 
     candidates = []
     if ctx.has_webull_options:
-        feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,
-                                       **({"browse": True} if browse and ctx.ticker == "XSP" and not broker_only else {}))
+        can_browse = browse and ctx.ticker == "XSP" and not broker_only
+        if workspace and not broker_only:
+            quote = ctx.chart_quote
+            feed = ctx.webull_store.options(ctx.ticker, expiry, quote["price"] if quote else None,
+                                            ctx.now, paused=ctx.paused, browse=can_browse,
+                                            workspace_side=right)
+            label = "Webull"
+        else:
+            feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,
+                                           **({"browse": True} if can_browse else {}))
         feed = live_feed(feed)
         if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
             return feed, label

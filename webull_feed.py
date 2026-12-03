@@ -347,7 +347,7 @@ class WebullFeedStore:
                 result[ticker] = _error(exc)
         return result
 
-    def options(self, symbol, expiry, spot, now, *, paused=False, browse=False):
+    def options(self, symbol, expiry, spot, now, *, paused=False, browse=False, workspace_side=None):
         day = valid_date(expiry)
         bounds = rth_bounds(day) if day else None
         unanchored = spot is None
@@ -356,6 +356,9 @@ class WebullFeedStore:
             return Feed()
         # A display sample must never enter the spot-anchored cache used by analysis.
         key = (symbol, expiry, "browse") if unanchored else (symbol, expiry)
+        if not unanchored and workspace_side in ("call", "put"):
+            # UI-only expanded quotes never replace the existing trading/analysis sample.
+            key += ("workspace", workspace_side)
         with self._lock:
             entry = self._entry("options", key)
             if (not (paused or self._closed or entry.feed.loading) and self._pending["options"] < 2
@@ -450,22 +453,40 @@ class WebullFeedStore:
     def _read_options(self, key, spot, expires_at):
         symbol, expiry = key[:2]
         root = "SPXW" if symbol == "SPX" else symbol
-        contracts = self._discover(key, root, spot)
+        workspace_side = key[3] if len(key) == 4 and key[2] == "workspace" else None
+        contracts = self._discover(key[:2] if workspace_side else key, root, spot)
         # Without spot, show a bounded sample spread across listed strikes, not a synthetic ATM.
         selected = []
-        for right in ("call", "put"):
+        for right in (workspace_side,) if workspace_side else ("call", "put"):
             rows = [row for row in contracts.values() if row["type"] == right]
-            if spot is not None:
+            if workspace_side:
+                # Ten nearest distinct strikes on each side of spot, with exact ATM separate.
+                ordered = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["contract"]))
+                above = {row["strike"]: row for row in reversed(ordered) if row["strike"] > spot}
+                below = {row["strike"]: row for row in reversed(ordered) if row["strike"] < spot}
+                atm = next((row for row in ordered if row["strike"] == spot), None)
+                rows = ([above[strike] for strike in sorted(above)[:10]]
+                        + [below[strike] for strike in sorted(below, reverse=True)[:10]]
+                        + ([atm] if atm else []))
+            elif spot is not None:
                 rows = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["strike"]))[:10]
             else:
                 rows.sort(key=lambda row: (row["strike"], row["contract"]))
                 if len(rows) > 10:
                     rows = [rows[round(i * (len(rows)-1) / 9)] for i in range(10)]
             selected.extend(row["contract"] for row in rows)
-        raw = self._option_request("Option snapshots", self._client().data.option_market_data.get_option_snapshot,
-                                   category="US_OPTION", symbols=",".join(selected))
-        rows, _ = unwrap(raw)
+        rows, batch_delays = [], []
+        # Match the existing per-request maximum. Only an exact ATM can need a second batch.
+        for offset in range(0, len(selected), 20):
+            raw = self._option_request("Option snapshots", self._client().data.option_market_data.get_option_snapshot,
+                                       category="US_OPTION", symbols=",".join(selected[offset:offset + 20]))
+            batch, _ = unwrap(raw)
+            rows.extend(batch)
+            batch_delays.append(reported_delay(raw))
         received = datetime.now(UTC)
+        delay = max((item for item in batch_delays if item is not None), default=None)
+        if delay == 0 and None in batch_delays:
+            delay = None
         parsed = {}
         for row in rows:
             if not isinstance(row, dict):
@@ -485,7 +506,7 @@ class WebullFeedStore:
                             "updated_at": stamp.isoformat() if stamp else None,
                             "delay_minutes": reported_delay(row, code)}
         meta = {"symbol": symbol, "root": root, "expiry": expiry, "discovered": len(contracts),
-                "requested": len(selected), "source": "Webull", "delay_minutes": reported_delay(raw),
+                "requested": len(selected), "source": "Webull", "delay_minutes": delay,
                 "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}
         if spot is None:
             meta["coverage_note"] = ("Without an XSP index quote, Webull shows a sample of up to "

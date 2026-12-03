@@ -137,3 +137,46 @@ def test_all_modules_have_no_order_submission():
         source=(root/name).read_text()
         for forbidden in ('place_order(', 'submit_order(', 'get_trade_token(', 'cancel_order(', 'TradeClient('):
             assert forbidden not in source
+
+
+@pytest.mark.parametrize("root, symbol", [("SPXW", "SPX"), ("XSP", "XSP")])
+@pytest.mark.parametrize("right", ["call", "put"])
+def test_workspace_option_sample_is_balanced_and_does_not_expand_trading_sample(root, symbol, right):
+    from types import SimpleNamespace
+    from webull_feed import WebullFeedStore
+
+    expiry = "2026-11-03"
+    contracts = {}
+    for strike in range(85, 116):
+        for kind in ("call", "put"):
+            code = f"{root}261103{kind[0].upper()}{strike * 1000:08d}"
+            contracts[code] = {"contract": code, "type": kind, "strike": strike}
+    requests = []
+    def get_snapshots(label, method, **params):
+        codes = params["symbols"].split(",")
+        requests.append(codes)
+        return {"result": [{"symbol": code, "quote_time": NOW.isoformat(), "ask": 1,
+                            "bid": .99, "delay_minutes": 0} for code in codes], "delay_minutes": 0}
+
+    store = SimpleNamespace(_discover=Mock(return_value=contracts),
+                            _client=lambda: SimpleNamespace(data=SimpleNamespace(
+                                option_market_data=SimpleNamespace(get_option_snapshot=object()))),
+                            _option_request=get_snapshots, settings=SimpleNamespace(endpoint="api.webull.com"))
+    key = (symbol, expiry)
+    workspace_key = key + ("workspace", right)
+    detailed = WebullFeedStore._read_options(store, workspace_key, 100, NOW)[workspace_key]
+    store._discover.assert_called_once_with(key, root, 100)
+    assert [len(batch) for batch in requests] == [20, 1]
+    assert {row["strike"] for row in detailed.data} == set(range(90, 111))
+    assert {row["type"] for row in detailed.data} == {right}
+    assert detailed.meta["requested"] == 21
+
+    requests.clear()
+    no_exact_atm = WebullFeedStore._read_options(store, workspace_key, 100.1, NOW)[workspace_key]
+    assert [len(batch) for batch in requests] == [20]
+    assert {row["strike"] for row in no_exact_atm.data} == set(range(91, 111))
+
+    requests.clear()
+    default = WebullFeedStore._read_options(store, key, 100, NOW)[key]
+    assert [len(batch) for batch in requests] == [20]
+    assert sum(row["type"] == right for row in default.data) == 10
