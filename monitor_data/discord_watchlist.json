@@ -5,5 +5,19 @@
     "QQQ"
   ],
   "enabled": true,
-  "interval_seconds": 30
+  "interval_seconds": 30,
+  "features": {
+    "SPY": [
+      "monitor",
+      "paper"
+    ],
+    "SPX": [
+      "monitor",
+      "paper"
+    ],
+    "QQQ": [
+      "monitor",
+      "paper"
+    ]
+  }
 }
