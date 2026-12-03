@@ -560,6 +560,8 @@ def price_panel(ctx, read):
         levels_by_close = intraday_levels(candles, ctx.session, ctx.now) if OPENING in studies or ANCHOR in studies else {}
         from contract_plan_view import pinned_positions
         paper_positions = pinned_positions(ctx, all_tracks=True) if not daily and not ctx.preview else ()
+        if paper_positions is None:
+            st.caption("Paper position markers unavailable from this journal.")
         kli_zones = []
         if show_kli and not daily and read["bars_ready"] and rows:
             from kli_levels import discover_levels
@@ -567,7 +569,7 @@ def price_panel(ctx, read):
         fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies, kli_zones=kli_zones,
                             oscillator=oscillator, levels_by_close=levels_by_close, chart_type=chart_type,
                             five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
-                            overlays=overlays and not daily, orders=marks, order_labels=labels, paper_positions=paper_positions,
+                            overlays=overlays and not daily, orders=marks, order_labels=labels, paper_positions=paper_positions or (),
                             quote=ctx.chart_quote if not daily else None, show_ema=show_ema) if rows else None)
         if not daily:
             chart_quote_caption(ctx)
@@ -1449,6 +1451,13 @@ def movement_page(ctx):
     nav_button("Open Trade Plan", "Trade Plan", "movement_open_trade")
 
 
+def trade_movement_review(ctx):
+    with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:
+        if review.open:
+            from v3_views import trade_learning_evidence
+            trade_learning_evidence(ctx)
+
+
 def trade_plan(ctx):
     import sqlite3
     import psycopg
@@ -1462,8 +1471,18 @@ def trade_plan(ctx):
     from movement_command import confirmed_direction
     from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
 
-    read = read_workspace(ctx)
     positions = pinned_positions(ctx, all_tracks=True)
+    if positions is None:
+        with st.container(border=True):
+            st.subheader("Current Trade Plan")
+            st.caption(f"{ctx.ticker} · {ctx.price_provider} · Paper only")
+            st.markdown("**WAIT** · Paper position status unavailable")
+            st.write("No new strategy is shown until this dashboard can check for open paper positions.")
+            st.link_button("Open Paper Trading ledger", "https://quant-desk-v2-lxhzdtkhkjjz2zcpitzb65.streamlit.app/")
+        trade_movement_review(ctx)
+        return
+
+    read = read_workspace(ctx)
     mode = configured_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
     record_browser_transition(ctx, decision)
@@ -1524,10 +1543,7 @@ def trade_plan(ctx):
                 if decision.get("v3_input_issue"):
                     st.caption(decision["v3_input_issue"])
                 nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
-                with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:
-                    if review.open:
-                        from v3_views import trade_learning_evidence
-                        trade_learning_evidence(ctx)
+                trade_movement_review(ctx)
             elif view == ABC:
                 from gemini_views import scenario_panel
                 scenario_panel(ctx, decision, read)

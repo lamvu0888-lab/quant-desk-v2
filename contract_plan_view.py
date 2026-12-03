@@ -1,11 +1,15 @@
 """Read-only presentation of a timestamped Trade Plan contract recommendation."""
+import logging
 import sqlite3
+from functools import lru_cache
 
 import psycopg
 import streamlit as st
 
 from terminal_data import eastern_display, et_time, numeric, time_or_none
 from terminal_style import kpis
+
+LOG = logging.getLogger(__name__)
 
 RANK_LABELS = {"risk_adjusted": "Risk adjusted", "net_profit": "Expected net profit",
                "probability": "Validated cohort probability", "net_return": "Expected net return",
@@ -40,19 +44,31 @@ def number(value, digits=2):
     return "Unavailable" if value is None else f"{value:.{digits}f}"
 
 
+@lru_cache(maxsize=16)
+def _log_position_read_failure(category, code):
+    # Auto-refresh should not flood logs during a persistent failure.
+    LOG.warning("Paper position lookup failed (%s; code=%s)", category, code)
+
+
 def pinned_positions(ctx, *, all_tracks=False):
-    """Read the actual baseline paper ledger without initializing it or changing its state."""
+    """Read open paper positions. None means the result could not be verified."""
     from gemini_advisor import BASELINE
     from paper_engine import PaperLedger
-    if ctx.preview or not ctx.journal:
+    if ctx.preview:
         return []
+    if not ctx.journal:
+        return None
     ledger = PaperLedger(ctx.journal)
     try:
         with ctx.journal.connection() as db:
             rows = ledger.rows(db, "WHERE state='OPEN'")
-    except (sqlite3.Error, psycopg.Error, OSError):
-        st.caption("Paper position status unavailable from this journal.")
-        return []
+        if any(not isinstance(row, dict) or not row.get("symbol") for row in rows):
+            raise ValueError("Invalid position record")
+    except (sqlite3.Error, psycopg.Error, OSError, ValueError) as error:
+        # Never log a connection string, an exception message, or ledger data.
+        _log_position_read_failure(type(error).__name__,
+                                   getattr(error, "sqlstate", None) or getattr(error, "sqlite_errorname", None) or "unavailable")
+        return None
     return [row for row in rows if row.get("symbol") == ctx.ticker and (all_tracks or row.get("track", BASELINE) == BASELINE)]
 
 
