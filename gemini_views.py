@@ -6,7 +6,7 @@ import streamlit as st
 
 from gemini_advisor import AdvisorQueue, BASELINE, SHADOW
 from market_session import ET, session_state
-from terminal_data import eastern_display, et_time
+from terminal_data import eastern_display, et_time, time_or_none
 
 
 @st.cache_data(ttl=10, max_entries=80, show_spinner=False)
@@ -17,8 +17,49 @@ def session_view(symbol, day, identity, _journal):
         versions = jobs.run(db,"SELECT id,state,input,result FROM qd_gemini_job WHERE kind='plan' AND symbol=? AND session=? ORDER BY created DESC",symbol,day).fetchall()
     scans = _journal.records(symbol, "gemini_scan", scope=day, limit=60)
     gates = _journal.records(symbol, "abc_plan_gate", scope=day, limit=2)
-    futures = _journal.records("SPX", "abc_futures_reference", scope=day, limit=1) if symbol == "SPX" else []
-    return daily, scans, versions, gates, (futures[0]["payload"] if futures else None)
+    kind = "abc_futures_reference" if symbol == "SPX" else "abc_etf_reference"
+    refs = _journal.records(symbol,kind,scope=day,limit=4)
+    return daily, scans, versions, gates, [r["payload"] for r in refs]
+
+
+def _frame_summary(data, frame):
+    view = (data or {}).get("frames",{}).get(frame,{})
+    if not view.get("last_close"):
+        return ""
+    granularity = view.get("input_granularity") or data.get("input_granularity","")
+    return (f"{frame}: {view['last_direction'].lower()} at {et_time(view['last_close'])} "
+            f"({view['bars']}/{view['expected']} complete, from {granularity} data)")
+
+
+def _frame_notes(label, minute=None, coarse=None):
+    notes = []
+    for frame in ("3m","5m","1h"):
+        # Different intervals can legitimately close at different times. Prefer the
+        # latest verified candle for each interval; never stitch the candle inputs.
+        candidates = [x for x in (minute,coarse) if _frame_summary(x,frame)]
+        if candidates:
+            picked = max(candidates,key=lambda x:time_or_none(x["frames"][frame]["last_close"]))
+            notes.append(_frame_summary(picked,frame))
+        else:
+            options = [(x or {}).get("frames",{}).get(frame,{}) for x in (minute,coarse)]
+            partial = max((x for x in options if x.get("expected")), default={}, key=lambda x:x.get("bars",0))
+            notes.append(f"{frame}: latest incomplete ({partial['bars']}/{partial['expected']} complete)"
+                         if partial.get("bars") else f"{frame}: unavailable")
+    st.caption(f"{label} · " + " · ".join(notes))
+
+
+def _etf_reference(symbol, ref, saved):
+    if not ref and not any(saved.get(k,{}).get("timeframes") for k in ("OVN","PRE")):
+        return
+    st.caption(f"{symbol} broker context only. Candle direction is not an entry signal. "
+               "Overnight (8 p.m.–4 a.m. ET) and premarket (from 4 a.m. ET) are separate."
+               + (f" Last worker check: {et_time(ref['observed_at'])}." if ref and ref.get("observed_at") else ""))
+    for window,label in (("OVN","Overnight"),("PRE","Premarket")):
+        live = (ref or {}).get("windows",{}).get(window,{})
+        previous = saved.get(window,{})
+        _frame_notes(label, live, previous.get("timeframes"))
+        if live.get("reason"):
+            st.caption(f"{label} minute check: {live['reason']}.")
 
 
 def _futures_reference(ref):
@@ -30,6 +71,8 @@ def _futures_reference(ref):
     st.caption(f"Overnight futures context only · {ref['ticker']} · {ref['bars']}/{ref['expected']} completed 5m bars "
                f"through {et_time(ref['end'])} · low {ref['low']:,.2f}, high {ref['high']:,.2f}, "
                f"last {ref['close']:,.2f}. These are not SPX prices or entry signals.")
+    if ref.get("timeframes"):
+        _frame_notes("Futures overnight, from 6 p.m. ET",ref["timeframes"])
 
 
 def _gate_panel(gates, symbol):
@@ -61,7 +104,7 @@ def scenario_panel(ctx, plan=None, read=None):
             identity = hashlib.sha256(f"{ctx.journal.dsn}\0{ctx.journal.path}".encode()).hexdigest()
             at = getattr(ctx,"now",None)
             day = at.astimezone(ET).date() if at and session_state(at)["status"] == "PREMARKET" else ctx.session
-            daily, scans, versions, gates, futures = session_view(ctx.ticker, str(day), identity, ctx.journal)
+            daily, scans, versions, gates, references = session_view(ctx.ticker, str(day), identity, ctx.journal)
         except Exception:
             st.caption("AI planning journal unavailable. Check the workers’ setup and the dashboard’s read access.")
             return
@@ -110,8 +153,15 @@ def scenario_panel(ctx, plan=None, read=None):
                 _gate_panel(gates, ctx.ticker)
             else:
                 st.caption("No worker diagnostic recorded for this session. The exact reason is unknown.")
-        if ctx.ticker == "SPX" and futures:
-            _futures_reference(futures)
+        if ctx.ticker == "SPX" and references:
+            latest = references[0]
+            verified = next((r for r in references if r.get("coverage")=="complete"),latest)
+            _futures_reference(verified)
+            if verified is not latest:
+                st.caption("The latest futures check was incomplete. The earlier verified window is shown.")
+        elif ctx.ticker in ("SPY","QQQ"):
+            _etf_reference(ctx.ticker, references[0] if references else None,
+                           (daily or {}).get("input",{}).get("sessions",{}))
         if scans:
             items = []
             for row in scans:

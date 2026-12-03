@@ -8,7 +8,7 @@ from data_utils import utc
 from decision_engine import ENTRY_STATES, MIN_REWARD_R
 from decision_flow import apply_model_gate, model_summary
 from desk_analytics import FIVE_MINUTES, MINUTE, candles_on
-from gemini_sessions import session_context, revision_reason, summarize, review_window, overnight_context
+from gemini_sessions import session_context, revision_reason, summarize, review_window, overnight_context, etf_context, ETF_SYMBOLS
 from gemini_advisor import FLOW_CHOICES, SHADOW, AdvisorQueue, evidence, packed, unpack_plan
 from v3_provenance import display_plan, live_record
 from market_session import ET, calendar, rth_bounds, session_state
@@ -154,8 +154,12 @@ class ScenarioMonitor:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-scan")
         self.pending = {}
-        self._futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="abc-reference")
+        self._futures_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="abc-reference")
         self._futures_task = self._futures_key = self._latest_future = None
+        self._etf_task = self._etf_key = None
+        self._contracts = (None, {})
+        self._etf_carried = (None, {})
+        self._latest_etf = {}
 
     def planner_wait(self, symbol, day, phase, now, reason, **evidence):
         """Latest sanitized gate per symbol/day/phase; not a job, plan or paper candidate."""
@@ -193,33 +197,90 @@ class ScenarioMonitor:
             self.pending[symbol] = self.pool.submit(self.record, plan, read, now, ctx)
 
     def _reference(self, now, day):
-        result = overnight_context(now, self.providers[0])
-        result["observed_at"] = self.clock().isoformat()
-        # Independent observation, never a plan/entry or a dependency of the paid queue.
+        if self._contracts[0] != day:
+            self._contracts = (day,{})
+        result = overnight_context(now,self.providers[0],contracts=self._contracts[1])
+        seen = self.clock()
+        result["observed_at"] = seen.isoformat()
         self.journal.insert("abc-futures:"+now.replace(second=0,microsecond=0).isoformat(),
-                            "SPX", "abc_futures_reference", day, now, result)
-        self._latest_future = (day, result)
+                            "SPX","abc_futures_reference",day,seen,result)
+        if result.get("coverage") == "complete":
+            self._latest_future = (day,result)
         return result
+
+    def _etf_reference(self, now, day, symbols):
+        if self._etf_carried[0] != day:
+            self._etf_carried = (day,{})
+        carried = self._etf_carried[1]
+        results = etf_context(now,self.providers[0],symbols,carried=carried)
+        seen = self.clock()
+        for symbol, result in results.items():
+            result["observed_at"] = seen.isoformat()
+            ovn = result["windows"].get("OVN")
+            if ovn and ovn.get("source_bars"):
+                carried[symbol] = ovn
+            self.journal.insert("abc-etf:"+symbol+":"+now.replace(second=0,microsecond=0).isoformat(),
+                                symbol,"abc_etf_reference",day,seen,result)
+            self._latest_etf[symbol] = (day,result)
+        return results
+
+    def prewarm(self, symbols, now):
+        day = now.astimezone(ET).date()
+        bounds = rth_bounds(day)
+        if not self.providers[0] or not bounds or not bounds[0]-timedelta(minutes=35) <= now < bounds[0]:
+            return
+        # Bounded broker-only context, independent from the cash plan and its paid inference.
+        bucket = (day,(now-(bounds[0]-timedelta(minutes=35)))//timedelta(minutes=10))
+        for prefix, tickers, target in (
+            ("_futures", tuple(s for s in symbols if s=="SPX"), self._reference),
+            ("_etf", tuple(s for s in symbols if s in ETF_SYMBOLS), self._etf_reference),
+        ):
+            task = getattr(self,prefix+"_task")
+            if task and task.done():
+                try:
+                    task.result()
+                except Exception as exc:
+                    print(f"ABC optional broker context unavailable ({type(exc).__name__}).",flush=True)
+                task = None
+                setattr(self,prefix+"_task",None)
+            if tickers and task is None and bucket != getattr(self,prefix+"_key"):
+                setattr(self,prefix+"_key",bucket)
+                args = (now,str(day)) if prefix == "_futures" else (now,str(day),tickers)
+                setattr(self,prefix+"_task",self._futures_pool.submit(target,*args))
 
     def premarket(self, symbols, now):
         day = now.astimezone(ET).date()
-        if now < rth_bounds(day)[0] - timedelta(minutes=30):
+        bounds = rth_bounds(day)
+        if not bounds or not bounds[0]-timedelta(minutes=30) <= now < bounds[0]:
             return
-        if self.providers[0] and "SPX" in symbols:
-            bucket = (day, now.hour, now.minute // 5)
-            if self._futures_task and self._futures_task.done():
-                try:
-                    self._futures_task.result()
-                except Exception as exc:
-                    print(f"SPX overnight reference unavailable ({type(exc).__name__}).", flush=True)
-                self._futures_task = None
-            if self._futures_task is None and bucket != self._futures_key:
-                self._futures_key = bucket
-                self._futures_task = self._futures_pool.submit(self._reference, now, str(day))
+        self.prewarm(symbols,now)
+        self.drain()
         for symbol in symbols:
-            if now >= self.next_pre.get(symbol, now) and (symbol not in self.pending or self.pending[symbol].done()):
+            if now >= self.next_pre.get(symbol, now) and symbol not in self.pending:
                 self.next_pre[symbol] = now + timedelta(minutes=2)
-                self.pending[symbol] = self.pool.submit(self.draft, symbol, str(day), now)
+                self.pending[symbol] = self.pool.submit(self.draft,symbol,str(day),now)
+
+    def _attach_reference(self, context, symbol, day, now, previous=None):
+        """Only use already-observed, same-session context. Never wait for it or amend levels."""
+        old = self._latest_future if symbol == "SPX" else self._latest_etf.get(symbol)
+        key = "Overnight futures reference" if symbol == "SPX" else "Extended-hours ETF reference"
+        options = (old[1] if old and old[0]==str(day) else None,(previous or {}).get(key))
+        for ref in options:
+            if not ref or ref.get("reference_only") is not True:
+                continue
+            seen = time_or_none(ref.get("observed_at"))
+            if not seen or seen>now or seen.astimezone(ET).date().isoformat()!=str(day):
+                continue
+            windows = [ref] if symbol=="SPX" else list(ref.get("windows",{}).values())
+            ends = [time_or_none(x.get("as_of") or x.get("end")) for x in windows]
+            if not ends or any(t is None or t>seen or t.astimezone(ET).date().isoformat()!=str(day) for t in ends):
+                continue
+            if symbol=="SPX" and ref.get("coverage")!="complete":
+                continue
+            if symbol!="SPX" and not any("frames" in w for w in windows):
+                continue
+            context[key] = ref
+            break
 
     def draft(self, symbol, day, now):
         with self.journal.connection() as db:
@@ -231,13 +292,7 @@ class ScenarioMonitor:
         except Exception:
             self.planner_wait(symbol, day, "Premarket", now, "Unable to validate the prior session or price history.")
             raise
-        if symbol == "SPX":
-            # Futures are optional; take only an already-finished observation at/before the plan clock.
-            observed = self._latest_future
-            ref = observed[1] if observed and observed[0] == day else None
-            if (ref and ref.get("coverage") == "complete" and time_or_none(ref.get("end"))
-                    and time_or_none(ref.get("observed_at")) and utc(ref["end"]) <= utc(ref["observed_at"]) <= now):
-                context["Overnight futures reference"] = ref
+        self._attach_reference(context,symbol,day,now)
         spot = levels.get("PRE close") or levels.get("RTH close")
         if spot and len(set(levels.values())) >= 3:
             snap = dict(session=day,symbol=symbol,as_of=now.isoformat(),spot=spot,levels=levels,
@@ -319,10 +374,12 @@ class ScenarioMonitor:
                           "charm_shares_per_day", "delta_shares", "levels")
                 snapshot["dealer_positioning"] = {key: dealer[key] for key in fields if dealer.get(key) is not None}
                 break
-        sessions = (daily or {}).get("input",{}).get("sessions",{})
+        previous_sessions = (daily or {}).get("input",{}).get("sessions",{})
+        sessions = dict(previous_sessions)
         if any(self.providers) and (not sessions or stage == "Opening range"):
             sessions, anchors = session_context(symbol,now,*self.providers)
             snapshot["levels"].update(anchors)
+        self._attach_reference(sessions,symbol,session,now,previous=previous_sessions)
         if checkpoint and not daily:
             stage, reason = checkpoint, f"First usable snapshot in the {checkpoint.lower()} window"
         snapshot.update(stage=stage, reason=reason, market=market, sessions=sessions,

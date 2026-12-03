@@ -79,7 +79,7 @@ def run_worker(once=False):
             ledger.start(clock())
             print("Paper worker connected to the Trade Plan journal.", flush=True)
             if research_pool:
-                from paper_abc_scheduler import planning_window, scan_plans
+                from paper_abc_scheduler import context_window, scan_plans
                 from v3_daily import paper_daily
                 preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                               "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
@@ -91,7 +91,7 @@ def run_worker(once=False):
                 else:
                     try:
                         from gemini_strategy import ScenarioMonitor
-                        from paper_abc_scheduler import SYMBOLS, planning_window, scan_plans
+                        from paper_abc_scheduler import SYMBOLS, context_window, scan_plans
                         preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                                       "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                         scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
@@ -152,7 +152,7 @@ def run_worker(once=False):
                     next_research = time.monotonic() + 120
                     research = research_pool.submit(paper_daily, journal, now)
                 if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
-                        and (session_state(now)["status"] == "OPEN" or scheduler and planning_window(now))):
+                        and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now))):
                     if scan_task is not None and scan_task.exception() is not None:
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60

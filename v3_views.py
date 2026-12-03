@@ -122,11 +122,35 @@ def learning(ctx):
                 training = results.get("learning",{})
                 if training:
                     st.caption(f"Ranking validation · {training.get('sessions',0)} sessions · {training.get('independent_origins',0)} nonoverlapping opportunities.")
+    with st.expander("Automatic forward learning", expanded=False):
+        training = ctx.journal.records("DESK", "v3_forward_shadow", limit=5)
+        saved = next(((r["scope"], r["payload"][ctx.ticker]) for r in training
+                      if ctx.ticker in r["payload"]), None)
+        if saved:
+            day, result = saved
+            st.write(f"{ctx.ticker} · {day} ET · {result['status']}")
+            if "test_start" in result:
+                st.caption(f"Frozen at {et_time(result.get('frozen_at'))} · "
+                           f"test {result['test_start']} through {result['test_end']} ET · "
+                           f"{result['session_coverage']}/{result['minimum_sessions']} sessions · "
+                           f"{result['matched_windows']} nonoverlapping windows.")
+            elif "development" in result:
+                dev = result["development"]
+                st.caption(f"Development evidence: {dev['sessions']}/{result['minimum_sessions']} sessions "
+                           f"and {dev['windows']}/{result['minimum_windows']} nonoverlapping windows.")
+            if "paired_interval95" in result:
+                low, high = result["paired_interval95"]
+                st.caption(f"Five-minute directional F1 · current {result['baseline_f1']:.1%}, "
+                           f"test {result['candidate_f1']:.1%} · paired interval {low:+.1%} to {high:+.1%}.")
+        else:
+            st.caption("No forward test recorded for this ticker. Needs worker learning and ticker research access.")
+        st.caption("Only unseen sessions are used to judge frozen candidates. Price outcomes, not option fills or profits. "
+                   "Nothing is applied to entries, sizing or risk.")
     with st.expander("Independent price events"):
         for row in ctx.journal.records(ctx.ticker,"v3_events",limit=3):
             st.write(row["scope"])
             st.dataframe(eastern_display(row["payload"].get("events",[])),hide_index=True)
-    for stage,label in (("report","Session coverage and outcomes"),("training","Challenger validation"),("feedback","OpenAI research proposals"),("replay","Proposal replay"),("discord","Daily summary delivery")):
+    for stage,label in (("report","Session coverage and outcomes"),("training","Rolling challenger diagnostics"),("feedback","OpenAI research proposals"),("replay","Retrospective proposal replay"),("discord","Daily summary delivery")):
         recent = reports if stage=="report" else ctx.journal.records("DESK","v3_"+stage,limit=5)
         with st.expander(label):
             if not recent:st.caption("No completed run in this journal.")

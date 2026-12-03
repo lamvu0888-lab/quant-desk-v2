@@ -112,6 +112,10 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
     if not symbols:
         return
     if not (paper_review or enabled("RECORD")): return
+    # Dedicated local-only evaluator; this does not enable the general trainer or optional paid review.
+    shadow_symbols = tuple(s for s in symbols if s in permissions.get("ml", ()))
+    # The hosted Paper worker only starts paper_daily with a shared PostgreSQL journal.
+    shadow_on = (paper_review and os.getenv("QD_V3_FORWARD_SHADOW","true").strip().lower() in ("true","yes","1"))
     day=active_session(now)
     days=calendar().sessions_in_range(calendar().session_offset(day.isoformat(),-2),day.isoformat())
     for session in days:
@@ -120,8 +124,9 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
         if elapsed<15:continue
         scope=str(d)
         mode = active_mode()
-        for stage,delay in (("report",15),("training",30),("feedback",45),("replay",60),("discord",65)):
+        for stage,delay in (("report",15),("forward_shadow",30),("training",30),("feedback",45),("replay",60),("discord",65)):
             if elapsed<delay or not enabled("ML") and stage=="training" or not enabled("OPENAI") and stage in ("feedback","replay"):continue
+            if stage=="forward_shadow" and (d!=day or not shadow_symbols or not shadow_on):continue
             if stage=="feedback" and not set(symbols).intersection(permissions["ai"]):continue
             if stage=="discord" and (not enabled("DISCORD_REPORT") or not webhook or not permissions["discord"]):continue
             if stage in ("feedback","discord") and d!=day:continue
@@ -175,6 +180,13 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                     value[s]=benchmark(labels)
                     value[s]["threshold_search"]=threshold_search(labels)
                     if enabled("ONLINE"):value[s]["online"]=delayed_online(labels)
+            elif stage=="forward_shadow":
+                # Paper-only after close, with no calls, writes to trade settings, or historical trial starts.
+                from v3_forward_shadow import track
+                value = {}
+                for s in shadow_symbols:
+                    labels = matured(training_records(journal,s,scope,limit=16000))
+                    value[s] = track(journal,s,labels,scope,now,VERSION,mode)
             elif stage=="feedback":
                 reports=journal.records("DESK","v3_report",scope=scope,limit=1)
                 if not reports:continue

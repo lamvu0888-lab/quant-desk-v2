@@ -28,6 +28,13 @@ def planning_window(now):
     return None
 
 
+def context_window(now):
+    if session_state(now)["status"] != "PREMARKET":
+        return False
+    bounds = rth_bounds(now.astimezone(ET).date())
+    return bool(bounds and bounds[0]-timedelta(minutes=35) <= now < bounds[0])
+
+
 def history_symbols(journal):
     rows = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
     allowed = rows[0]["payload"].get("history", ()) if rows else SYMBOLS
@@ -99,6 +106,9 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     if window == "PREMARKET":
         if scenarios:
             scenarios.premarket(SYMBOLS, now)
+        return
+    if scenarios is not None and context_window(now):
+        scenarios.prewarm(SYMBOLS,now)
         return
     if session_state(now)["status"] != "OPEN" or not (window == "OPEN" or review_journal is not None):
         return
