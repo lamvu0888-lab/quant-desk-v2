@@ -1,16 +1,19 @@
 """Movement, research and contract workspaces. Read-only in Streamlit."""
+from collections import Counter
 from datetime import timedelta
+import hashlib
 
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 
-from market_session import ET, calendar, rth_bounds
+from market_session import ET, active_session, calendar, rth_bounds
 from option_quotes import option_rows, quote_status
-from terminal_data import eastern_display, positive
+from terminal_data import eastern_display, et_time, positive, time_or_none
 from terminal_style import style_chart
 from v3_options import YEAR, contract_spec, greeks, scenario, timeline
 from v3_provenance import display_only
+from session_diagnostics import public_wait_counts, reason_category
 
 
 def movement_panel(ctx, plan, read=None):
@@ -42,6 +45,127 @@ def detector_comparison(reports, ticker, horizon):
     return {"session":report["scope"], "config":report["payload"].get("research_config") or {},
             "scans":ticker_report.get("recorded", 0),
             "comparable":comparable, "directional":directional, "ambiguous":counts.get("ambiguous", 0), "rows":rows}
+
+
+def _forward_summary(ticker, day, result):
+    st.write(f"{ticker} · {day} ET · {result['status']}")
+    if "test_start" in result:
+        st.caption(f"Frozen at {et_time(result.get('frozen_at'))} · "
+                   f"test {result['test_start']} through {result['test_end']} ET · "
+                   f"{result['session_coverage']}/{result['minimum_sessions']} sessions · "
+                   f"{result['matched_windows']} nonoverlapping windows.")
+    elif "development" in result:
+        dev = result["development"]
+        st.caption(f"Development evidence: {dev['sessions']}/{result['minimum_sessions']} sessions "
+                   f"and {dev['windows']}/{result['minimum_windows']} nonoverlapping windows.")
+    if "paired_interval95" in result:
+        low, high = result["paired_interval95"]
+        st.caption(f"Five-minute directional F1 · current {result['baseline_f1']:.1%}, "
+                   f"test {result['candidate_f1']:.1%} · paired interval {low:+.1%} to {high:+.1%}.")
+
+
+def completed_review_day(now):
+    """For an active session, use the preceding closed day, not a partial replay."""
+    day = active_session(now)
+    return str(calendar().previous_session(str(day)).date() if now < rth_bounds(day)[1] else day)
+
+
+@st.cache_data(ttl=45, max_entries=32, show_spinner=False)
+def _trade_learning_rows(ticker, day, identity, _journal):
+    out = {}
+    for symbol, kind in (("DESK","v3_report"), (ticker,"v3_events"), ("DESK","v3_forward_shadow")):
+        rows = _journal.records(symbol,kind,scope=day,limit=1)
+        if rows:
+            row = rows[0]
+            if row.get("scope") == day and not display_only(row) and not display_only(row.get("payload")):
+                out[kind] = row
+    return out
+
+
+def trade_learning_evidence(ctx):
+    """Read-only: replayed price events, stored feed quality, and simulated fills remain distinct."""
+    if ctx.preview or not ctx.journal:
+        st.caption("Live worker history is required to see this review.")
+        return
+    from early_flow import STANDARD
+    day = completed_review_day(ctx.now)
+    journal = ctx.journal
+    identity = hashlib.sha256(f"{journal.dsn}\0{journal.path}".encode()).hexdigest()
+    try:
+        observations = _trade_learning_rows(ctx.ticker,day,identity,journal)
+    except Exception:
+        st.caption("The worker journal could not be read.")
+        return
+    opened, closed = rth_bounds(day)
+    def payload(kind):
+        row = observations.get(kind,{})
+        stamp = time_or_none(row.get("origin"))
+        return row.get("payload",{}) if stamp and closed <= stamp <= ctx.now else {}
+    def ticker_payload(kind):
+        data = payload(kind).get(ctx.ticker,{})
+        return data if not display_only(data) else {}
+    st.caption(f"{ctx.ticker} · {day} ET · latest completed regular session")
+    st.caption("Movement can warn after seven completed 1-minute cash bars. Both Standard and Early "
+               "paper entry paths need at least ten contiguous 5-minute cash bars, normally 10:20 a.m. ET "
+               "at the earliest. Other entry checks can require a longer wait.")
+    report = ticker_payload("v3_report")
+    event_set = payload("v3_events")
+    windows = event_set.get("eligible_origins",0)
+    if not report and not event_set:
+        st.caption("No after-close movement review has been saved for this session yet.")
+    elif not windows:
+        st.caption("Not enough contiguous observed bars to assess missed moves. A data gap is not a miss.")
+    else:
+        events = []
+        labels = ("early","late","wrong_direction","missed")
+        for e in event_set.get("events",[]):
+            origin, touch = time_or_none(e.get("origin")), time_or_none(e.get("touch"))
+            if (not display_only(e) and e.get("symbol")==ctx.ticker and e.get("session")==day
+                    and e.get("source") in ("Schwab","Webull","Tradytics")
+                    and e.get("classification") in labels and e.get("direction") in (-1,1)
+                    and origin and touch and opened <= origin < touch <= closed):
+                events.append((touch,e))
+        counts = Counter(e["classification"] for _,e in events)
+        st.write(f"{counts['missed']} price events without a recorded warning · {counts['late']} late · "
+                 f"{counts['wrong_direction']} wrong direction · {counts['early']} early")
+        st.caption(f"{windows} evaluable windows · {event_set.get('ambiguous',0)} ambiguous touches excluded. "
+                   "Missing bar intervals are not scored; feeds may overlap. These are not missed trades.")
+        for touch,e in sorted(events,key=lambda item:item[0],reverse=True):
+            if e["classification"] != "missed":
+                continue
+            reasons = sorted({reason_category(r) for r in e.get("blockers",[]) if isinstance(r,str) and r})
+            context = ", ".join(reasons) if reasons else "No reason recorded"
+            direction = "up" if e["direction"]==1 else "down"
+            st.caption(f"{et_time(touch)} · {direction} on {e['source']} · "
+                       f"recorded at the start of the move: {context}.")
+            counts["displayed"] += 1
+            if counts["displayed"] >= 2:
+                break
+    if report:
+        buckets = public_wait_counts(report.get("wait_observations"))
+        for key, label in (("directional_scans","Scan blockers"),("feed_health","Feed-health blockers")):
+            group = buckets.get(key,{})
+            top = sorted(group.get("categories",{}).items(),key=lambda item:(-item[1],item[0]))[:2]
+            if top:
+                categories = "; ".join(f"{reason} ({count})" for reason,count in top)
+                st.caption(f"{label} · {group.get('observations',0)} observations · {categories}.")
+        if buckets:
+            st.caption("Reasons can overlap. They describe recorded checks, not lost fills.")
+        books = report.get("paper",{})
+        standard = books.get(STANDARD) or books.get("baseline")
+        if standard and "entries" in standard:
+            st.caption(f"Standard paper entries recorded: {standard['entries']}.")
+        elif not standard and "paper" in report:
+            st.caption("No standard paper entries recorded in this review.")
+        else:
+            st.caption("Standard paper entry count was not saved in this review.")
+    forward = ticker_payload("v3_forward_shadow")
+    if forward:
+        st.markdown("**Automatic forward learning**")
+        _forward_summary(ctx.ticker,day,forward)
+    else:
+        st.caption("No forward-learning update has been saved for this session.")
+    st.caption("Paper research only. Nothing is applied to entries, sizing or risk.")
 
 
 def learning(ctx):
@@ -122,11 +246,21 @@ def learning(ctx):
                 training = results.get("learning",{})
                 if training:
                     st.caption(f"Ranking validation · {training.get('sessions',0)} sessions · {training.get('independent_origins',0)} nonoverlapping opportunities.")
+    with st.expander("Automatic forward learning", expanded=False):
+        training = ctx.journal.records("DESK", "v3_forward_shadow", limit=5)
+        saved = next(((r["scope"], r["payload"][ctx.ticker]) for r in training
+                      if ctx.ticker in r["payload"]), None)
+        if saved:
+            _forward_summary(ctx.ticker,*saved)
+        else:
+            st.caption("No forward test recorded for this ticker. Needs worker learning and ticker research access.")
+        st.caption("Only unseen sessions are used to judge frozen candidates. Price outcomes, not option fills or profits. "
+                   "Nothing is applied to entries, sizing or risk.")
     with st.expander("Independent price events"):
         for row in ctx.journal.records(ctx.ticker,"v3_events",limit=3):
             st.write(row["scope"])
             st.dataframe(eastern_display(row["payload"].get("events",[])),hide_index=True)
-    for stage,label in (("report","Session coverage and outcomes"),("training","Challenger validation"),("feedback","OpenAI research proposals"),("replay","Proposal replay"),("discord","Daily summary delivery")):
+    for stage,label in (("report","Session coverage and outcomes"),("training","Rolling challenger diagnostics"),("feedback","OpenAI research proposals"),("replay","Retrospective proposal replay"),("discord","Daily summary delivery")):
         recent = reports if stage=="report" else ctx.journal.records("DESK","v3_"+stage,limit=5)
         with st.expander(label):
             if not recent:st.caption("No completed run in this journal.")

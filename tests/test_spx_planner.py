@@ -228,7 +228,7 @@ def test_late_futures_request_never_blocks_confirmed_cash_queue(tmp_path, monkey
     web=Webull(); journal=Journal(tmp_path/"independent.sqlite", dsn="")
     monitor=ScenarioMonitor(journal,clock=lambda:AT,webull=web)
     day=str(AT.date())
-    def slow(now, store):
+    def slow(now, store, **kwargs):
         started.set()
         assert release.wait(4)
         return {"end":now.isoformat(),"coverage":"complete","ticker":"ESZ6",
