@@ -43,3 +43,52 @@ def test_abc_requires_scoped_recent_entry_record_not_unqualified_or_future():
     assert recent_abc_candidate([row], **{**args, "now": AT+timedelta(minutes=2)}) is None
     assert recent_abc_candidate([row], **{**args, "now": AT-timedelta(seconds=7)}) is None
     assert recent_abc_candidate([{**row, "payload":{"status":"PAPER CANDIDATE"}}], **args) is None
+
+
+def test_main_trade_plan_waits_on_failed_position_read_and_recovers(tmp_path, monkeypatch, caplog):
+    from streamlit.testing.v1 import AppTest
+
+    import terminal_views
+    from contract_plan_view import _log_position_read_failure
+    from paper_engine import PaperLedger
+    from research_journal import Journal
+
+    journal_path = tmp_path / "trade_plan.sqlite3"
+    journal = Journal(journal_path, dsn="")  # Observation tables exist, but paper tables do not.
+    decision_calls = []
+    _log_position_read_failure.cache_clear()
+
+    def qualified(*_args, **_kwargs):
+        decision_calls.append(True)
+        return LONG, {}
+
+    monkeypatch.setattr(terminal_views, "read_workspace", lambda _ctx: {})
+    monkeypatch.setattr(terminal_views, "dashboard_decision", qualified)
+    monkeypatch.setattr("decision_ui.record_browser_transition", lambda *_args: None)
+    monkeypatch.setattr("kli_engine.build_kli", lambda *_args: WAIT)
+    app = AppTest.from_string("""
+from types import SimpleNamespace
+import streamlit as st
+
+from research_journal import Journal
+from terminal_views import trade_plan
+from tests.test_trade_plan_focus import AT
+
+trade_plan(SimpleNamespace(ticker="SPX", price_provider="Schwab", preview=False, now=AT,
+                           session=AT.date(), dte=0, journal=Journal(st.session_state["path"], dsn="")))
+""")
+    app.session_state["path"] = str(journal_path)
+    app.run()
+    assert not app.exception
+    assert "**WAIT** · Paper position status unavailable" in [m.value for m in app.markdown]
+    assert any(node.proto.label == "Open Paper Trading ledger" for node in app.get("link_button"))
+    assert any(exp.label == "What the Movement Detector missed" for exp in app.expander)
+    assert not decision_calls
+    assert "OperationalError; code=SQLITE_ERROR" in caplog.text
+    assert "no such table" not in caplog.text
+
+    PaperLedger(journal).start(AT)
+    app.run()
+    assert not app.exception
+    assert f"**ENTER LONG** · {ORIGINAL}" in [m.value for m in app.markdown]
+    assert decision_calls == [True]
