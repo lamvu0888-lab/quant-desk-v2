@@ -307,6 +307,7 @@ def test_paper_session_review_reports_waits_with_no_trades(monkeypatch, tmp_path
     monkeypatch.setenv("QD_V3_OPENAI", "false")
     monkeypatch.setenv("QD_V3_ML", "false")
     j=Journal(tmp_path/"paper-research.sqlite",dsn="")
+    j.insert("permissions","DESK","watch_permissions","watchlist",OPEN,{"history":["SPY","SPX"]})
     rows=fake_records()
     for row in rows:
         payload={**row["payload"],"decision":"WAIT","blockers":["Flow unavailable","Flow unavailable"]}
@@ -330,6 +331,7 @@ def test_paper_review_diagnostics_distinguish_fills_books_and_source_coverage(mo
     monkeypatch.setenv("QD_V3_OPENAI","false")
     monkeypatch.setenv("QD_V3_ML","false")
     j=Journal(tmp_path/"learning.sqlite",dsn="")
+    j.insert("permissions","DESK","watch_permissions","watchlist",OPEN,{"history":["SPY","SPX"]})
     ledger=PaperLedger(j)
     ledger.start(OPEN)
     with j.connection() as db:

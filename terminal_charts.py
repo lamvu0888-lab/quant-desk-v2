@@ -43,7 +43,7 @@ def _session_slots(minutes):
 
 
 def price_figure(bars, ticker, timeframe, *, levels=None, overlays=True, orders=(), order_labels=False, quote=None,
-                 show_ema=False, studies=(), oscillator="Off", levels_by_close=None, five_minute_ema=None, chart_type="Candles", paper_positions=()):
+                 show_ema=False, studies=(), oscillator="Off", levels_by_close=None, five_minute_ema=None, chart_type="Candles", paper_positions=(), kli_zones=()):
     rows = bars[-780:]
     times = [utc(row["time_utc"]) for row in rows]
     labels = [stamp.strftime("%b %d") if timeframe == "1D" else stamp.astimezone(ET).strftime("%b %d · %H:%M") for stamp in times]
@@ -134,6 +134,23 @@ def price_figure(bars, ticker, timeframe, *, levels=None, overlays=True, orders=
                 fig.add_annotation(x=.99, xref="x domain", xanchor="right", y=price, yref="y", text=esc(label),
                                    name="price-level", font=dict(color=color,size=10), showarrow=False,
                                    bgcolor="rgba(20,31,48,.92)", borderpad=1)
+    if width and kli_zones:
+        # These markers represent the latest observed ranking. A historical line would
+        # imply the level and its strength were known on earlier candles.
+        low = min(row["low"] for row in rows[-105:])
+        high = max(row["high"] for row in rows[-105:])
+        pad = max((high - low) * .25, rows[-1]["close"] * .0005)
+        visible = [zone for zone in kli_zones if low - pad <= zone["price"] <= high + pad][:5]
+        if visible:
+            details = [[esc(", ".join(z["sources"])), z["strength"], et_time(z["as_of"]), esc(z["explanation"])]
+                       for z in visible]
+            fig.add_scatter(x=[positions[-1] + 2] * len(visible), y=[z["price"] for z in visible],
+                            mode="markers+text", text=[amount(z["price"]) for z in visible],
+                            textposition="middle left", textfont=dict(color=AMBER, size=10),
+                            marker=dict(color=AMBER, size=9, symbol="diamond"),
+                            name="KLI zones", customdata=details,
+                            hovertemplate="KLI %{y:,.2f} · %{customdata[1]}/100<br>%{customdata[0]}<br>"
+                                          "%{customdata[2]}<br>%{customdata[3]}<extra></extra>", row=1, col=1)
     if width:
         for trade in paper_positions:
             start = time_or_none(trade.get("opened"))

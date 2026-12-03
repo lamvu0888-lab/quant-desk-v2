@@ -46,6 +46,25 @@ class _Entry:
     started: float = 0.0
 
 
+def footprint_distribution(row, buy_total, sell_total):
+    """Preserve actual price bins only if both sides reconcile to the provider totals."""
+    bins = {}
+    for side, expected in (("buy_detail", buy_total), ("sell_detail", sell_total)):
+        detail = row.get(side)
+        if not isinstance(detail, dict):
+            return {}
+        total = 0.
+        for key, value in detail.items():
+            price, volume = numeric(key), numeric(value)
+            if price is None or price <= 0 or volume is None or volume < 0:
+                return {}
+            total += volume
+            bins[price] = bins.get(price, 0.) + volume
+        if abs(total-expected) > max(1e-6, expected*1e-9):
+            return {}
+    return {str(price): volume for price, volume in bins.items() if volume > 0}
+
+
 def _symbol_in_payload(payload, symbol):
     if isinstance(payload, dict):
         return (payload.get("symbol") == symbol or symbol in payload or
@@ -243,7 +262,12 @@ class WebullFeedStore:
             if (row.get("closed") is not False and not row.get("forming") and start
                     and not start.second and not start.microsecond and start + MINUTE <= now
                     and buy is not None and sell is not None and min(buy, sell) >= 0):
-                points.append({"time": (start + MINUTE).isoformat(), "delta": buy - sell, "volume": buy + sell})
+                point = {"time": (start + MINUTE).isoformat(), "delta": buy - sell, "volume": buy + sell}
+                if _symbol_in_payload(raw, ticker):
+                    distribution = footprint_distribution(row, buy, sell)
+                    if distribution:
+                        point["volume_at_price"] = distribution
+                points.append(point)
         return {ticker: Snapshot({"points": points}, {"symbol": ticker, "delay_minutes": 0, "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, now)}
 
     def futures_activity(self, root, now, day, *, paused=False):

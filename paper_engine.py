@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
 import sqlite3
 
 import psycopg
@@ -30,9 +31,11 @@ QUOTE_AGE = 30
 ENTRY_WINDOW = 90
 FEE = 0.65
 MAX_DEBIT = 5000
+KLI = "Key Level Intelligence"
+ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
 DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
-LOSS_KEYS = {POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
+LOSS_KEYS = {KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
 EXPERIMENTS = {f"Research {parent} USD {b}": (parent,b) for parent in (BASELINE,EARLY,SHADOW) for b in BUDGETS}
 LOSS_KEYS.update({name: "halt:" + name for name in EXPERIMENTS})
 HEARTBEAT_MAX_AGE = 60
@@ -145,11 +148,12 @@ class PaperLedger:
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=({alert}))
             ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
         entries = [(ident, symbol, origin, json.loads(raw), BASELINE) for ident, symbol, origin, raw in rows]
-        early = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
-            WHERE o.kind='early_paper_entry' AND o.origin>=?
+        strategy_entries = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload,o.kind FROM qd25_observation o
+            WHERE o.kind IN ('early_paper_entry','kli_paper_entry') AND o.origin>=?
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=o.id)
             ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
-        entries.extend((ident, symbol, origin, json.loads(raw), EARLY) for ident, symbol, origin, raw in early)
+        entries.extend((ident, symbol, origin, json.loads(raw), KLI if kind == "kli_paper_entry" else EARLY)
+                       for ident, symbol, origin, raw, kind in strategy_entries)
         if self.advisor:
             shadow = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
                 WHERE o.kind='gemini_entry' AND o.origin>=?
@@ -164,7 +168,7 @@ class PaperLedger:
                      "plan": {**payload["plan"], **({"model": payload["model"]} if payload.get("model") else {})},
                      "state": "PENDING",
                      "reason": "Waiting for a paper fill", "fills": []}
-            if "paper" not in trade["plan"].get("monitor_features", FEATURES):
+            if "paper" not in trade["plan"].get("monitor_features", () if track == KLI else FEATURES):
                 skip(trade, "Paper trading disabled for ticker")
             self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                          ident, origin, day, origin, trade["state"], dump(trade))
@@ -621,12 +625,12 @@ class SessionRisk:
             self.reserved[track] += open_risk(row, FEE)
 
     def buying_power(self, track):
-        books = (BASELINE, EARLY) if track in (BASELINE, EARLY) else (track,)
-        return (max(0., MAX_DEBIT - sum(self.debit[t] for t in books)),
-                max(0, 2 - sum(self.contracts[t] for t in books)))
+        books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
+        available = MAX_DEBIT - sum(self.debit[t] for t in books)
+        return max(0., available), max(0, 2 - sum(self.contracts[t] for t in books))
 
     def remaining(self, track, halted):
-        books = (BASELINE, EARLY) if track in (BASELINE, EARLY) else (track,)
+        books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
         combined = sum(self.pnl[t] for t in books)
         if any(halted[t] for t in books) or combined <= DAILY_STOP or self.pnl[track] <= DAILY_STOP:
             return 0., "Daily paper loss stop"
@@ -638,6 +642,14 @@ class SessionRisk:
         pooled = abs(DAILY_STOP) + min(0., combined) - sum(self.reserved[t] for t in books)
         amount = max(0., min(alone, pooled))
         return amount, "" if amount else "Open paper risk consumes the remaining daily loss capacity"
+
+
+def halt_account_if_needed(book, db, pnl, halted, day):
+    if sum(pnl[name] for name in ACTIVE_BOOKS) <= DAILY_STOP:
+        for name in ACTIVE_BOOKS:
+            if not halted[name]:
+                halted[name] = True
+                book.set_meta(db, LOSS_KEYS[name], str(day))
 
 
 def ledger_risk(book, db, now):
@@ -660,7 +672,7 @@ def ranking_capacity(journal, now, track):
             day = str(now.astimezone(ET).date())
             halted = {name: book.meta(db, key) == day for name, key in LOSS_KEYS.items()}
             # A recorded daily halt survives disconnections and worker restarts.
-            if halted[track] or (track == EARLY and halted[BASELINE]):
+            if halted[track] or (track in (EARLY, KLI) and halted[BASELINE]):
                 return 0., "Daily paper loss stop"
             heartbeat = time_or_none(book.meta(db, "heartbeat"))
             if not heartbeat or not 0 <= (now - heartbeat).total_seconds() <= HEARTBEAT_MAX_AGE:
@@ -687,7 +699,9 @@ class PaperWorker:
                                       stamp(now-timedelta(minutes=19)))
             halted = {track: book.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
         settings = book.journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-        paper_allowed = set(settings[0]["payload"]["paper"]) if settings else None
+        config = settings[0]["payload"] if settings else None
+        members = config.get("paper") if isinstance(config, dict) else None
+        paper_allowed = {s for s in members if is_security(s)} if isinstance(members, list) else (set() if settings else None)
         open_rows = [trade for trade in active if trade["state"] == "OPEN"]
         follow = [t for t in recent_closed if t["plan"].get("structural_risk") and
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
@@ -712,7 +726,7 @@ class PaperWorker:
         for trade in open_rows:
             try:
                 track = trade.get("track", BASELINE)
-                stop = halted[track] or (track in (EARLY, POLICY) and halted[BASELINE])
+                stop = halted[track] or (track in (EARLY, KLI, POLICY) and halted[BASELINE])
                 update_trade(trade, desk(trade), quotes.get(trade["contract"]), stop)
             except DataError:
                 trade["reason"] = "Waiting for verified market data"
@@ -736,30 +750,29 @@ class PaperWorker:
                 book.save(db, trade, self.get_now())
             risk = ledger_risk(book, db, self.get_now())
             pnl = risk.pnl
-            if pnl[BASELINE] + pnl[EARLY] <= DAILY_STOP:
-                halted[BASELINE] = halted[EARLY] = True
-                book.set_meta(db, LOSS_KEYS[BASELINE], str(day))
-                book.set_meta(db, LOSS_KEYS[EARLY], str(day))
+            halt_account_if_needed(book, db, pnl, halted, day)
             for track, value in pnl.items():
                 if value <= DAILY_STOP:
                     halted[track] = True
                     book.set_meta(db, LOSS_KEYS[track], str(day))
 
         shadow_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == SHADOW}
-        early_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == EARLY}
+        account_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track", BASELINE) in ACTIVE_BOOKS}
         for trade in active:
             if trade["state"] != "PENDING":
                 continue
             track = trade.get("track", BASELINE)
             try:
-                if paper_allowed is not None and trade["symbol"] not in paper_allowed:
+                if track == KLI and os.getenv("QD_KLI_NEW_ENTRIES", "true").strip().lower() not in ("1","true","yes"):
+                    skip(trade, "New KLI paper entries are paused")
+                elif (track == KLI and not paper_allowed) or (paper_allowed is not None and trade["symbol"] not in paper_allowed):
                     skip(trade, "Paper trading disabled for ticker")
                 elif track == SHADOW and trade["symbol"] in shadow_open:
                     skip(trade, "Another Gemini paper position is open for this ticker")
-                elif track == EARLY and trade["symbol"] in early_open:
-                    skip(trade, "Another Early paper position is open for this ticker")
+                elif track in ACTIVE_BOOKS and trade["symbol"] in account_open:
+                    skip(trade, "An active account strategy already holds this ticker")
                 else:
-                    stop = halted[track] or (track == EARLY and halted[BASELINE])
+                    stop = halted[track] or (track in (EARLY, KLI) and halted[BASELINE])
                     available, issue = risk.remaining(track, halted)
                     if available is None and trade["plan"].get("rank_contracts"):
                         trade["reason"] = issue
@@ -770,8 +783,8 @@ class PaperWorker:
                         attempt_entry(trade, desk(trade), self.webull, stop, self.get_now, remaining_risk=available or 0.,
                                       available_debit=debit, available_contracts=contracts)
                     if trade["state"] == "OPEN":
-                        if track == EARLY:
-                            early_open.add(trade["symbol"])
+                        if track in ACTIVE_BOOKS:
+                            account_open.add(trade["symbol"])
                         excursion = (trade["mark_bid"] - trade["entry_ask"]) * trade.get("multiplier",100)
                         trade.update(mae_per_contract=min(0., excursion), mfe_per_contract=max(0., excursion))
             except DataError:
@@ -789,10 +802,7 @@ class PaperWorker:
                     shadow_open.add(trade["symbol"])
                 risk.include(trade, self.get_now())
                 halted[track] = halted[track] or pnl[track] <= DAILY_STOP
-                if pnl[BASELINE] + pnl[EARLY] <= DAILY_STOP:
-                    halted[BASELINE] = halted[EARLY] = True
-                    book.set_meta(db, LOSS_KEYS[BASELINE], str(day))
-                    book.set_meta(db, LOSS_KEYS[EARLY], str(day))
+                halt_account_if_needed(book, db, pnl, halted, day)
                 book.save(db, trade, self.get_now())
                 if trade["state"] == "OPEN":
                     start_budget_trials(book, db, trade, risk, halted, self.get_now())

@@ -159,11 +159,13 @@ class MonitorScan:
         self.store, self.webull, self.preference, self.journal = store, webull, preference, journal
         self.schwab = schwab
         self.scenarios = scenarios
+        self.kli_ai_enabled = False
         self.scans = {}
         self.move_closes = {}
         self.last_status = {}
 
-    def run(self, symbols, now, interval, *, dry_run=False, permissions=None):
+    def run(self, symbols, now, interval, *, dry_run=False, permissions=None, persisted_watchlist=True):
+        kli_permitted = persisted_watchlist and permissions is not None
         permissions = permissions if permissions is not None else {s: FEATURES for s in symbols}
         session = session_state(now)
         market_open = session["status"] == "OPEN"
@@ -259,11 +261,17 @@ class MonitorScan:
                 try:
                     from rank_research import record_rank_scan
                     if "history" in flags:
-                        record_rank_scan(self.journal, ctx, plan)
+                        record_rank_scan(self.journal, ctx, plan, collect_kli=kli_permitted)
                 except Exception as exc:
                     print(f"Contract comparison recording unavailable ({type(exc).__name__}).", flush=True)
                 if self.scenarios and "ai" in flags and market_open and not display_plan(plan):
                     self.scenarios.submit(plan, read, now, ctx=ctx)
+                if kli_permitted and market_open:
+                    from kli_worker import record_scan
+                    try:
+                        record_scan(self.journal, ctx, read, plan, flags, allow_ai=self.kli_ai_enabled)
+                    except Exception as exc:
+                        print(f"{symbol}: KLI recording unavailable ({type(exc).__name__}).", flush=True)
                 delay = min(interval, 5) if plan["status"] == "GET READY" or plan.get("awaiting_ranked_quote") else interval
                 self.scans[symbol] = state, now + timedelta(seconds=delay)
                 blocker = next(iter(plan["data_reasons"] or plan["blocks"] or plan["missing"]), None)
@@ -342,6 +350,7 @@ def main():
             print(f"AI paper plans unavailable ({type(exc).__name__}). Check shared journal permissions.", flush=True)
     scanner = MonitorScan(store, webull, preference, journal, schwab, scenarios)
     print(f"Quant Desk {RULES_VERSION} worker · price source {preference} · Webull {webull.settings.endpoint if webull else 'unconfigured'}", flush=True)
+    scanner.kli_ai_enabled = bool(scenarios and secret("QD_AI_PROVIDER", "openai").strip().lower() == "openai")
     retry = {}
     resume_sends = 0.
     next_snapshot = 0.
@@ -351,6 +360,7 @@ def main():
     next_research = 0.
     published_permissions = None
     watchlist_loaded = False
+    watchlist_sha = None
     next_watchlist = 0.
     watchlist = {"enabled": False, "symbols": [], "interval_seconds": args.interval}
     config_read = snapshot_write = delivery = None
@@ -363,8 +373,9 @@ def main():
                 config_read = io.submit(shared.watchlist)
             if config_read is not None and config_read.done():
                 try:
-                    watchlist, _ = config_read.result()
+                    watchlist, watchlist_sha = config_read.result()
                 except Exception as exc:
+                    watchlist_sha = None
                     print(f"Shared watchlist unavailable ({type(exc).__name__}). Alerts paused.", flush=True)
                     watchlist = {"enabled": False, "symbols": [], "interval_seconds": args.interval}
                 watchlist_loaded = True
@@ -383,7 +394,8 @@ def main():
                     print("V3 daily research will retry after its lease expires.", flush=True)
                 research_job = io.submit(v3_daily, journal, now, webhook=webhook, permissions=allowed)
                 next_research = started + 300
-            alerts, diagnostics = scanner.run(symbols, now, interval, dry_run=args.dry_run, permissions=permissions)
+            alerts, diagnostics = scanner.run(symbols, now, interval, dry_run=args.dry_run, permissions=permissions,
+                                             persisted_watchlist=bool(watchlist_sha))
             for alert_id, alert in alerts:
                 if alert.get("symbol") not in allowed["discord"]:
                     continue
