@@ -27,6 +27,7 @@ def paper_results(journal,scope):
             if found and found[0]:
                 rows.extend(db.execute(journal.sql(f"SELECT body FROM {table} WHERE session=? ORDER BY updated"),(scope,)).fetchall())
     stats={}
+    kli_fills={}
     for (raw,) in rows:
         trade=json.loads(raw)
         symbol=trade.get("symbol")
@@ -41,7 +42,11 @@ def paper_results(journal,scope):
                 group[state.lower()] += 1
         if state=="CLOSED":
             group["closed"]+=1
-            group["net"]+=realized(trade)
+            pnl = realized(trade)
+            group["net"] += pnl
+            if trade.get("plan", {}).get("strategy_family") == "KLI" or trade.get("track") == "Key Level Intelligence":
+                key = (symbol,trade["track"])
+                kli_fills.setdefault(key,[]).append((trade.get("closed") or "",pnl))
         elif state=="SKIPPED":
             group["skipped"]+=1
             reason = trade.get("reason") or ""
@@ -50,6 +55,15 @@ def paper_results(journal,scope):
             label = reason_category(context)
             label = ("Fill window elapsed: " + label) if expired else label
             group["skip_reasons"][label] = group["skip_reasons"].get(label, 0) + 1
+    for (symbol, track), fills in kli_fills.items():
+        net = peak = drawdown = 0.
+        for _, pnl in sorted(fills):
+            net += pnl
+            peak = max(peak, net)
+            drawdown = max(drawdown,peak-net)
+        stats[symbol][track].update(closed_win_rate=sum(pnl>0 for _,pnl in fills)/len(fills),
+                                    mean_closed_net=round(net/len(fills),2),
+                                    max_closed_trade_drawdown=round(drawdown,2))
     return stats
 
 
@@ -88,11 +102,14 @@ def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
 
 def paper_daily(journal, now):
     """Use the existing stage leases and paid-feedback guard, without notifying Discord."""
-    from paper_abc_scheduler import history_symbols
-    settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-    symbols = history_symbols(journal)
-    permissions = {**(settings[0]["payload"] if settings else {"ai": symbols, "ml": symbols}),
-                   "history": symbols, "discord": ()}
+    records = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
+    saved = records[0]["payload"] if records else {}
+    saved = saved if isinstance(saved,dict) else {}
+    permissions = {}
+    for key in ("history","ai","ml"):
+        values = saved.get(key)
+        permissions[key] = tuple(dict.fromkeys(s for s in values if is_security(s))) if isinstance(values,list) else ()
+    permissions["discord"] = ()
     return daily(journal, now, permissions=permissions, paper_review=True)
 
 
@@ -134,7 +151,7 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
             if stage == "report":
                 coverage = {(s,kind): [r for r in journal.records(s,kind,scope=scope,limit=6000) if live_record(r)]
                             for s in symbols for kind in ("v3_scan","v3_health")}
-                if not any(coverage.values()):break
+                if not any(coverage.values()) and not any(journal.records(s,"kli_scan",scope=scope,limit=1) for s in symbols):break
             else:
                 reports = journal.records("DESK","v3_report",scope=scope,limit=1)
                 if not reports or reports[0]["payload"].get("research_config") != {"version":VERSION, "mode":mode}:
@@ -162,6 +179,10 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                     from gemini_strategy import abc_outcomes
                     value[s]["contract_selection"] = end_of_day(journal,s,scope,now)
                     value[s]["abc_outcomes"] = abc_outcomes(journal,s,scope,rows)
+                    from kli_review import session_review
+                    kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()))
+                    if kli:
+                        value[s]["key_level_intelligence"] = kli
                     if s == "SPX":
                         hourly = next((item for item in value[s]["horizons"] if item["horizon"]==5), {})
                         value[s]["futures_cvd"] = hourly.get("futures_cvd", {"status":"No matched futures observations"})

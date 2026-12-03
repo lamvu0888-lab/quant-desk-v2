@@ -61,7 +61,7 @@ def budget_status(journal,day):
 REPORT_LIMITS = {"recorded":64, "unavailable":64, "independent_events":280, "episodes":500,
                  "paper":460, "abc_outcomes":480, "futures_cvd":800, "horizons":1200,
                  "pricing":950, "contract_selection":1400, "profile":460, "heldout":340,
-                 "model_metrics":400, "wait_observations":850}
+                 "key_level_intelligence":1300, "model_metrics":400, "wait_observations":850}
 
 
 def wire_size(value):
@@ -128,13 +128,14 @@ def feedback(journal,day,report,*,transport=None,lookup=None,now=None):
         aggregate = research_aggregate(day, report)
     except (TypeError,ValueError,OverflowError):
         return {"status":"Aggregate contains invalid observations"}
-    if not any(x.get("recorded") for x in aggregate["symbols"].values()):return {"status":"No observations"}
+    if not any(x.get("recorded") or x.get("key_level_intelligence") for x in aggregate["symbols"].values()):return {"status":"No observations"}
     prompt = ("Review these aggregate counts and distinguish observed outcomes from forecasts. "
               f"For contract_rank_profile, the only valid experiments are {PROFILE_GUIDE}. "
               "Propose a profile only with matched-outcome evidence. Frozen quotes, Greeks and IV fits are required for their respective profiles. "
               "A missing measurement is unscorable. A fully measured filter declining every candidate represents a zero-dollar no-trade. "
               "Wait categories overlap. Feed-health observations are not evaluated setups, missed trades or option fills. "
               "Paper books can share an entry; never add their fills. Do not infer tradable misses from data gaps. "
+              "KLI comparisons are underlying price diagnostics on matched origins. Review missing observations and group ablations before proposing an experiment. "
               "Propose one bounded offline experiment. Do not change risk limits or production.")
     try:
         model, effort = policy(os.getenv, "research")

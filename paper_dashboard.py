@@ -67,12 +67,13 @@ def run_worker(once=False):
     research = None
     next_research = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
-    plan_symbols = () if scheduler_requested else None
 
     def process_advice():
         if not scheduler_requested:
             ledger.queue_reviews()
-        return advisor.process_one(client, clock, plan_symbols=plan_symbols)
+        from paper_abc_scheduler import permitted_symbols
+        symbols = permitted_symbols(journal, "ai") if scheduler_requested else None
+        return advisor.process_one(client, clock, plan_symbols=symbols)
 
     try:
         with ledger.lock() as assert_lock:
@@ -91,12 +92,11 @@ def run_worker(once=False):
                 else:
                     try:
                         from gemini_strategy import ScenarioMonitor
-                        from paper_abc_scheduler import SYMBOLS, context_window, scan_plans
+                        from paper_abc_scheduler import context_window, scan_plans
                         preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                                       "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                         scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
-                        plan_symbols = SYMBOLS
-                        print("Paper A/B/C scheduler enabled for SPY, SPX, QQQ; plans only.", flush=True)
+                        print("Paper A/B/C scheduler enabled for permitted tickers.", flush=True)
                     except Exception as exc:
                         print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
             if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
@@ -157,7 +157,7 @@ def run_worker(once=False):
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60
                     scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference, review_journal=journal)
-                if advisor and plan_symbols != () and (pending is None or pending.done()):
+                if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
                     if pending is not None:
                         try:
                             pending.result()
@@ -317,7 +317,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
         all_trades = trades
-        trades = [t for t in trades if t.get("track", BASELINE) == BASELINE]
+        from paper_engine import KLI
+        selected_book = st.radio("Paper strategy", [BASELINE, KLI], horizontal=True, key="paper_strategy_filter")
+        trades = [t for t in trades if t.get("track", BASELINE) == selected_book]
         opened = [t for t in trades if t["state"] == "OPEN"]
         marks = [value for t in opened if (value := unrealized(t, now)) is not None]
         closed = [t for t in trades if t["state"] == "CLOSED"]
@@ -394,7 +396,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             else:
-                paper_comparison([t for t in all_trades if t.get("track") != EARLY], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
+                paper_comparison([t for t in all_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
         if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
             group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
             slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)

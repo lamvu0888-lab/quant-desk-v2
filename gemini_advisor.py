@@ -145,6 +145,12 @@ class OpenAIAdvisor:
 
     def run_job(self, kind, data, ident, attempt, now):
         from openai_intelligence import structured
+        if kind == "kli":
+            from kli_ai import PROMPT, schema as kli_schema, validated
+            raw, _ = structured(self.journal, self.key, self.model, self.effort, "kli", PROMPT,
+                                data, kli_schema(data), f"openai:kli:{ident}:{attempt}", get=self.get,
+                                post=self.post, lookup=self.lookup, now=now, group=f"openai:kli:{ident}:")
+            return validated(data, raw)
         schema = openai_schema(kind, data)
         prompt = PLAN_PROMPT if kind == "plan" else REVIEW_PROMPT
         raw, _ = structured(self.journal, self.key, self.model, self.effort, kind, prompt, data, schema,
@@ -226,7 +232,11 @@ def evidence(plan):
     result["ema_direction"] = {tf: plan.get("ema", {}).get(tf, {}).get("direction") for tf in ("1m", "3m", "5m")}
     result["data_timing"] = select_fields(plan.get("feed_timing") or {}, "quote_ready minute_at flow_at flow_state")
     result["movement"] = select_fields(plan.get("movement") or {}, "market momentum accelerating price_confirmed")
-    result["flow"] = select_fields(plan.get("flow") or {}, "direction floor recent_net momentum")
+    flow = plan.get("flow") or {}
+    result["flow"] = select_fields(flow, "direction floor recent_net momentum") if isinstance(flow, dict) else flow
+    if plan.get("strategy_family") == "KLI":
+        result["key_level"] = select_fields(plan.get("zone") or {}, "price sources strength as_of")
+        result["kli_evidence"] = select_fields(plan, "reaction confirmations evidence indicators cvd")
     result["flow_intervals"] = [select_fields(item, "close net") for item in
                                 (plan.get("flow_confirmation") or {}).get("intervals", [])[-2:]]
     result["cvd"] = select_fields(plan.get("cvd_proxy") or {}, "symbol quality delta close volume count")
@@ -331,14 +341,27 @@ class AdvisorQueue:
         now = clock().timestamp()
         ticket = uuid.uuid4().hex
         with self.journal.connection() as db:
-            self.run(db, """UPDATE qd_gemini_job SET state='expired',owner=NULL WHERE kind='plan'
+            self.run(db, """UPDATE qd_gemini_job SET state='expired',owner=NULL WHERE kind IN ('plan','kli')
                      AND state IN ('queued','retry','working') AND deadline<=?""", now)
-            constraint, symbols = "", ()
+            constraint = "kind IN ('plan','review')"
+            symbols = ()
             if plan_symbols is not None:
                 symbols = tuple(plan_symbols)
-                if not symbols:
-                    return False
-                constraint = " AND kind='plan' AND symbol IN (" + ",".join("?" for _ in symbols) + ")"
+                constraint = ("kind='plan' AND symbol IN (" + ",".join("?" for _ in symbols) + ")"
+                              if symbols else "1=0")
+            # Re-read the explicit KLI allowance at claim time, including on the
+            # standalone paper worker. Legacy plan scheduling keeps its own scope.
+            if isinstance(client, OpenAIAdvisor):
+                permissions = self.run(db, """SELECT payload FROM qd25_observation WHERE symbol='DESK'
+                    AND kind='watch_permissions' AND scope='watchlist' ORDER BY origin DESC,id DESC LIMIT 1""").fetchone()
+                allowed = json.loads(permissions[0]).get("ai", []) if permissions else []
+                if isinstance(allowed, list) and allowed:
+                    from instrument_universe import is_security
+                    kli_symbols = tuple(dict.fromkeys(s for s in allowed if is_security(s)))
+                    if kli_symbols:
+                        constraint = "(" + constraint + ") OR (kind='kli' AND symbol IN (" + ",".join("?" for _ in kli_symbols) + "))"
+                        symbols += kli_symbols
+            constraint = " AND (" + constraint + ")"
             row = self.run(db, """SELECT id,kind,input,attempt,issue FROM qd_gemini_job
                            WHERE state IN ('queued','retry','working') AND due<=? AND (deadline IS NULL OR deadline>?)"""
                            + constraint + " ORDER BY CASE WHEN kind='plan' THEN 0 ELSE 1 END,due,id LIMIT 1",

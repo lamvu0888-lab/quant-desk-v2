@@ -472,7 +472,8 @@ class ScenarioMonitor:
                     else:
                         reasons = ["An ABC paper entry was recorded for this ticker in the last 10 minutes."]
             state = "WAIT" if reasons else "PAPER CANDIDATE"
-            check = {"plan_id": (daily or {}).get("id"), "status": state, "reasons": reasons, "baseline": plan["status"],
+            check = {"evaluated_at":captured.isoformat(), "option_scope":getattr(ctx, "scope", None),
+                     "plan_id": (daily or {}).get("id"), "status": state, "reasons": reasons, "baseline": plan["status"],
                      "baseline_reasons": list(dict.fromkeys(plan["data_reasons"] + plan["blocks"] + plan["missing"])),
                      "setup": plan.get("setup"), "score": plan.get("score"), "source": plan["source"],
                      "entry_bar": plan.get("entry_bar"), "leg": candidate["gemini"]["leg"] if candidate else None}

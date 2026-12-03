@@ -198,7 +198,7 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
                 max_loss=round(debit*qty,2), delta=delta, gamma=gamma, theta=theta, vega=vega,
                 greek_basis="Modeled at synchronized quote IV",
                 iv=iv, iv_basis=calibration.basis, provider_iv=calibration.provider_iv, midpoint_iv=calibration.midpoint_iv,
-                target_premium=float(target_bid), stop_premium=float(stop_bid),
+                target_premium=float(target_bid), target2_premium=float(target2_bid), stop_premium=float(stop_bid),
                 stressed_stop_premium=stressed_stop, risk_per_contract=benchmark_loss,
                 target2_net=round(((target2_bid-ask)*spec.multiplier-2*fee)*qty,2),
                 paper_sizes={str(b):min(cap,floor(b/benchmark_loss)) for b in BUDGETS},
@@ -231,8 +231,14 @@ def _opportunity(plan):
     if (plan.get("blocks") or plan.get("data_reasons") or plan.get("price_context_ready") is False
             or status in ("AVOID","EXIT") or direction not in (-1,1)):
         return None
-    if state in ("CONFLICTING PRESSURE","FAILED MOVE","INVALIDATED"):
+    if state in ("CONFLICTING PRESSURE", "INVALIDATED"):
         return None
+    if state == "FAILED MOVE":
+        # A failed directional breakout is the KLI trap hypothesis itself. Its independently
+        # confirmed opposing entry may be ranked on the new geometry and executable quotes.
+        if not (plan.get("strategy_family") == "KLI" and plan.get("setup") == "Failed breakout and liquidity trap"
+                and plan.get("confirmed") is True and ENTRY.get(status) == direction):
+            return None
     # Independent reversal strategies keep their entry rules, even when the
     # trend lifecycle is quiet. A contradictory directional V3 read is explicit.
     if sig.get("side") in (-1,1) and sig["side"] != direction and state.endswith(("PRESSURE","IGNITION","EXPANSION")):

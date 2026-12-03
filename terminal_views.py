@@ -522,6 +522,7 @@ def price_panel(ctx, read):
             more_levels = b.toggle("Show more levels", key="price_more_levels", disabled=daily)
             show_ema = c.toggle("EMA 9 and 21", value=True, key="price_ema")
             show_gamma = a.toggle("Gamma brake / amplifier", value=True, key="price_gamma_markers", disabled=daily)
+            show_kli = a.toggle("Key Level Intelligence", value=True, key="price_kli_zones", disabled=daily)
             chart_type = st.selectbox("Price chart style", ["Candles", "Hollow up candles", "OHLC bars", "Close line", "Heikin-Ashi"],
                                       key="chart_price_style")
             options = [BANDS, PIVOTS] if daily else [OPENING, ANCHOR, PIVOTS, BANDS]
@@ -559,7 +560,11 @@ def price_panel(ctx, read):
         levels_by_close = intraday_levels(candles, ctx.session, ctx.now) if OPENING in studies or ANCHOR in studies else {}
         from contract_plan_view import pinned_positions
         paper_positions = pinned_positions(ctx, all_tracks=True) if not daily and not ctx.preview else ()
-        fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies,
+        kli_zones = []
+        if show_kli and not daily and read["bars_ready"] and rows:
+            from kli_levels import discover_levels
+            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
+        fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies, kli_zones=kli_zones,
                             oscillator=oscillator, levels_by_close=levels_by_close, chart_type=chart_type,
                             five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
                             overlays=overlays and not daily, orders=marks, order_labels=labels, paper_positions=paper_positions,
@@ -1468,6 +1473,8 @@ def trade_plan(ctx):
         st.caption(f"Movement timing · {sig['state']} · {sig['action']}")
     if decision.get("v3_input_issue"):
         st.caption(decision["v3_input_issue"])
+    from kli_views import key_level_panel
+    key_level_panel(ctx, read, decision, positions)
     nav_button("Open Movement Intelligence", "Movement Detector", "trade_open_movement")
     journal_panel(ctx, shown, read=read)
     with st.expander("What the Movement Detector missed", on_change="rerun", key="trade_movement_review") as review:

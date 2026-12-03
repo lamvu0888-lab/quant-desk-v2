@@ -16,12 +16,14 @@ from v3_provenance import display_only, display_plan, simulated_feed
 KIND = "contract_rank_origin"
 DEADLINE = "contract_rank_due"
 MODEL = "contract_rank_validation"
+KLI_ORIGIN = "kli_contract_rank_origin"
+KLI_DUE = "kli_contract_rank_due"
 WINDOW = timedelta(seconds=60)
 SOURCES = {"Webull", "Schwab"}
 UNDERLYING_SOURCES = SOURCES | {"Tradytics"}
 
 
-def _save(journal, ctx, plan, rec):
+def _save(journal, ctx, plan, rec, *, kli_scan=None):
     at, arrival = time_or_none(rec.get("origin")), time_or_none(rec.get("arrival"))
     if (display_only(rec) or rec.get("version") != VERSION or rec.get("simulated") is not False
             or rec.get("symbol") != ctx.ticker or not at or not arrival
@@ -37,13 +39,18 @@ def _save(journal, ctx, plan, rec):
     ident = f"rank:{VERSION}:{config}:{ctx.ticker}:{ctx.scope}:{at:%Y%m%d%H%M}:{rec['status']}:{rec.get('direction')}:{selected}"
     record = dict(rec, spot_source=ctx.price_provider, regime=plan.get("regime") or "Unknown", setup=plan.get("setup") or "Unknown",
                   scope=ctx.scope, movement_version=movement.get("version"), movement_mode=movement.get("mode"))
+    kind, deadline = KIND, DEADLINE
+    if kli_scan is not None:
+        ident = "kli-rank:" + kli_scan
+        kind, deadline = KLI_ORIGIN, KLI_DUE
+        record["kli_scan_id"] = kli_scan
     record.pop("alternatives", None)
     if isinstance(record.get("selected"), dict):
         record["selected"] = selected
     scope = str(ctx.session)
     with journal.connection() as db:
-        if journal._insert(db, ident, ctx.ticker, KIND, scope, at, record):
-            journal._insert(db, ident+":due", ctx.ticker, DEADLINE, scope, arrival, {"origin_id": ident})
+        if journal._insert(db, ident, ctx.ticker, kind, scope, at, record):
+            journal._insert(db, ident+":due", ctx.ticker, deadline, scope, arrival, {"origin_id": ident})
 
 
 def _real_quote(ctx, source, expiry, side):
@@ -78,14 +85,15 @@ def _real_quote(ctx, source, expiry, side):
     return quotes
 
 
-def _collect_due(journal, ctx):
+def _collect_due(journal, ctx, kinds=(DEADLINE,)):
     """Query only small due IDs on routine polls. Share one provider chain across overlapping deadlines."""
     now = ctx.now
     stamp = lambda dt: dt.astimezone(timezone.utc).isoformat(timespec="microseconds")
     with journal.connection() as db:
-        due = db.execute(journal.sql("SELECT id,origin,payload FROM qd25_observation WHERE symbol=? AND kind=? "
+        placeholders = ",".join("?" for kind in kinds)
+        due = db.execute(journal.sql(f"SELECT id,origin,payload FROM qd25_observation WHERE symbol=? AND kind IN ({placeholders}) "
                                      "AND scope=? AND origin BETWEEN ? AND ? AND outcome IS NULL ORDER BY origin"),
-                         (ctx.ticker, DEADLINE, str(ctx.session), stamp(now-WINDOW), stamp(now))).fetchall()
+                         (ctx.ticker, *kinds, str(ctx.session), stamp(now-WINDOW), stamp(now))).fetchall()
     cache = {}
     for due_id, deadline, info in due:
         ident = json.loads(info)["origin_id"]
@@ -134,13 +142,22 @@ def _collect_due(journal, ctx):
                        ('{"processed":true}',due_id))
 
 
-def record_rank_scan(journal, ctx, plan):
-    if (not enabled("RECORD") or not journal or ctx.preview or ctx.paused or display_plan(plan)
+def record_kli_rank(journal, ctx, plan, scan_id):
+    rec = plan.get("contract_recommendation") or {}
+    if (rec.get("status") == "qualified" and not ctx.preview and not ctx.paused
+            and ctx.price_provider in UNDERLYING_SOURCES and not display_plan(plan)):
+        _save(journal, ctx, plan, rec, kli_scan=scan_id)
+
+
+def record_rank_scan(journal, ctx, plan, *, collect_kli=False):
+    record = enabled("RECORD")
+    if (not (record or collect_kli) or not journal or ctx.preview or ctx.paused or display_plan(plan)
             or getattr(ctx, "price_provider", None) not in UNDERLYING_SOURCES):
         return
-    if rec := plan.get("contract_recommendation"):
+    if record and (rec := plan.get("contract_recommendation")):
         _save(journal, ctx, plan, rec)
-    _collect_due(journal, ctx)
+    kinds = ([DEADLINE] if record else []) + ([KLI_DUE] if collect_kli else [])
+    _collect_due(journal, ctx, kinds)
 
 
 def band(dte):
@@ -477,6 +494,9 @@ def forward_profile_review(journal, symbol, scope, trials):
 def end_of_day(journal,symbol,scope,now):
     rows = journal.records(symbol,KIND,scope=scope,limit=5000)
     stats,trials = daily_results(rows)
+    kli_records = journal.records(symbol,KLI_ORIGIN,scope=scope,limit=5000)
+    if kli_records:
+        stats["key_level_intelligence"], _ = daily_results(kli_records)
     # Store only inputs needed for matched outcome validation. Do not send raw contracts to an AI service.
     if trials:
         # Retain independent windows separately within each observed policy.
