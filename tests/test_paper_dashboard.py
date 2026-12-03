@@ -127,7 +127,7 @@ def test_next_listed_expiration_and_slow_classification():
 def test_dashboard_starts_and_filters():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py").run()
     assert not app.exception
-    assert any("$3,000" in caption.value and "$1,000" in caption.value for caption in app.caption)
+    assert any("$5,000" in caption.value and "$1,000" in caption.value for caption in app.caption)
     assert app.metric[0].label == "Realized P/L"
     assert app.metric[1].value == "$61.40"
     assert app.metric[2].value == "1"

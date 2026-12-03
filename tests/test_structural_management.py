@@ -152,12 +152,12 @@ def test_option_budget_includes_fees_and_daily_halt_at_exact_limit():
         quote = dict(ask=ask, bid=ask-.05, ask_size=2)
         return new_fill_quantity(selected, quote, 150., pe.MAX_DEBIT, pe.FEE)
 
-    assert quantity(14.99) == 2
-    assert quantity(15.) == 1
-    assert quantity(29.99) == 1
-    assert quantity(30.) == 0
+    assert quantity(24.99) == 2
+    assert quantity(25.) == 1
+    assert quantity(49.99) == 1
+    assert quantity(50.) == 0
     risk = pe.SessionRisk()
-    risk.debit[pe.BASELINE] = 1200.65
+    risk.debit[pe.BASELINE] = 3200.65
     risk.contracts[pe.BASELINE] = 1
     assert risk.buying_power(pe.EARLY) == (pytest.approx(1799.35), 1)
     halted = dict.fromkeys(pe.LOSS_KEYS, False)

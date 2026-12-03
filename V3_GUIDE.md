@@ -66,7 +66,7 @@ If collection stays empty, verify that the existing monitor is running the revie
 
 ## Safety and cost
 
-The paper engine limits debit to $3,000, quantity to two contracts and daily loss to $1,000. See [Adaptive paper exits](ADAPTIVE_PAPER_EXITS.md) for structural stops and dollar-risk sizing. Compute, API entitlements, exchange exceptions, vendor retention limits and live credentials require confirmation in the user's environment. Use a private journal and controlled archive retention. Forecasts, quotes, raw arrays and API credentials belong outside GitHub. The ZIP excludes the uploaded environment, OAuth database and virtual environment.
+The paper engine limits debit to $5,000, quantity to two contracts and daily loss to $1,000. See [Adaptive paper exits](ADAPTIVE_PAPER_EXITS.md) for structural stops and dollar-risk sizing. Compute, API entitlements, exchange exceptions, vendor retention limits and live credentials require confirmation in the user's environment. Use a private journal and controlled archive retention. Forecasts, quotes, raw arrays and API credentials belong outside GitHub. The ZIP excludes the uploaded environment, OAuth database and virtual environment.
 
 Read [the RC3 research and operating notes](V3_INTEGRATED_RESEARCH.md) for contract selection, calibration and evidence requirements. V3_RESEARCH.md and V3_ACCEPTANCE.md document the earlier release. Exact changed paths and the packaged test transcript are in the release root.
 
