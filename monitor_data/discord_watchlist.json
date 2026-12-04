@@ -9,15 +9,18 @@
   "features": {
     "SPY": [
       "monitor",
-      "paper"
+      "paper",
+      "ai"
     ],
     "SPX": [
       "monitor",
-      "paper"
+      "paper",
+      "ai"
     ],
     "QQQ": [
       "monitor",
-      "paper"
+      "paper",
+      "ai"
     ]
   }
 }
