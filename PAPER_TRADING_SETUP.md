@@ -45,6 +45,8 @@ The paper worker can generate confirmed Original and Early candidates without Di
 
 For separate cloud services, use shared PostgreSQL. In a separate Render worker use the existing Python build requirements and start command `python paper_dashboard.py --worker`. For a separate Streamlit app use `paper_dashboard.py` as the entry point and set `MONITOR_JOURNAL_DSN` in its private secrets. You can use a separate PostgreSQL login for that app with SELECT access to `qd_paper_trade` and `qd_paper_meta`. Run one paper worker per journal.
 
+During a rolling deployment the replacement may log `Paper worker on standby` while the incumbent owns the PostgreSQL session lock. The replacement retries at intervals of 0.5 to 5 seconds. On SIGTERM the incumbent stops scheduling work, drains its in-flight tasks, and closes its lock connection. Only then can the replacement initialize the journal, paper ledger, feeds and AI queue. A one-shot run with `--worker --once` fails immediately if another worker owns the lock.
+
 ## How the simulator fills and exits
 
 - Fast confirmed moves look for the nearest affordable slightly out-of-the-money 0DTE call or put, up to 0.5% from spot. Other qualifying setups use the next listed expiry and a strike within 0.75% of spot. If the Trade Plan blocks a sideways setup, there is no trade to simulate.

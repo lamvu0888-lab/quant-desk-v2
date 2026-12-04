@@ -118,20 +118,41 @@ class PaperLedger:
         return db.execute(self.journal.sql(sql), args)
 
     @contextmanager
-    def lock(self):
+    def lock(self, *, stopping=None):
+        """A daemon waits for its predecessor; direct/one-shot callers fail fast."""
         if self.journal.dsn:
-            with self.journal.connection() as db:
-                db.autocommit = True
-                if not db.execute("SELECT pg_try_advisory_lock(283931485)").fetchone()[0]:
-                    raise RuntimeError("Another paper worker is already active.")
-                yield lambda: db.execute("SELECT 1")
+            connection = self.journal.connection()
         else:
-            with closing(sqlite3.connect(str(self.journal.path) + ".paper-lock.sqlite3", timeout=0)) as db:
-                db.execute("BEGIN IMMEDIATE")
+            connection = closing(sqlite3.connect(str(self.journal.path) + ".paper-lock.sqlite3", timeout=0))
+        with connection as db:
+            if self.journal.dsn:
+                db.autocommit = True
+
+            def take():
+                if self.journal.dsn:
+                    return db.execute("SELECT pg_try_advisory_lock(283931485)").fetchone()[0]
                 try:
-                    yield lambda: None
-                finally:
-                    db.rollback()
+                    db.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+                    return False
+                return True
+
+            delay = .5
+            while stopping is None or not stopping.is_set():
+                if take():
+                    yield (lambda: db.execute("SELECT 1")) if self.journal.dsn else (lambda: None)
+                    return
+                if stopping is None:
+                    raise RuntimeError("Another paper worker is already active.")
+                if delay == .5:
+                    print("Paper worker on standby; waiting for the active writer to finish.", flush=True)
+                if stopping.wait(delay):
+                    break
+                delay = min(5., delay * 2)
+            # The stop arrived before ownership. No work may run on this branch.
+            yield None
 
     def meta(self, db, key, default=None):
         row = self.execute(db, "SELECT body FROM qd_paper_meta WHERE key=?", key).fetchone()

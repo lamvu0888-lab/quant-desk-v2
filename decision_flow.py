@@ -213,7 +213,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                 plan = assemble(levels)
     flow1 = Feed()
     if is_security(ctx.ticker) and session["status"] == "OPEN" and not ctx.paused:
-        flow1 = ctx.timeline(interval="1m")
+        flow1 = read["flow_1m"] if "flow_1m" in read else ctx.timeline(interval="1m")
     # Evaluate movement before entry and option gates. A fresh ignition should request
     # an immediate contract read on the worker even while a strategy remains in WAIT.
     sig = None

@@ -221,7 +221,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                 reaction_at=tail[i]["time"].isoformat(),price_context_ready=True,
                 entry_minimum=max(60,MIN_ENTRY_SCORE),regime=original.get("regime"))
     if minute_flow is None:
-        minute_flow = ctx.timeline(interval="1m")
+        minute_flow = read["flow_1m"] if "flow_1m" in read else ctx.timeline(interval="1m")
     flow1 = _flow_values(minute_flow,ctx,closed,1,3)
     flow5 = _flow_values(read.get("flow"),ctx,closed,5,1)
     floor = positive((original.get("flow") or {}).get("floor"))

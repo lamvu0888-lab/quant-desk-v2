@@ -121,6 +121,23 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
     return ctx, prices, list(attempts.values())
 
 
+def _settle_paper_flow(ctx, now_fn, *, pause=time.sleep):
+    """Start the two native refreshes, then sample their cache without scheduling more work."""
+    intervals = ("5m", "1m")
+    for interval in intervals:
+        ctx.timeline(interval=interval)
+    # Taking a new clock on each read allows a refresh received during this scan.
+    # The final cash decision clock is taken after the immutable flow observations.
+    for delay in (0, .1, .25, .65):
+        if delay:
+            pause(delay)
+        cached = replace(ctx, now=now_fn(), paused=True)
+        flows = {interval: cached.timeline(interval=interval) for interval in intervals}
+        if not any(feed.loading for feed in flows.values()):
+            break
+    return flows
+
+
 def _worker_routes(ticker, preference, schwab, attempts):
     """Explain absent SPX cash routes using only worker-local configuration state."""
     if ticker != "SPX":
@@ -144,13 +161,16 @@ def paper_closeout(now):
 
 
 def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *,
-               review_journal=None, watchlist=None, comparison_entries=False):
+               review_journal=None, watchlist=None, comparison_entries=False, stopping=None):
+    if stopping is not None and stopping.is_set():
+        return
     now = now_fn()
     # A persisted permission row alone may outlive the GitHub setting that
     # created it. Only the locally refreshed watchlist can authorize new work.
     if scenarios is not None:
         scenarios.drain()
-        scenarios.ai_allowed = lambda symbol: bool(watchlist and watchlist.allows(symbol, "ai"))
+        scenarios.ai_allowed = lambda symbol: bool((stopping is None or not stopping.is_set()) and watchlist
+                                                   and watchlist.allows(symbol, "ai"))
     initial = watchlist.permissions() if watchlist else {}
     if not initial:
         if review_journal is not None and session_state(now)["status"] == "OPEN":
@@ -182,6 +202,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         *kli_symbols, *ai_symbols, *recorded)
     diagnostics = []
     for symbol in dict.fromkeys(scan_symbols):
+        if stopping is not None and stopping.is_set():
+            break
         now = now_fn()
         if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
             break
@@ -195,7 +217,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         # A fresh 304 for the same policy extends the lease. Any intervening revision,
         # permission change, revocation or expiry invalidates this entire calculation.
         def still_allowed(grant=grant):
-            return watchlist.current(grant)
+            return (stopping is None or not stopping.is_set()) and watchlist.current(grant)
 
         queue = not closeout and scenarios is not None and "ai" in flags and planning_window(now) == "OPEN"
         scan_kli = paper_enabled and ("paper" in flags or "history" in flags)
@@ -214,6 +236,12 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             ctx.expiry_waiting = dte is None
             if scan_kli:
                 ctx.journal = review_journal
+            native_flow = None
+            if scan_kli and not closeout and store is not None and is_security(symbol):
+                native_flow = _settle_paper_flow(ctx, now_fn)
+                if not still_allowed():
+                    phase = "stale_watchlist"
+                    continue
             ctx, prices, attempts = _pick_pair(ctx, preference, now_fn)
             attempts = _worker_routes(symbol, preference, schwab, attempts)
             if not still_allowed():
@@ -235,7 +263,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
                                            "No cash price source could be read.", providers=attempts)
                 continue
-            read = read_workspace(ctx, prices=prices, include_flow=False) if closeout else read_workspace(ctx, prices=prices)
+            if native_flow is not None:
+                read = read_workspace(ctx, prices=prices, timeline=native_flow["5m"])
+                read["flow_1m"] = native_flow["1m"]
+            else:
+                read = read_workspace(ctx, prices=prices, include_flow=not closeout)
             if not still_allowed():
                 continue
             plan, *_ = build_decision(ctx, read, warm_options=False, defer_contract=True)
@@ -289,7 +321,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                                        "The worker could not complete this exact-symbol price scan.")
             print(f"Paper A/B/C planning unavailable for {symbol} ({type(exc).__name__}).", flush=True)
         finally:
-            if report:
+            if report and (stopping is None or not stopping.is_set()):
                 try:
                     if not still_allowed():
                         phase = "stale_watchlist"
