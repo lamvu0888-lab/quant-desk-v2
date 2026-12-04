@@ -134,21 +134,28 @@ def _return(plan, status, *reasons):
     return plan
 
 
-def _live_inputs(ctx, read, original, close, spot, bounds):
+def _live_input_issues(ctx, read, original, close, spot, bounds):
     timing = original.get("feed_timing") or {}
     quote_at = time_or_none(original.get("quote_at"))
+    issues = list(original.get("cash_issues") or [])
+    if quote_at and (ctx.now - quote_at).total_seconds() > 30:
+        issues.append("KLI cash quote exceeds 30 seconds.")
+    if getattr(ctx, "expiry_waiting", False):
+        issues.append("Waiting for the nearest listed expiration.")
+    if issues:
+        return issues
     bars = read.get("bars")
     if (not bounds or not bounds[0] <= ctx.now < bounds[1] or not is_security(ctx.ticker)
-            or ctx.paused or original.get("cash_issues") or display_plan(original) or simulated_context(ctx,read)
+            or ctx.paused or display_plan(original) or simulated_context(ctx,read)
             or original.get("session") != str(ctx.session) or original.get("expiry") != ctx.expiry
             or original.get("symbol") != ctx.ticker or original.get("source") != ctx.price_provider
-            or getattr(ctx,"expiry_waiting",False) or not spot or not quote_at or not 0 <= (ctx.now-quote_at).total_seconds() <= 30
+            or not spot or not quote_at or quote_at > ctx.now
             or not timing.get("quote_ready") or not read.get("bars_ready") or not close or not bars
             or bars.error or not bars.snapshot or feed_has_delay(bars) or bars.snapshot.meta.get("delayed")
             or bars.snapshot.received_at > ctx.now or bars.snapshot.meta.get("symbol") not in (None,ctx.ticker)
             or not 0 <= (ctx.now-close).total_seconds() < 60 or quote_at < close):
-        return False
-    return True
+        return ["Fresh, same-source regular-session cash quote and completed minute required."]
+    return []
 
 
 def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow=None, frozen_zones=None):
@@ -174,9 +181,8 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                 gamma_environment=env,regime=original.get("regime"), blocks=[], data_reasons=[],
                 entry_bar=closed.isoformat() if closed else None, quote_at=original.get("quote_at"),
                 demo=bool(display_plan(original) or simulated_context(ctx,read)), rank_contracts=True)
-    if not _live_inputs(ctx,read,original,closed,spot,bounds):
-        plan["data_reasons"] = ["Fresh, same-source regular-session cash quote and completed minute required.",
-                                *(original.get("cash_issues") or [])]
+    plan["data_reasons"] = _live_input_issues(ctx, read, original, closed, spot, bounds)
+    if plan["data_reasons"]:
         return _return(plan,"WAITING FOR KEY LEVEL",*plan["data_reasons"])
     plan["data_quality"] = {"price":"Current regular-session cash quote", "bar":"Completed 1m", "bar_at":closed.isoformat()}
     if not zones or not atr:

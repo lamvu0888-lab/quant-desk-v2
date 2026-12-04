@@ -56,6 +56,8 @@ REASONS = {
     "tradable minutes": "Insufficient session time",
     "fresh completed": "Fresh completed cash candles required",
     "setup candle close or later": "Quote precedes setup close",
+    "kli cash quote exceeds 30 seconds": "KLI cash quote exceeds 30 seconds",
+    "nearest listed expiration": "Nearest listed option expiration unavailable",
     "cash quote": "Verified cash quote required",
     "regular-session price": "Fresh regular-session price required",
     "fresh webull price": "Fresh Webull quote required",
@@ -192,7 +194,7 @@ def _diagnostics(plan):
         feeds[interval].update(source=_choice(row.get("source"), {"Tradytics"}), interval=interval,
             required=numeric(row.get("required")), available=numeric(row.get("available")),
             state=_choice(row.get("status"), {"fresh","late","stale","missing","delayed","disabled","quota_blocked","error","mismatched"}),
-            confirmation=_choice(row.get("confirmation"), {"confirmed","contrary","mixed","below_floor","missing_bins","no_direction","floor_unavailable"}))
+            confirmation=_choice(row.get("confirmation"), {"confirmed","contrary","mixed","below_floor","missing_bins","not_evaluated","no_direction","floor_unavailable"}))
     return feeds
 
 
@@ -254,6 +256,7 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
             refs[name] = intent
         unavailable = (phase != "evaluated" or not observation or (not evaluated if name != "kli" else kli_error))
         blocked_data = (bool(data_reasons) if name != "kli" else
+                        bool(observation.get("data_reasons")) or
                         any("same-source" in reason for reason in (observation.get("reasons") or [])))
         family_phases[name] = ("candidate queued" if name in refs else "data not ready" if phase == "no_prices" else "not scanned" if unavailable
                                else "data not ready" if blocked_data else "setup rejected")

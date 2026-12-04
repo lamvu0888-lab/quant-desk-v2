@@ -42,7 +42,7 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     scope = ctx.scope
     bar_at = _iso(read.get("minute_close"))
     keys = ("status", "score", "setup", "direction", "atr", "zone", "evidence", "confirmations",
-            "market_context", "gamma_environment", "regime", "flow", "cvd", "reasons", "missing",
+            "market_context", "gamma_environment", "regime", "flow", "cvd", "reasons", "missing", "data_reasons",
             "entry", "trigger", "stop", "tp1", "tp2", "hold", "version", "reaction_at", "confirmation_mode",
             "opening_fallback", "rule_version")
     summary = {k: plan.get(k) for k in keys}

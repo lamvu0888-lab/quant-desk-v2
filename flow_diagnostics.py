@@ -32,8 +32,10 @@ def flow_health(feed, ctx, minutes, price_close, side, floor, count):
     elif received>ctx.now or minutes==1 and (ctx.now-received).total_seconds()>90:
         status, reason = "late", "Receipt outside the decision window"
     threshold = numeric(floor)
-    if status!="fresh" or None in bins:
+    if None in bins:
         confirmation = "missing_bins"
+    elif status != "fresh":
+        confirmation = "not_evaluated"
     elif not side:
         confirmation = "no_direction"
     elif all(side*v < 0 for v in bins):
