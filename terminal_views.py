@@ -1469,6 +1469,7 @@ def trade_plan(ctx):
     from kli_views import key_level_panel
     from market_session import session_state
     from movement_command import confirmed_direction
+    from paper_scan_health import panel as paper_worker_status
     from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
 
     positions = pinned_positions(ctx, all_tracks=True)
@@ -1522,6 +1523,7 @@ def trade_plan(ctx):
                     st.caption("Opening exception · Tradytics unavailable; broker price and pressure confirmed.")
                 st.caption("A qualified setup is not a paper fill. The worker still checks execution and risk.")
         st.caption("Strategy focus updates with current evidence. Strategy details are optional.")
+    paper_worker_status(ctx)
     with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:
         if details.open:
             view = st.selectbox("Inspect", (ORIGINAL, KLI, MOVEMENT, ABC, "History & data"), key="trade_detail_selector")

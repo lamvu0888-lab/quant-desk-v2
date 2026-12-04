@@ -6,6 +6,7 @@ from decision_flow import build_decision, price_quote_issues
 from discord_monitor import monitor_dte
 from market_session import ET, active_session, rth_bounds, session_state
 from paper_engine import clock
+from paper_scan_health import save as save_scan_health, summary as scan_health
 from terminal_views import Desk, read_price, read_workspace
 from v3_provenance import display_plan, simulated_feed
 from terminal_data import time_or_none, chart_buckets
@@ -141,6 +142,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
     kli_symbols = tuple(s for s in monitored if s in permitted_paper or s in recorded)
     scan_symbols = tuple(s for s in kli_symbols if s in permitted_paper) if closeout else (
         *kli_symbols, *ai_symbols, *recorded)
+    diagnostics = []
     for symbol in dict.fromkeys(scan_symbols):
         now = now_fn()
         if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
@@ -148,6 +150,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         queue = not closeout and scenarios is not None and symbol in ai_symbols and planning_window(now) == "OPEN"
         if not queue and symbol not in recorded and symbol not in kli_symbols:
             continue
+        report = not closeout and symbol in kli_symbols and symbol in permitted_paper
+        phase = ("no_watchlist" if watchlist is None else "stale_watchlist"
+                 if not paper_enabled else "evaluated")
+        attempts, source, plan, original, kli = (), None, None, None, None
+        original_error = kli_error = False
         try:
             dte = monitor_dte(store, symbol, active_session(now), now, schwab)
             source = price_source(symbol, preference, webull, schwab)
@@ -163,10 +170,14 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 ctx.monitor_features = ("monitor",) + (("paper",) if permitted_here else ()) + (
                     ("history",) if symbol in recorded else ()) + (("ai",) if symbol in ai_symbols else ())
             now = ctx.now
+            source = ctx.price_provider
             if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
+                report = False
                 continue
             queue = queue and planning_window(now) == "OPEN"
             if prices is None:
+                if phase == "evaluated":
+                    phase = "no_prices"
                 if queue:
                     scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
                                            "No cash price source could be read.", providers=attempts)
@@ -174,13 +185,17 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             read = read_workspace(ctx, prices=prices, include_flow=False) if closeout else read_workspace(ctx, prices=prices)
             plan, *_ = build_decision(ctx, read, warm_options=False, defer_contract=True)
             if plan.get("symbol") != symbol or display_plan(plan):
+                if phase == "evaluated":
+                    phase = "invalid_plan"
+                plan = None
                 continue
             if (paper_enabled and symbol in kli_symbols and "paper" in ctx.monitor_features
                     and watchlist.allows(symbol)):
                 try:
                     from monitor_engine import process_paper_scan
-                    process_paper_scan(review_journal, ctx, read, flags=ctx.monitor_features, plan=plan)
+                    original = process_paper_scan(review_journal, ctx, read, flags=ctx.monitor_features, plan=plan)
                 except Exception as exc:
+                    original_error = True
                     print(f"Original/Early paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             if closeout:
                 continue
@@ -196,8 +211,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     flags = ctx.monitor_features
                     if watchlist is not None and not watchlist.allows(symbol):
                         flags = tuple(flag for flag in flags if flag != "paper")
-                    record_scan(review_journal, ctx, read, plan, flags, allow_ai=False, get_now=now_fn)
+                        if phase == "evaluated":
+                            phase = "stale_watchlist"
+                    kli = record_scan(review_journal, ctx, read, plan, flags, allow_ai=False, get_now=now_fn)
                 except Exception as exc:
+                    kli_error = True
                     print(f"Paper KLI recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             if queue and plan.get("price_context_ready") and any(not p["reasons"] for p in attempts):
                 scenarios.daily(plan, read, now)
@@ -206,8 +224,23 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                                        "No verified cash quote and completed candle pair for this scan.",
                                        providers=attempts)
         except Exception as exc:
+            if phase == "evaluated":
+                phase = "scan_error"
             if queue:
                 scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
                                        "The worker could not complete this exact-symbol price scan.")
             print(f"Paper A/B/C planning unavailable for {symbol} ({type(exc).__name__}).", flush=True)
-
+        finally:
+            if report:
+                try:
+                    diagnostics.append((symbol, now, scan_health(
+                        phase, attempts=attempts, source=source, plan=plan, early=original,
+                        kli=kli, evaluated=original is not None and not display_plan(original),
+                        early_error=original_error, kli_error=kli_error)))
+                except Exception as exc:
+                    print(f"Paper scan status unavailable ({type(exc).__name__}).", flush=True)
+    if diagnostics:
+        try:
+            save_scan_health(review_journal, diagnostics)
+        except Exception as exc:
+            print(f"Paper scan status could not be saved ({type(exc).__name__}).", flush=True)
