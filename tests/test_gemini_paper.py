@@ -223,6 +223,11 @@ def test_full_plan_entry_exit_review_and_next_plan(tmp_path, monkeypatch):
         assert t["state"] == "CLOSED" and len(t["fills"]) == 2
         book.save(db, t, now[0])
         assert db.execute("SELECT count(*) FROM qd_gemini_job WHERE kind='review'").fetchone() == (0,)
+    # Current AI permission must still cover the trade before a review is queued.
+    for symbols in ((), ("QQQ",)):
+        book.queue_reviews(allowed_symbols=symbols)
+    with journal.connection() as db:
+        assert db.execute("SELECT count(*) FROM qd_gemini_job WHERE kind='review'").fetchone() == (0,)
     # The trade is durably closed before even a failed/restarted advisor runs.
     for _ in range(2):
         PaperLedger(journal, q).queue_reviews()

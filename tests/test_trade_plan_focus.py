@@ -83,6 +83,7 @@ trade_plan(SimpleNamespace(ticker="SPX", price_provider="Schwab", preview=False,
     assert "**WAIT** · Paper position status unavailable" in [m.value for m in app.markdown]
     assert any(node.proto.label == "Open Paper Trading ledger" for node in app.get("link_button"))
     assert any(exp.label == "What the Movement Detector missed" for exp in app.expander)
+    assert any(exp.label == "Paper worker status" for exp in app.expander)
     assert not decision_calls
     assert "OperationalError; code=SQLITE_ERROR" in caplog.text
     assert "no such table" not in caplog.text

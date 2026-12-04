@@ -146,6 +146,7 @@ def assess(plan, read, daily, now):
 
 class ScenarioMonitor:
     def __init__(self, journal, clock=None, webull=None, schwab=None):
+        self.ai_allowed = None  # Standalone worker supplies a live authorization callback.
         self.providers = webull, schwab
         self.next_pre = {}
         self._last_gate = {}
@@ -283,6 +284,8 @@ class ScenarioMonitor:
             break
 
     def draft(self, symbol, day, now):
+        if self.ai_allowed and not self.ai_allowed(symbol):
+            return
         with self.journal.connection() as db:
             latest = self.jobs.session_plan(db,symbol,day)
         if latest and latest["state"] != "expired":
@@ -323,7 +326,7 @@ class ScenarioMonitor:
         return {"session": prior, "observed_minutes": len(rows),
                 "original_checks": dict(regular.most_common(5)), "gemini_checks": dict(shadow.most_common(5))}
 
-    def daily(self, plan, read, now):
+    def daily(self, plan, read, now, *, still_allowed=None):
         symbol, session = plan["symbol"], plan["session"]
         with self.journal.connection() as db:
             daily = self.jobs.session_plan(db, symbol, session)
@@ -390,9 +393,9 @@ class ScenarioMonitor:
             self.planner_wait(symbol, session, "Regular", now, "Fewer than three distinct eligible cash levels.",
                               distinct_cash_levels=len(set(snapshot["levels"].values())))
             return daily
-        return self.publish_request(snapshot,daily,now,close-timedelta(minutes=5))
+        return self.publish_request(snapshot,daily,now,close-timedelta(minutes=5),still_allowed=still_allowed)
 
-    def publish_request(self,snapshot,previous,now,cutoff):
+    def publish_request(self,snapshot,previous,now,cutoff,*,still_allowed=None):
         symbol, session = snapshot["symbol"], snapshot["session"]
         deadline = min(now+timedelta(minutes=10),cutoff).timestamp()
         if deadline <= max(now,self.clock()).timestamp():
@@ -414,6 +417,8 @@ class ScenarioMonitor:
         snapshot["previous_results"] = lessons
         with self.journal.connection() as db:
             self.jobs.lock_plan(db,symbol,session)
+            if (still_allowed is not None and not still_allowed()) or (self.ai_allowed and not self.ai_allowed(symbol)):
+                return previous
             current = self.jobs.session_plan(db,symbol,session)
             if (current or {}).get("id") != (previous or {}).get("id"):
                 return current
@@ -427,12 +432,27 @@ class ScenarioMonitor:
             self.jobs.enqueue(db,f"plan:{session}:{symbol}:v{revision}", "plan",symbol,session,now,snapshot,deadline)
             return self.jobs.session_plan(db,symbol,session)
 
-    def record(self, plan, read, now, ctx=None):
+    def record(self, plan, read, now, ctx=None, *, published=None, still_allowed=None):
         if display_plan(plan) or session_state(now)["status"] != "OPEN":
             return
         symbol, day = plan["symbol"], plan["session"]
-        daily = self.daily(plan, read, now)
-        candidate, reasons = assess(plan, read, daily, now)
+        standalone = still_allowed is not None
+        if standalone and not still_allowed():
+            return
+        daily = published if standalone else self.daily(plan, read, now)
+        reasons = []
+        if standalone and daily and daily.get("state") == "ready":
+            data = daily.get("input") or {}
+            anchor, ready = time_or_none(data.get("as_of")), time_or_none(daily.get("at"))
+            if (not anchor or not ready or not anchor <= ready <= now or
+                    data.get("source") != plan.get("source") or data.get("symbol") != symbol or
+                    data.get("session") != day):
+                reasons.append("Published A/B/C plan does not match the current cash source, ticker or session clock.")
+            if not plan.get("rank_contracts") or ctx is None:
+                reasons.append("Standalone A/B/C comparison requires exact-contract ranking and paper risk checks.")
+        candidate = None
+        if not reasons:
+            candidate, reasons = assess(plan, read, daily, now)
         ident = f"gemini-entry:{day}:{symbol}:{plan.get('entry_bar')}"
         if candidate:
             rows = self.journal.records(symbol, "candidate", scope=plan_scope(plan), settled=True, limit=1200)
@@ -453,6 +473,12 @@ class ScenarioMonitor:
                         if candidate["status"] not in ENTRY_STATES:
                             reasons, candidate = candidate.get("missing") or candidate.get("blocks") or ["No qualified contract for the revised scenario."], None
         captured = max(now, self.clock())
+        if standalone and candidate:
+            from ranked_position import approved_series
+            rec = candidate.get("contract_recommendation") or {}
+            _, issue = approved_series({"symbol": symbol, "origin": captured, "plan": candidate}, captured)
+            if issue or rec.get("daily_capacity_verified") is not True:
+                candidate, reasons = None, [issue or "Daily paper risk capacity was not verified."]
         if candidate and (session_state(captured)["status"] != "OPEN"
                           or captured - utc(plan["entry_bar"]) > timedelta(seconds=90)
                           or captured - utc(plan["quote_at"]) > timedelta(seconds=45)):
@@ -463,7 +489,11 @@ class ScenarioMonitor:
                 current = self.jobs.session_plan(db,symbol,day)
                 if not current or current["id"] != daily["id"] or current["state"] != "ready":
                     candidate, reasons = None, ["Scenario superseded during evaluation."]
+            if standalone and not still_allowed():
+                return
             if candidate:
+                if standalone:
+                    candidate["standalone_abc"] = True
                 seen = self.jobs.run(db, "SELECT 1 FROM qd25_observation WHERE id=?", ident).fetchone()
                 if not seen:
                     if self.journal._claim_entry_window(db, symbol, "Gemini paper comparison", captured, ENTRY_COOLDOWN):

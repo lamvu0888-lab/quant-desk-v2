@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from instrument_universe import is_security
+from cash_pair import cash_quote_feed, cash_structure_issue, feed_issue
 from datetime import datetime, timedelta
 
 from adaptive_exits import propose as propose_exits
 from data_utils import DataError, field, utc
 from dealer_hedging import UNITS, hedge_scenarios, hedge_snapshot, level_crossings
-from futures_proxy import price_confirmation, recent_pressure
+from futures_proxy import price_confirmation, recent_pressure, pressure_health
+from flow_diagnostics import flow_health
 from schwab_futures import fetch_context as schwab_futures_context
 from v3_provenance import simulated_context, simulated_feed
 from early_flow import confirmation
@@ -17,7 +19,7 @@ from iv_decision import iv_read
 from market_session import ET, session_state
 from movement_detector import cvd_context
 from option_quotes import atm_iv_sample, option_review, quote_age
-from terminal_data import (INDICES, exposure_obj, feed_has_delay, numeric, positive, same_ticker,
+from terminal_data import (INDICES, completed_boundary, exposure_obj, feed_has_delay, numeric, positive, same_ticker,
                            source_stamp, time_or_none)
 from trade_probability import evaluate_plan
 from tradingview_levels import dark_levels, dealer_levels
@@ -70,7 +72,11 @@ def price_quote_issues(ctx, quote, *, setup_close=None):
             issues.append("Tradytics price feed has a reported delay or error.")
         if not quote_feed.snapshot:
             issues.append("Waiting for a Tradytics quote snapshot.")
-    if not issues and setup_close and stamp and stamp < setup_close - timedelta(seconds=5):
+    if not issues:
+        problem = feed_issue(cash_quote_feed(ctx), ctx.ticker, ctx.now, ctx.price_provider, stamp)
+        if problem:
+            issues.append(f"{ctx.price_provider} cash quote: {problem}.")
+    if not issues and setup_close and stamp and stamp < setup_close:
         issues.append(f"Waiting for a {ctx.price_provider} quote from the setup candle close or later.")
     return issues
 
@@ -101,7 +107,17 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     spot = positive(quote.get("price"))
     stamp = time_or_none(field(quote, "price_at", "time"))
     quote_issues = price_quote_issues(ctx, quote, setup_close=read.get("minute_close"))
-    quality = list(dict.fromkeys([*read["reasons"], *quote_issues]))
+    # A route can return its best available pair for diagnostics even when all providers
+    # failed. Apply the same structural check to every strategy consuming that pair.
+    cash_issues = list(quote_issues)
+    if not read.get("bars_ready", True):
+        cash_issues.append(f"Waiting for fresh completed {ctx.price_provider} candles.")
+    if session_state(ctx.now)["status"] == "OPEN":
+        five_close = utc(read["buckets"][-1]["time_utc"]) + FIVE_MINUTES if read["buckets"] else None
+        expected = completed_boundary(ctx.now, ctx.session, FIVE_MINUTES)
+        if issue := cash_structure_issue(five_close, expected, read.get("minute_close"), ctx.now):
+            cash_issues.append(issue)
+    quality = list(dict.fromkeys([*read["reasons"], *cash_issues]))
     gamma = usable_exposure(ctx, "gamma", read["gamma_feed"])
     use_webull_chain = bool(ctx.expiry and ctx.has_webull_options)
     webull_chain = ctx.option_chain(ctx.expiry, provider="Webull")[0] if use_webull_chain and warm_options else Feed()
@@ -114,10 +130,15 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     cvd_proxy = None
     cross_market = None
     futures_status = {}
+    pressure_diagnostics = {s: pressure_health(None,s,minute_close,ctx.now,future=ctx.ticker=="SPX",
+                            disabled=ctx.paused or not ctx.webull_store or session["status"]!="OPEN")
+                            for s in (("ES","MES") if ctx.ticker=="SPX" else (ctx.ticker,))}
     if (ctx.ticker == "SPX" and ctx.webull_store and
             callable(getattr(ctx.webull_store, "futures_activity", None)) and minute_close and not ctx.paused):
         for root in ("ES", "MES"):
             feed = ctx.webull_store.futures_activity(root, ctx.now, ctx.session, paused=ctx.paused)
+            health = pressure_health(feed,root,minute_close,ctx.now,future=True)
+            pressure_diagnostics[root] = health
             if feed.error or not feed.snapshot or simulated_feed(feed) or feed_has_delay(feed) or feed.snapshot.meta.get("delay_minutes") != 0:
                 futures_status[root] = {
                     "price": ("Webull rejected the candle request" if feed.error and "HTTP 403" in str(feed.error)
@@ -133,15 +154,17 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             }
             if not cross_market:
                 cross_market = aligned
-            if not points and feed.obj.get("points"):
-                points = feed.obj["points"]
+            if health["status"] == "aligned":
+                futures_status[root]["footprint"] = "Observed footprint confirmed"
+            if health["status"] != "aligned":
+                continue
+            candidate = feed.obj.get("points", [])
+            value = recent_pressure(candidate, minute_close)
+            if not points or value is not None and cvd_proxy is None:
+                points = candidate
                 footprint_source = f"{root} footprint proxy"
-            value = recent_pressure(feed.obj.get("points", []), minute_close)
-            if value is not None:
-                points = feed.obj["points"]
-                footprint_source = f"{root} footprint proxy"
-                cvd_proxy = {**value, "symbol": feed.obj.get("contract"), "quality": "footprint"}
-                break
+                if value is not None:
+                    cvd_proxy = {**value, "symbol": feed.obj.get("contract"), "quality": "footprint"}
     elif ctx.ticker not in INDICES and minute_close:
         value = cvd_context(read["candles"], ctx.session, minute_close, f"{ctx.ticker} estimated share CVD")
         if value["delta"] is not None:
@@ -149,8 +172,9 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     if (session["status"] == "OPEN" and not ctx.paused and not ctx.preview and minute_close
             and ctx.ticker not in INDICES and callable(getattr(ctx.webull_store, "stock_footprint", None))):
         footprint = ctx.webull_store.stock_footprint(ctx.ticker)
-        if (not footprint.error and footprint.snapshot and footprint.snapshot.meta.get("symbol") == ctx.ticker
-                and not simulated_feed(footprint) and footprint.snapshot.meta.get("delay_minutes") == 0):
+        health = pressure_health(footprint,ctx.ticker,minute_close,ctx.now)
+        pressure_diagnostics[ctx.ticker] = health
+        if health["status"] == "aligned":
             footprint_source = f"{ctx.ticker} observed footprint"
             points = footprint.obj.get("points", [])
             pressure = recent_pressure(points, minute_close)
@@ -226,10 +250,20 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         plan["price_fallback"] = bool(ctx.price_fallback)
     plan["underlying_cost_bps"] = 1.0
     plan["data_reasons"] = quality
+    plan["cash_issues"] = cash_issues
     bar_at = time_or_none(plan["bar"])
     gamma_at = source_stamp("exposure", read["gamma_feed"], ctx.ticker) if gamma else None
     flow_stamp = read.get("flow_stamp")
     plan["flow_at"] = flow_stamp.isoformat() if flow_stamp else plan["flow"].get("stamp")
+    direction = plan.get("direction")
+    floor = positive((plan.get("flow") or {}).get("floor"))
+    plan["flow_diagnostics"] = {
+        "5m": flow_health(read.get("flow"),ctx,5,read.get("price_stamp"),direction,floor,2),
+        "1m": flow_health(flow1,ctx,1,minute_close,direction,floor/5 if floor else None,3),
+    }
+    plan["pressure_diagnostics"] = pressure_diagnostics
+    if ctx.ticker=="SPX":
+        plan["futures_feed_status"] = futures_status
     plan["gamma_at"] = gamma_at.isoformat() if gamma_at else None
     plan["feed_timing"] = {"quote_age": quote_age(stamp, ctx.now), "quote_ready": not quote_issues,
                            "minute_at": minute_close.isoformat() if minute_close else None,
@@ -266,7 +300,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                               f"{ctx.ticker} estimated share CVD")
     if ctx.ticker in INDICES:
         plan["cvd"] = {"label": "Native share CVD unavailable for this index", "delta": None, "close": None}
-    plan["price_context_ready"] = bool(not quote_issues and read.get("bars_ready", True) and not ctx.paused and not read["bars"].error and
+    plan["price_context_ready"] = bool(not cash_issues and read.get("bars_ready", True) and not ctx.paused and not read["bars"].error and
                                        not feed_has_delay(read["bars"]) and bar_at and
                                        0 <= (ctx.now - bar_at).total_seconds() <= (FIVE_MINUTES + 2 * MINUTE).total_seconds())
     plan["dealer_note"] = ("Negative GEX can amplify moves" if plan["gex"] is not None and plan["gex"] < 0 else

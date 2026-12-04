@@ -53,10 +53,12 @@ def run_worker(once=False):
         print(f"AI advisor setup unavailable ({type(exc).__name__}). Check the model and journal permissions.", flush=True)
         advisor = client = None
     scheduler_requested = config("QD_PAPER_ABC_SCHEDULER").strip().lower() in ("1", "true", "yes")
-    ledger = PaperLedger(journal, None if scheduler_requested else advisor)
+    comparison_entries = scheduler_requested and config("QD_PAPER_ABC_COMPARISON_ENTRIES").strip().lower() == "true"
+    ledger = PaperLedger(journal, None if scheduler_requested else advisor,
+                         comparison_advisor=advisor if comparison_entries else None)
     webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us")) if webull_ready else None
     tradytics = FeedStore(TradyticsClient(key, config("TRADYTICS_AUTH_MODE", "query")))
-    worker = PaperWorker(ledger, webull, tradytics, schwab=schwab)
+
     last_review = None
     reviews = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-paper") if advisor else None
     pending = None
@@ -64,35 +66,43 @@ def run_worker(once=False):
     next_swing = 0.0
     scheduler = scan_pool = scan_task = None
     watchlist = watch_pool = watch_task = None
-    next_scan = next_watchlist = 0.0
+    next_scan = 0.0
     research = None
     next_research = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
 
+    def fresh_permission(symbol, feature):
+        return watchlist is not None and watchlist.allows(symbol, feature)
+
+    worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
+
     def process_advice():
+        allowed = watchlist.symbols("ai") if watchlist else ()
+        if not allowed:
+            return False
         if not scheduler_requested:
-            ledger.queue_reviews()
-        from paper_abc_scheduler import permitted_symbols
-        symbols = permitted_symbols(journal, "ai") if scheduler_requested else None
-        return advisor.process_one(client, clock, plan_symbols=symbols)
+            ledger.queue_reviews(allowed_symbols=allowed)
+        allowed = watchlist.symbols("ai")
+        return advisor.process_one(client, clock, plan_symbols=allowed if scheduler_requested else None,
+                                   allowed_symbols=allowed)
 
     try:
         with ledger.lock() as assert_lock:
             ledger.start(clock())
             print("Paper worker connected to the Trade Plan journal.", flush=True)
+            from paper_watchlist import PaperWatchlist, watchlist_source
+            try:
+                source = watchlist_source(config)
+            except ValueError:
+                source = None
+            watchlist = PaperWatchlist(journal, source)
+            if once:
+                watchlist.refresh(clock)
+            else:
+                watch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-watchlist")
             if research_pool:
                 from paper_abc_scheduler import context_window, paper_closeout, scan_plans
-                from paper_watchlist import PaperWatchlist, watchlist_source
                 from v3_daily import paper_daily
-                try:
-                    source = watchlist_source(config)
-                    if source is not None:
-                        watchlist = PaperWatchlist(journal, source)
-                        watch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-watchlist")
-                    else:
-                        print("Original/Early scanning waits for a configured shared watchlist source.", flush=True)
-                except ValueError:
-                    print("Original/Early scanning waits for valid shared watchlist settings.", flush=True)
                 preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
                               "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
                 scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
@@ -122,8 +132,7 @@ def run_worker(once=False):
                     print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
             while True:
                 assert_lock()
-                if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= next_watchlist):
-                    next_watchlist = time.monotonic() + 30
+                if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= watchlist.next_attempt):
                     watch_task = watch_pool.submit(watchlist.refresh, clock)
                 if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
                     if swing_task is not None:
@@ -141,13 +150,12 @@ def run_worker(once=False):
                     opened, closed = rth_bounds(session)
                     if now < closed:
                         session = active_session(opened - timedelta(seconds=1))
-                    if last_review != session:
+                    if last_review != session and watchlist.ready():
                         with journal.connection() as db:
                             review_key = "review:" + str(session)
                             if ledger.meta(db, review_key) is None:
                                 baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
-                                permissions = journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
-                                ml = set(permissions[0]["payload"]["ml"]) if permissions else None
+                                ml = set(watchlist.symbols("ml"))
                                 ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
                         last_review = session
                 except Exception as exc:
@@ -164,7 +172,7 @@ def run_worker(once=False):
                     if research is not None and research.exception() is not None:
                         print(f"Paper session review failed ({type(research.exception()).__name__}).", flush=True)
                     next_research = time.monotonic() + 120
-                    research = research_pool.submit(paper_daily, journal, now)
+                    research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions if watchlist else {})
                 if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
                         and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
                              or watchlist and watchlist.ready() and paper_closeout(now))):
@@ -172,7 +180,7 @@ def run_worker(once=False):
                         print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                     next_scan = time.monotonic() + 60
                     scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
-                                                 review_journal=journal, watchlist=watchlist)
+                                                 review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries)
                 if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
                     if pending is not None:
                         try:
@@ -543,6 +551,23 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.dataframe(review["model"], hide_index=True, width="stretch")
             st.caption("Recommendations are advisory. Small samples and unfilled alerts limit what the model can learn.")
 
+    if selected_symbol is None and not is_demo:
+        with st.expander("Paper worker status", on_change="rerun", key="standalone_worker_status") as diagnostics:
+            if diagnostics.open:
+                from paper_scan_health import DB_ERRORS, render_status
+                from paper_worker_report import report
+
+                symbol = st.radio("Worker ticker", ("SPX", "SPY", "QQQ"), horizontal=True)
+                st.button("Refresh worker evidence", key="refresh_standalone_evidence")
+                try:
+                    evidence = report(read_connection, (symbol,), clock())
+                except DB_ERRORS:
+                    st.caption("The saved worker evidence could not be read.")
+                else:
+                    render_status(evidence["tickers"][symbol])
+                    st.download_button("Download worker evidence", json.dumps(evidence, indent=2),
+                                       file_name=f"paper-worker-{symbol}.json", mime="application/json",
+                                       on_click="ignore")
     view()
 
 

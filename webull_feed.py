@@ -4,6 +4,7 @@ from __future__ import annotations
 from instrument_universe import root_matches
 import threading
 import time
+from cash_pair import first_cash_gap
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -12,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
 from futures_proxy import activity, choose_contract, footprint_points, merge_footprint
 from live_chain import contract_symbol, occ_info, unwrap
-from market_session import ET, rth_bounds, session_state
+from market_session import active_session, ET, rth_bounds, session_state
 from my_webull_adapter import WebullSDKAdapter, WebullSymbolUnavailable, category_for, normalize_candles, normalize_quote
 from rate_control import RequestBudget
 from terminal_data import INDICES, numeric, time_or_none, valid_date
@@ -266,18 +267,19 @@ class WebullFeedStore:
 
     def _read_footprint(self, ticker):
         client = self._client()
+        started = datetime.now(UTC)
         raw = client.request("Stock footprint", client.data.market_data.get_footprint, self.budget,
                              symbols=[ticker], category=self._category_hints.get(ticker) or category_for(ticker, self.settings.category),
                              timespan="M1", count="10", real_time_required=True, trading_sessions="RTH")
         now = datetime.now(UTC)
-        if reported_delay(raw, ticker) != 0:
-            raise DataError("Footprint zero-delay entitlement unverified.")
+        if not _symbol_in_payload(raw, ticker) or reported_delay(raw, ticker) != 0:
+            raise DataError("Footprint symbol or zero-delay entitlement unverified.")
         points = []
         for row in records(raw, ticker):
             start = time_or_none(row.get("time"))
             buy, sell = numeric(row.get("buy_total")), numeric(row.get("sell_total"))
             if (row.get("closed") is not False and not row.get("forming") and start
-                    and not start.second and not start.microsecond and start + MINUTE <= now
+                    and not start.second and not start.microsecond and start + MINUTE <= started
                     and buy is not None and sell is not None and min(buy, sell) >= 0):
                 point = {"time": (start + MINUTE).isoformat(), "delta": buy - sell, "volume": buy + sell}
                 if _symbol_in_payload(raw, ticker):
@@ -310,6 +312,7 @@ class WebullFeedStore:
                       "Waiting for aligned zero-delay footprint")
             return replace(feed, snapshot=replace(feed.snapshot, data={
                 **feed.obj, "points": points, "footprint_status": status,
+                "footprint_received_at": fp.snapshot.received_at.isoformat() if fp.snapshot and not fp.error else None,
             }))
 
     def _read_futures(self, key):
@@ -365,7 +368,16 @@ class WebullFeedStore:
             # Keep a warm history and request a short overlapping tail on normal updates.
             recent = all(data and started - time_or_none(data["last_bar_utc"]) < 7 * MINUTE
                          for data in previous.values())
-            raw = client.history_batch(tickers, category, 10 if recent else self._history_count, self.budget)
+            count = self._history_count
+            if recent:
+                opened, _ = rth_bounds(active_session(started))
+                count = 10
+                for previous_data in previous.values():
+                    through = time_or_none(previous_data["last_bar_utc"])+MINUTE
+                    gap = first_cash_gap(previous_data.get("candles",[]),opened,through)
+                    if gap:
+                        count = max(count, min(self._history_count, 2+(started-gap)//MINUTE))
+            raw = client.history_batch(tickers, category, count, self.budget)
         received = datetime.now(UTC)
         result = {}
         for ticker in tickers:
@@ -379,7 +391,7 @@ class WebullFeedStore:
                                     self._category_hints.popitem(last=False)
                     data = normalize_quote(raw, ticker, now=received)
                 else:
-                    if len(tickers) > 1 and not _symbol_in_payload(raw, ticker):
+                    if (len(tickers) > 1 or category == "US_INDEX") and not _symbol_in_payload(raw, ticker):
                         raise DataError("Webull returned no bars identified with this ticker")
                     data = normalize_candles(raw, ticker, now=started)
                     if previous[ticker] and data["last_bar_utc"] < previous[ticker]["last_bar_utc"]:
@@ -389,7 +401,7 @@ class WebullFeedStore:
                     data["candles"] = [merged[stamp] for stamp in sorted(merged)[-self._history_count:]]
                     # Keep the actual latest market time in this response for freshness checks.
                     data["received_utc"] = received.isoformat()
-                result[ticker] = Snapshot(data, {"symbol": ticker, "delay_minutes": data["delay_minutes"],
+                result[ticker] = Snapshot(data, {"symbol": ticker, "source": "Webull", "delay_minutes": data["delay_minutes"],
                                                  "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, received)
             except DataError as exc:
                 result[ticker] = _error(exc)
@@ -575,7 +587,7 @@ def webull_price_quality(quote, bars, settings, now, *, paused=False, ticker=Non
     stamp = time_or_none(q.get("price_time_utc"))
     bid_ask = time_or_none(q.get("quote_time_utc"))
     price, kind = q.get("last_price"), "Index value" if q.get("ticker") == "SPX" else "Last trade"
-    if ((stamp is None or now - stamp > timedelta(seconds=settings.quote_max_age))
+    if ((ticker or q.get("ticker")) != "SPX" and (stamp is None or now - stamp > timedelta(seconds=settings.quote_max_age))
             and bid_ask and q.get("midpoint") and 0 <= (now - bid_ask).total_seconds() <= settings.quote_max_age):
         stamp, price, kind = bid_ask, q["midpoint"], "Bid/ask midpoint"
     last = time_or_none(h.get("last_bar_utc"))

@@ -100,15 +100,18 @@ def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
     return {"status":"HTTP acknowledged"}
 
 
-def paper_daily(journal, now):
+def paper_daily(journal, now, *, permissions=None):
     """Use the existing stage leases and paid-feedback guard, without notifying Discord."""
-    records = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
-    saved = records[0]["payload"] if records else {}
+    if permissions is None:
+        records = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
+        saved = records[0]["payload"] if records else {}
+    else:
+        saved = permissions() if callable(permissions) else permissions
     saved = saved if isinstance(saved,dict) else {}
     permissions = {}
     for key in ("history","ai","ml"):
         values = saved.get(key)
-        permissions[key] = tuple(dict.fromkeys(s for s in values if is_security(s))) if isinstance(values,list) else ()
+        permissions[key] = tuple(dict.fromkeys(s for s in values if is_security(s))) if isinstance(values,(list,tuple)) else ()
     permissions["discord"] = ()
     return daily(journal, now, permissions=permissions, paper_review=True)
 

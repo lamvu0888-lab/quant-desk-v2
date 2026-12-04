@@ -86,14 +86,15 @@ def _flow_values(feed, ctx, close, width, n):
             or snap.meta.get("interval") != f"{width}m" or snap.meta.get("delayed")
             or snap.meta.get("symbol") not in (None,ctx.ticker)
             or snap.meta.get("expiry") not in (None,ctx.expiry)
-            or not 0 <= (ctx.now-snap.received_at).total_seconds() <= 90):
+            or not 0 <= (ctx.now-snap.received_at).total_seconds() <= max(90,width*60)):
         return [None]*n
     rows = [r for r in feed.rows if r.get("symbol") in (None,ctx.ticker) and
             r.get("expiry") in (None,ctx.expiry) and r.get("interval") in (None,f"{width}m")
             and not r.get("delayed") and not (numeric(r.get("delay_minutes")) or 0)]
     # Source timestamps denote starts. Read the original intervals; never divide an aggregate.
     starts = [close-(n-j)*width*MINUTE for j in range(n)]
-    return window(rows,"net_premium_usd",starts)
+    return window([r for r in rows if (t:=time_or_none(r.get("time"))) and
+                   t+width*MINUTE<=snap.received_at],"net_premium_usd",starts)
 
 
 def _confirmations(tail, side, reaction_at, boundary, opened, flow1, flow5, floor):
@@ -138,14 +139,14 @@ def _live_inputs(ctx, read, original, close, spot, bounds):
     quote_at = time_or_none(original.get("quote_at"))
     bars = read.get("bars")
     if (not bounds or not bounds[0] <= ctx.now < bounds[1] or not is_security(ctx.ticker)
-            or ctx.paused or display_plan(original) or simulated_context(ctx,read)
+            or ctx.paused or original.get("cash_issues") or display_plan(original) or simulated_context(ctx,read)
             or original.get("session") != str(ctx.session) or original.get("expiry") != ctx.expiry
             or original.get("symbol") != ctx.ticker or original.get("source") != ctx.price_provider
             or getattr(ctx,"expiry_waiting",False) or not spot or not quote_at or not 0 <= (ctx.now-quote_at).total_seconds() <= 30
             or not timing.get("quote_ready") or not read.get("bars_ready") or not close or not bars
             or bars.error or not bars.snapshot or feed_has_delay(bars) or bars.snapshot.meta.get("delayed")
             or bars.snapshot.received_at > ctx.now or bars.snapshot.meta.get("symbol") not in (None,ctx.ticker)
-            or not 0 <= (ctx.now-close).total_seconds() < 60 or quote_at < close-timedelta(seconds=5)):
+            or not 0 <= (ctx.now-close).total_seconds() < 60 or quote_at < close):
         return False
     return True
 
@@ -174,7 +175,8 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                 entry_bar=closed.isoformat() if closed else None, quote_at=original.get("quote_at"),
                 demo=bool(display_plan(original) or simulated_context(ctx,read)), rank_contracts=True)
     if not _live_inputs(ctx,read,original,closed,spot,bounds):
-        plan["data_reasons"] = ["Fresh, same-source regular-session cash quote and completed minute required."]
+        plan["data_reasons"] = ["Fresh, same-source regular-session cash quote and completed minute required.",
+                                *(original.get("cash_issues") or [])]
         return _return(plan,"WAITING FOR KEY LEVEL",*plan["data_reasons"])
     plan["data_quality"] = {"price":"Current regular-session cash quote", "bar":"Completed 1m", "bar_at":closed.isoformat()}
     if not zones or not atr:
@@ -231,7 +233,8 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     f = sig.get("features") or {}
     cvd = numeric(f.get("footprint_pressure")) if time_or_none((sig.get("freshness") or {}).get("cvd")) == closed else None
     cvd_label = (sig.get("quality") or {}).get("cvd","")
-    observed = cvd is not None and "footprint" in cvd_label.lower() and "unavailable" not in cvd_label.lower()
+    allowed_sources = {"ES footprint proxy","MES footprint proxy"} if ctx.ticker=="SPX" else {f"{ctx.ticker} observed footprint"}
+    observed = cvd is not None and cvd_label in allowed_sources
     if not observed:
         cvd = None
     proxy = original.get("cvd_proxy") or {}

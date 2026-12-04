@@ -37,6 +37,17 @@ def normalize_symbols(values):
     return out
 
 
+def validate_watchlist(value):
+    if not isinstance(value, dict):
+        raise ValueError('Watchlist must be a JSON object')
+    result = {**DEFAULT, **value}
+    result['symbols'] = normalize_symbols(result['symbols'])
+    result['interval_seconds'] = max(30, int(result['interval_seconds']))
+    result['enabled'] = result['enabled'] is True
+    feature_map(result)
+    return result
+
+
 class SharedStore:
     def __init__(self, repo=None, token=None, branch=None):
         self.repo = (repo if repo is not None else os.getenv('MONITOR_GITHUB_REPO', '')).strip()
@@ -92,14 +103,7 @@ class SharedStore:
 
     def watchlist(self):
         value, sha = self.read(CONFIG_PATH, dict(DEFAULT))
-        if not isinstance(value, dict):
-            raise ValueError('Watchlist must be a JSON object')
-        result = {**DEFAULT, **value}
-        result['symbols'] = normalize_symbols(result['symbols'])
-        result['interval_seconds'] = max(30, int(result['interval_seconds']))
-        result['enabled'] = result['enabled'] is True
-        feature_map(result)
-        return result, sha
+        return validate_watchlist(value), sha
 
     def history(self):
         value, sha = self.read(LOG_PATH, [])
