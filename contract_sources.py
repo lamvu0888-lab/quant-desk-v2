@@ -8,6 +8,7 @@ from v3_options import contract_spec
 from v3_provenance import simulated_feed
 
 from instrument_universe import INDEX_SYMBOLS, is_security
+from webull_feed import DEFAULT_WORKSPACE_STRIKES
 
 
 def _schwab_row(raw, symbol, expiry, right):
@@ -131,7 +132,8 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
     return False
 
 
-def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False):
+def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False,
+                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
@@ -143,7 +145,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
             quote = ctx.chart_quote
             feed = ctx.webull_store.options(ctx.ticker, expiry, quote["price"] if quote else None,
                                             ctx.now, paused=ctx.paused, browse=can_browse,
-                                            workspace_side=right)
+                                            workspace_side=right, workspace_strikes=workspace_strikes)
             label = "Webull"
         else:
             feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,

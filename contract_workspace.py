@@ -19,6 +19,7 @@ from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, posit
 from terminal_style import kpis, style_chart
 from v3_movement import enabled
 from v3_provenance import live_record, simulated_feed
+from webull_feed import DEFAULT_WORKSPACE_STRIKES, MAX_WORKSPACE_STRIKES
 from v3_options import (UNITS, YEAR, block_simulation, contract_spec, greeks,
                         scenario, skew_scenario, timeline, value)
 
@@ -88,9 +89,6 @@ def listed_chain(ctx, feed, expiry, side, spot):
     return rows
 
 
-STRIKES_PER_MONEYNESS = 10
-
-
 def moneyness(strike, side, spot):
     """Use strike vs. the exact underlying, not the closest contract as a proxy for ATM."""
     if strike == spot:
@@ -98,18 +96,18 @@ def moneyness(strike, side, spot):
     return "ITM" if (spot - strike) * (1 if side == "call" else -1) > 0 else "OTM"
 
 
-def nearby_strike_window(rows, spot, side):
+def nearby_strike_window(rows, spot, side, count=DEFAULT_WORKSPACE_STRIKES):
     """Cap distinct prices, retaining multiple verified contracts at a chosen strike."""
     groups = {"ITM": set(), "OTM": set(), "ATM": set()}
     for spec, _, _ in sorted(rows, key=lambda entry: (abs(entry[0].strike - spot), entry[0].strike)):
         strikes = groups[moneyness(spec.strike, side, spot)]
-        if len(strikes) < STRIKES_PER_MONEYNESS:
+        if len(strikes) < count:
             strikes.add(spec.strike)
     selected = set().union(*groups.values())
     return [entry for entry in rows if entry[0].strike in selected], groups
 
 
-def chain_selection(rows, ctx, spot, expiry, side):
+def chain_selection(rows, ctx, spot, expiry, side, strike_count=DEFAULT_WORKSPACE_STRIKES):
     prefix=f"opc_{ctx.ticker}_{expiry}_{side}"
     link=st.session_state.get("opc_link") or {}
     if link.get("pending"):
@@ -118,12 +116,12 @@ def chain_selection(rows, ctx, spot, expiry, side):
         for suffix in ("money","sort","ask","delta","spread","fresh"):
             st.session_state.pop(prefix+"_"+suffix,None)
         st.session_state[prefix+"_revision"]=int(st.session_state.get(prefix+"_revision",0))+1
-    window, groups = nearby_strike_window(rows, spot, side)
+    window, groups = nearby_strike_window(rows, spot, side, strike_count)
     st.caption(f"{side.title()} strikes vs. {ctx.ticker} {format_strike(spot)}"
-               + f" · {len(groups['ITM'])}/10 ITM · {len(groups['OTM'])}/10 OTM"
+               + f" · {len(groups['ITM'])}/{strike_count} ITM · {len(groups['OTM'])}/{strike_count} OTM"
                + (" · ATM shown separately." if groups["ATM"] else " · No exact ATM strike."))
-    if min(len(groups["ITM"]), len(groups["OTM"])) < STRIKES_PER_MONEYNESS:
-        st.caption("Showing available verified listings only. The selected expiration or feed sample may have fewer than 10 strikes in a group.")
+    if min(len(groups["ITM"]), len(groups["OTM"])) < strike_count:
+        st.caption("Showing available verified listings only. The selected expiration or feed sample may have fewer strikes than requested.")
     if link and link.get("expiry") == expiry and link.get("side") == side:
         linked = next((entry for entry in rows if entry[0].code == link.get("code")), None)
         if linked is not None and linked not in window:
@@ -267,6 +265,12 @@ def advanced(ctx,spec,ask,chain_rate):
     return rate,dividend,fee,qty,shock,use_skew,entry,step,norm,rth,extra,path,eval_mode,bounds
 
 
+def strike_count_control(*, disabled=False):
+    return st.number_input("Strikes per group", min_value=1, max_value=MAX_WORKSPACE_STRIKES,
+                           value=DEFAULT_WORKSPACE_STRIKES, step=1, key="opc_strike_count", disabled=disabled,
+                           help="Up to this many in-the-money and this many out-of-the-money strikes for the selected side. Exact ATM is separate.")
+
+
 def contracts(ctx):
     from contract_sources import contract_chain,contract_expirations
     from decision_ui import dashboard_decision
@@ -308,10 +312,13 @@ def contracts(ctx):
             return
         st.session_state["opc_exp_"+ctx.ticker]=link["expiry"]
         st.session_state["opc_side"]=link["side"]
-    a,b=st.columns(2)
+    a,b,c=st.columns(3)
     exp=a.selectbox("Expiration",dates,format_func=lambda d:f"{(d-today).days}DTE · {d:%b %d, %Y}",key="opc_exp_"+ctx.ticker)
     side=b.segmented_control("Side",["call","put"],default="call",format_func=str.title,key="opc_side") or "call"
-    feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP",workspace=True)
+    with c:
+        strike_count=strike_count_control(disabled=spot is None)
+    feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP",workspace=True,
+                               workspace_strikes=strike_count)
     rows=listed_chain(ctx,feed,exp.isoformat(),side,spot)
     if not rows:
         if feed.snapshot and feed.snapshot.meta.get("coverage_note"):
@@ -335,7 +342,7 @@ def contracts(ctx):
         st.warning("The exact recommended contract is absent from the current chain.")
         st.button("Browse current contracts",on_click=clear_link)
         return
-    selection=chain_selection(rows,ctx,spot,exp,side)
+    selection=chain_selection(rows,ctx,spot,exp,side,strike_count)
     if selection is None:
         return
     spec,row,status=selection

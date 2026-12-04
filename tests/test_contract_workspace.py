@@ -72,12 +72,13 @@ def test_nearest_distinct_strikes_are_balanced_and_keep_exact_atm(side, lower, u
 def test_strike_grid_renders_balanced_counts_in_the_contract_ui():
     app = AppTest.from_string("""
 from types import SimpleNamespace
-from contract_workspace import chain_selection
+from contract_workspace import chain_selection, strike_count_control
 import streamlit as st
 ctx = SimpleNamespace(ticker="SPX")
 side = st.segmented_control("Side", ["call", "put"], default="call", key="test_side")
-rows = [(SimpleNamespace(strike=k, code=str(k)), {}, "Fresh quote") for k in range(85, 116)]
-chain_selection(rows, ctx, 100, "expiry", side)
+count = strike_count_control()
+rows = [(SimpleNamespace(strike=k, code=str(k)), {}, "Fresh quote") for k in range(40, 161)]
+chain_selection(rows, ctx, 100, "expiry", side, count)
 """, default_timeout=30).run()
     for side in ("call", "put"):
         app.segmented_control(key="test_side").set_value(side).run()
@@ -87,6 +88,13 @@ chain_selection(rows, ctx, 100, "expiry", side)
         frame = app.dataframe[0].value
         assert len(frame) == 21
         assert frame["Type"].value_counts().to_dict() == {"ITM": 10, "OTM": 10, "ATM": 1}
+    selector = app.number_input(key="opc_strike_count")
+    assert selector.proto.max == 50 and selector.proto.min == 1
+    for count in (1, 37, 50):
+        app.number_input(key="opc_strike_count").set_value(count).run()
+        assert not app.exception
+        assert any(f"{count}/{count} ITM · {count}/{count} OTM" in c.value for c in app.caption)
+        assert app.dataframe[0].value["Type"].value_counts().to_dict() == {"ITM": count, "OTM": count, "ATM": 1}
 
 
 def test_all_detail_panels_and_manual_analysis():
