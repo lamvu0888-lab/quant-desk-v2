@@ -32,7 +32,7 @@ def feed(data, now, **meta):
     return Feed(Snapshot(data, meta, now))
 
 
-def replay(tmp_path, monkeypatch, symbol, family, fault=None):
+def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None):
     args = synthetic_inputs()
     candles = deepcopy(args["candles"])
     now = args["now"]
@@ -143,6 +143,8 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None):
             data = [] if fault=="missing_cash" else candles
             return data,feed({"candles":data,"delay_minutes":0},now,symbol=symbol,source=source)
         def timeline(self,*,interval="5m",**kw):
+            if native_reads is not None:
+                native_reads.append((interval, self.paused))
             return one if interval=="1m" else five
         def option_chain(self,exp,*,right=None,**kw):
             return chain(self,exp,right or "call"),"Webull"
@@ -181,7 +183,7 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None):
     worker = PaperWorker(book,broker,None,lambda:now,schwab=broker if source=="Schwab" else None)
     with book.lock() as held:
         worker.poll(held)
-        scheduler.scan_plans(None,None,broker,broker if source=="Schwab" else None,preference=source,
+        scheduler.scan_plans(None,broker if native_reads is not None else None,broker,broker if source=="Schwab" else None,preference=source,
                              now_fn=lambda:now,review_journal=journal,watchlist=watch)
         worker.get_now = lambda: now+timedelta(seconds=2)
         worker.poll(held)

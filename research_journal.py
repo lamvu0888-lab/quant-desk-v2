@@ -21,12 +21,16 @@ SCHEMA = (
 
 
 class Journal:
-    def __init__(self, path=None, dsn=None):
+    def __init__(self, path=None, dsn=None, *, initialize=True):
         self.dsn = dsn if dsn is not None else os.getenv("MONITOR_JOURNAL_DSN", "")
         self.path = Path(path or os.getenv("MONITOR_JOURNAL_PATH") or
                          Path(__file__).resolve().parent / "monitor_data" / "runtime" / "quant_desk.sqlite3")
         if not self.dsn:
             self.path.parent.mkdir(parents=True, exist_ok=True)
+        if initialize:
+            self.initialize()
+
+    def initialize(self):
         with self.connection() as db:
             for statement in SCHEMA:
                 db.execute(statement)

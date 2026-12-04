@@ -4,9 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 import json
 import os
+import signal
 from pathlib import Path
 import sqlite3
 import sys
+from threading import Event
 import time
 
 from dotenv import dotenv_values
@@ -35,6 +37,26 @@ def config(name, default=""):
 
 
 def run_worker(once=False):
+    stopping = Event()
+    previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    try:
+        _serve_worker(once, stopping)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _serve_worker(once, stopping):
+    journal = Journal(path=config("MONITOR_JOURNAL_PATH"), dsn=config("MONITOR_JOURNAL_DSN"), initialize=False)
+    ledger = PaperLedger(journal)
+    with ledger.lock(stopping=None if once else stopping) as assert_lock:
+        if assert_lock is None or stopping.is_set():
+            return
+        # Keep this session lock until active tasks have drained and the worker is closed.
+        journal.initialize()
+        _run_active_worker(journal, ledger, assert_lock, once, stopping)
+
+
+def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     key = config("TRADYTICS_API_KEY")
     app_key, secret = config("WEBULL_APP_KEY"), config("WEBULL_APP_SECRET")
     settings = Settings.load(config)
@@ -42,7 +64,6 @@ def run_worker(once=False):
     webull_ready = bool(app_key and secret and settings.endpoint == "api.webull.com")
     if not key or not (webull_ready or schwab):
         raise SystemExit("Paper simulation requires Tradytics and a production Webull or Schwab market-data connection.")
-    journal = Journal(path=config("MONITOR_JOURNAL_PATH"), dsn=config("MONITOR_JOURNAL_DSN"))
     advisor = client = None
     try:
         client = configured_advisor(journal, config)
@@ -54,8 +75,8 @@ def run_worker(once=False):
         advisor = client = None
     scheduler_requested = config("QD_PAPER_ABC_SCHEDULER").strip().lower() in ("1", "true", "yes")
     comparison_entries = scheduler_requested and config("QD_PAPER_ABC_COMPARISON_ENTRIES").strip().lower() == "true"
-    ledger = PaperLedger(journal, None if scheduler_requested else advisor,
-                         comparison_advisor=advisor if comparison_entries else None)
+    ledger.advisor = None if scheduler_requested else advisor
+    ledger.comparison_advisor = advisor if comparison_entries else None
     webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us")) if webull_ready else None
     tradytics = FeedStore(TradyticsClient(key, config("TRADYTICS_AUTH_MODE", "query")))
 
@@ -77,6 +98,8 @@ def run_worker(once=False):
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
 
     def process_advice():
+        if stopping.is_set():
+            return False
         allowed = watchlist.symbols("ai") if watchlist else ()
         if not allowed:
             return False
@@ -87,110 +110,114 @@ def run_worker(once=False):
                                    allowed_symbols=allowed)
 
     try:
-        with ledger.lock() as assert_lock:
-            ledger.start(clock())
-            print("Paper worker connected to the Trade Plan journal.", flush=True)
-            from paper_watchlist import PaperWatchlist, watchlist_source
-            try:
-                source = watchlist_source(config)
-            except ValueError:
-                source = None
-            watchlist = PaperWatchlist(journal, source)
-            if once:
-                watchlist.refresh(clock)
+        ledger.start(clock())
+        print("Paper worker connected to the Trade Plan journal.", flush=True)
+        from paper_watchlist import PaperWatchlist, watchlist_source
+        try:
+            source = watchlist_source(config)
+        except ValueError:
+            source = None
+        watchlist = PaperWatchlist(journal, source)
+        if once:
+            watchlist.refresh(clock)
+        else:
+            watch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-watchlist")
+        if research_pool:
+            from paper_abc_scheduler import context_window, paper_closeout, scan_plans
+            from v3_daily import paper_daily
+            preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
+                          "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
+            scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
+            print("Paper session review and permission-gated KLI paper scanning enabled.", flush=True)
+        if not once and scheduler_requested:
+            if not advisor or not journal.dsn:
+                print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)
             else:
-                watch_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-watchlist")
-            if research_pool:
-                from paper_abc_scheduler import context_window, paper_closeout, scan_plans
-                from v3_daily import paper_daily
-                preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
-                              "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
-                scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
-                print("Paper session review and permission-gated KLI paper scanning enabled.", flush=True)
-            if not once and scheduler_requested:
-                if not advisor or not journal.dsn:
-                    print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)
-                else:
-                    try:
-                        from gemini_strategy import ScenarioMonitor
-                        from paper_abc_scheduler import context_window, scan_plans
-                        preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
-                                      "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
-                        scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
-                        print("Paper A/B/C scheduler enabled for permitted tickers.", flush=True)
-                    except Exception as exc:
-                        print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
-            if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
                 try:
-                    from swing_leaps import Worker as SwingWorker
-                    from paper_engine import executable_quotes
-                    swing = SwingWorker(journal, tradytics.client, config,
-                                        option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock))
-                    swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
-                    print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
+                    from gemini_strategy import ScenarioMonitor
+                    from paper_abc_scheduler import context_window, scan_plans
+                    preference = {"auto": "Auto", "webull": "Webull", "schwab": "Schwab",
+                                  "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
+                    scheduler = ScenarioMonitor(journal, webull=webull, schwab=schwab)
+                    print("Paper A/B/C scheduler enabled for permitted tickers.", flush=True)
                 except Exception as exc:
-                    print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
-            while True:
-                assert_lock()
-                if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= watchlist.next_attempt):
-                    watch_task = watch_pool.submit(watchlist.refresh, clock)
-                if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
-                    if swing_task is not None:
-                        error = swing_task.exception()
-                        if error:
-                            from tradytics_feed import FeedError
-                            issue = error.status if isinstance(error, FeedError) else type(error).__name__
-                            print(f"Swing & LEAPS cycle: {issue}.", flush=True)
-                    next_swing = time.monotonic() + 300
-                    swing_task = swing_pool.submit(swing.poll)
-                try:
-                    worker.poll(assert_lock)
-                    now = clock()
-                    session = active_session(now)
-                    opened, closed = rth_bounds(session)
-                    if now < closed:
-                        session = active_session(opened - timedelta(seconds=1))
-                    if last_review != session and watchlist.ready():
-                        with journal.connection() as db:
-                            review_key = "review:" + str(session)
-                            if ledger.meta(db, review_key) is None:
-                                baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
-                                ml = set(watchlist.symbols("ml"))
-                                ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
-                        last_review = session
-                except Exception as exc:
-                    print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
-                    if once:
-                        raise
+                    print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
+        if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
+            try:
+                from swing_leaps import Worker as SwingWorker
+                from paper_engine import executable_quotes
+                swing = SwingWorker(journal, tradytics.client, config,
+                                    option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock))
+                swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
+                print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
+            except Exception as exc:
+                print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
+        while not stopping.is_set():
+            assert_lock()
+            if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= watchlist.next_attempt):
+                watch_task = watch_pool.submit(watchlist.refresh, clock)
+            if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
+                if swing_task is not None:
+                    error = swing_task.exception()
+                    if error:
+                        from tradytics_feed import FeedError
+                        issue = error.status if isinstance(error, FeedError) else type(error).__name__
+                        print(f"Swing & LEAPS cycle: {issue}.", flush=True)
+                next_swing = time.monotonic() + 300
+                swing_task = swing_pool.submit(swing.poll)
+            try:
+                worker.poll(assert_lock)
+                if stopping.is_set():
+                    break
                 now = clock()
-                # Run once at startup to catch recent sessions, then poll only in the
-                # scheduled report/feedback window rather than searching all night.
-                review_close = rth_bounds(active_session(now))[1] if research_pool else None
-                review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
-                if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
-                        and session_state(now)["status"] != "OPEN" and (research is None or review_window)):
-                    if research is not None and research.exception() is not None:
-                        print(f"Paper session review failed ({type(research.exception()).__name__}).", flush=True)
-                    next_research = time.monotonic() + 120
-                    research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions if watchlist else {})
-                if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
-                        and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
-                             or watchlist and watchlist.ready() and paper_closeout(now))):
-                    if scan_task is not None and scan_task.exception() is not None:
-                        print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
-                    next_scan = time.monotonic() + 60
-                    scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
-                                                 review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries)
-                if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
-                    if pending is not None:
-                        try:
-                            pending.result()
-                        except Exception as exc:
-                            print(f"AI queue unavailable ({type(exc).__name__}).", flush=True)
-                    pending = reviews.submit(process_advice)
+                session = active_session(now)
+                opened, closed = rth_bounds(session)
+                if now < closed:
+                    session = active_session(opened - timedelta(seconds=1))
+                if last_review != session and watchlist.ready():
+                    with journal.connection() as db:
+                        review_key = "review:" + str(session)
+                        if ledger.meta(db, review_key) is None:
+                            baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
+                            ml = set(watchlist.symbols("ml"))
+                            ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
+                    last_review = session
+            except Exception as exc:
+                print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
                 if once:
-                    return
-                time.sleep(5 if session_state()["status"] == "OPEN" else 15)
+                    raise
+            if stopping.is_set():
+                break
+            now = clock()
+            # Run once at startup to catch recent sessions, then poll only in the
+            # scheduled report/feedback window rather than searching all night.
+            review_close = rth_bounds(active_session(now))[1] if research_pool else None
+            review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
+            if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
+                    and session_state(now)["status"] != "OPEN" and (research is None or review_window)):
+                if research is not None and research.exception() is not None:
+                    print(f"Paper session review failed ({type(research.exception()).__name__}).", flush=True)
+                next_research = time.monotonic() + 120
+                research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions if watchlist else {})
+            if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
+                    and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
+                         or watchlist and watchlist.ready() and paper_closeout(now))):
+                if scan_task is not None and scan_task.exception() is not None:
+                    print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
+                next_scan = time.monotonic() + 60
+                scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
+                                             review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries,
+                                             stopping=stopping)
+            if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
+                if pending is not None:
+                    try:
+                        pending.result()
+                    except Exception as exc:
+                        print(f"AI queue unavailable ({type(exc).__name__}).", flush=True)
+                pending = reviews.submit(process_advice)
+            if once:
+                return
+            stopping.wait(5 if session_state()["status"] == "OPEN" else 15)
     finally:
         if research_pool:
             research_pool.shutdown(wait=True, cancel_futures=True)
@@ -203,7 +230,7 @@ def run_worker(once=False):
         if scheduler:
             scheduler.close()
         if reviews:
-            reviews.shutdown(wait=True, cancel_futures=False)
+            reviews.shutdown(wait=True, cancel_futures=stopping.is_set())
         if webull:
             webull.close()
         if schwab:
