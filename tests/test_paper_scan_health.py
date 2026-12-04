@@ -203,3 +203,17 @@ def test_abc_job_identity_and_real_publication_are_independent_of_trading_phase(
     assert routed["matches_current_cash_source"] is False
     future=worker_status(journal,symbol,now+timedelta(days=1))
     assert future["abc"]["state"] == "no job observed"
+
+
+def test_cold_scan_publishes_specific_screening_reasons_and_native_flow_alignment():
+    record = summary("evaluated", evaluated=True,
+        plan={"flow_diagnostics": {"5m": {"source": "Tradytics", "required": 2, "available": 2,
+            "status": "mismatched", "confirmation": "not_evaluated"}}},
+        early={"missing": ["Waiting for the nearest listed expiration."]},
+        kli={"data_reasons": ["KLI cash quote exceeds 30 seconds.", "Waiting for the nearest listed expiration."],
+             "reasons": ["KLI cash quote exceeds 30 seconds. private-error", "Waiting for the nearest listed expiration."]})
+    assert record["original_reasons"] == ["Nearest listed option expiration unavailable"]
+    assert record["families"]["kli"] == "data not ready"
+    assert record["kli_reasons"] == ["KLI cash quote exceeds 30 seconds", "Nearest listed option expiration unavailable"]
+    assert record["feeds"]["5m"]["confirmation"] == "not_evaluated"
+    assert "private-error" not in str(record)

@@ -55,6 +55,23 @@ def inputs():
     return ctx,read,base,one
 
 
+@pytest.mark.parametrize(("age", "expiry_waiting", "expected"), [
+    (30, False, []),
+    (31, False, ["KLI cash quote exceeds 30 seconds."]),
+    (3, True, ["Waiting for the nearest listed expiration."]),
+    (34, True, ["KLI cash quote exceeds 30 seconds.", "Waiting for the nearest listed expiration."]),
+])
+def test_kli_reports_its_price_age_and_listing_gates(age, expiry_waiting, expected):
+    ctx, read, base, one = inputs()
+    ctx.now = CLOSE + timedelta(seconds=age)
+    ctx.expiry_waiting = expiry_waiting
+    plan = evaluate(ctx, read, base, [], minute_flow=one)
+    assert plan["data_reasons"] == expected
+    if expected:
+        assert plan["status"] == "WAITING FOR KEY LEVEL"
+        assert plan["reasons"] == expected
+
+
 def test_completed_flow_clocks_and_optional_modes():
     ctx, read, _, _ = inputs()
     bars=_bars(read["candles"],CLOSE,OPEN)

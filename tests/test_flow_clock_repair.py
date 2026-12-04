@@ -35,6 +35,17 @@ def test_independent_clocks_and_signed_confirmation():
     assert flow_health(timeline([100,200]),CTX,5,NOW-MINUTE,1,100,2)["status"]=="mismatched"
 
 
+@pytest.mark.parametrize("step,count", [(1, 3), (5, 2)])
+def test_all_native_bins_without_cash_close_leave_direction_unevaluated(step, count):
+    feed = timeline([200] * count, step=step)
+    mismatch = flow_health(feed, CTX, step, None, 1, 100, count)
+    assert mismatch["available"] == mismatch["required"] == count
+    assert (mismatch["status"], mismatch["confirmation"]) == ("mismatched", "not_evaluated")
+
+    incomplete = flow_health(timeline([200], step=step), CTX, step, NOW, 1, 100, count)
+    assert (incomplete["available"], incomplete["confirmation"]) == (1, "missing_bins")
+
+
 def test_forming_at_http_receipt_is_never_a_completed_bin():
     feed = timeline([500,900],received=NOW-timedelta(seconds=1))
     assert len(feed.rows)==1
