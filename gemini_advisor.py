@@ -337,7 +337,7 @@ class AdvisorQueue:
                     "input": json.loads(data), "legs": legs, "context": context, "issue": issue, "model": model}
         return None
 
-    def process_one(self, client, clock, *, plan_symbols=None):
+    def process_one(self, client, clock, *, plan_symbols=None, allowed_symbols=None):
         now = clock().timestamp()
         ticket = uuid.uuid4().hex
         with self.journal.connection() as db:
@@ -362,6 +362,13 @@ class AdvisorQueue:
                         constraint = "(" + constraint + ") OR (kind='kli' AND symbol IN (" + ",".join("?" for _ in kli_symbols) + "))"
                         symbols += kli_symbols
             constraint = " AND (" + constraint + ")"
+            if allowed_symbols is not None:
+                from instrument_universe import is_security
+                permitted = tuple(dict.fromkeys(s for s in allowed_symbols if is_security(s)))
+                if not permitted:
+                    return False
+                constraint += " AND symbol IN (" + ",".join("?" for _ in permitted) + ")"
+                symbols += permitted
             row = self.run(db, """SELECT id,kind,input,attempt,issue FROM qd_gemini_job
                            WHERE state IN ('queued','retry','working') AND due<=? AND (deadline IS NULL OR deadline>?)"""
                            + constraint + " ORDER BY CASE WHEN kind='plan' THEN 0 ELSE 1 END,due,id LIMIT 1",

@@ -7,6 +7,7 @@ import time
 
 import requests
 
+from cash_pair import first_cash_gap
 from market_session import ET, active_session, rth_bounds, session_state
 from schwab_auth import SchwabTokens
 from terminal_data import numeric, positive, price_bars, time_or_none
@@ -209,12 +210,18 @@ class SchwabMarketData:
                 end = now
                 start = now - timedelta(days=8)
                 if incremental:
-                    start = max(start, time_or_none(history[-1]["time_utc"]) - 2 * MINUTE)
+                    latest = time_or_none(history[-1]["time_utc"])
+                    # Repair missing decision-window bars with the normal incremental request.
+                    # A two-minute tail alone never revisited a gap once it fell behind that tail.
+                    opened, _ = rth_bounds(active_session(now))
+                    gap = first_cash_gap(history,opened,latest+MINUTE)
+                    start = max(start,min(latest-2*MINUTE,gap) if gap else latest-2*MINUTE)
             params.update(periodType="day", frequencyType="minute",
                           startDate=int(start.timestamp() * 1000), endDate=int(end.timestamp() * 1000))
         raw = self._get("/pricehistory", params)
         received = datetime.now(UTC)
-        rows = normalize_history(raw, received, daily=daily, symbol=symbol)
+        # A minute forming when the request began may appear closed when the HTTP call returns.
+        rows = normalize_history(raw, now, daily=daily, symbol=symbol)
         if not daily:
             rows = [r for r in rows if start <= time_or_none(r["time_utc"]) < end]
         if rolling:

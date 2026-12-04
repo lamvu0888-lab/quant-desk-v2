@@ -267,7 +267,7 @@ class TradyticsClient:
         if not isinstance(payload, dict) or "data" not in payload or not isinstance(payload["data"], (dict, list, type(None))):
             raise FeedError("FORMAT ERROR", f"Unexpected Tradytics response for {endpoint.label}.")
         meta = dict(payload["meta"]) if isinstance(payload.get("meta"), dict) else {}
-        for field in ("as_of", "date", "session", "symbol", "timeframe", "count", "scan_as_of", "quote_as_of", "delay_minutes"):
+        for field in ("as_of", "date", "session", "symbol", "timeframe", "interval", "expiry", "delayed", "count", "scan_as_of", "quote_as_of", "delay_minutes"):
             if field in payload and field not in meta:
                 meta[field] = payload[field]
         cursor = payload.get("next_cursor")

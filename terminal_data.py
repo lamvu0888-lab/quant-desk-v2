@@ -114,18 +114,21 @@ def closed_flow_rows(rows, session, now, interval):
     opened, closed = bounds
     width = interval_length(interval)
     selected = {}
+    duplicates = set()
     for row in rows:
         stamp = time_or_none(row.get("time"))
         if not stamp or not opened <= stamp or stamp + width > min(closed, now):
             continue
-        if row.get("closed") is False or row.get("forming") is True:
+        if row.get("closed") is False or row.get("forming") or row.get("stale") or row.get("delayed"):
             continue
         if (stamp - opened) % width or row.get("date") not in (None, session.isoformat()):
             continue
         if numeric(row.get("net_premium_usd")) is None:
             continue
+        if stamp in selected:
+            duplicates.add(stamp)
         selected[stamp] = {**row, "time": stamp.isoformat(), "date": session.isoformat()}
-    return [selected[stamp] for stamp in sorted(selected)]
+    return [selected[t] for t in sorted(selected) if t not in duplicates]
 
 
 def chart_flow_rows(rows, session, now, interval):
@@ -159,8 +162,8 @@ def exact_timeline(upper, lower, session, now, interval):
     latest = max(upper.snapshot.received_at, lower.snapshot.received_at)
     if abs((upper.snapshot.received_at - lower.snapshot.received_at).total_seconds()) > 75:
         return Feed(error=FeedError("WAITING", "Waiting for both expiry totals to refresh together."))
-    a = closed_flow_rows(upper.rows, session, now, interval)
-    b = closed_flow_rows(lower.rows, session, now, interval)
+    a = closed_flow_rows(upper.rows, session, min(now, upper.snapshot.received_at), interval)
+    b = closed_flow_rows(lower.rows, session, min(now, lower.snapshot.received_at), interval)
     before = {row["time"]: row for row in b}
     fields = ("call_premium_usd", "put_premium_usd", "net_premium_usd", "net_delta_usd", "prints")
     result = []
@@ -184,17 +187,17 @@ def exact_timeline(upper, lower, session, now, interval):
 
 def scope_timeline(fetch, now, dte, *, symbol=None, interval="5m", session=None, first_dte=None):
     def checked(feed):
-        if interval == "1m" and feed.snapshot:
+        if feed.snapshot:
             meta = feed.snapshot.meta
-            if meta.get("interval") not in (None, "1m") or any(
-                    r.get("interval") not in (None, "1m") for r in feed.rows):
+            if meta.get("sandbox"):
+                return Feed(feed.snapshot, FeedError("SANDBOX", "Sandbox options flow cannot confirm live entries."))
+            if feed.snapshot.received_at > now:
+                return Feed(error=FeedError("WAITING", "Options flow was received after this scan."))
+            if any(meta.get(k) not in (None, interval) for k in ("interval", "timeframe")) or any(
+                    r.get("interval") not in (None, interval) for r in feed.rows):
                 return Feed(error=FeedError("INTERVAL", "Provider returned a different flow interval."))
-            stamps = [r.get("time") for r in feed.rows]
-            if len(stamps) != len(set(stamps)):
-                return Feed(error=FeedError("INTERVAL", "Duplicate minute premium timestamps."))
-            if meta.get("delayed") or meta.get("sandbox") or any(r.get("delayed") or r.get("stale") or
-                    (numeric(r.get("delay_minutes")) or 0) > 0 for r in feed.rows):
-                return Feed(error=FeedError("DELAYED", "Minute flow is delayed or unverified."))
+            if meta.get("delayed") or any(r.get("delayed") or (numeric(r.get("delay_minutes")) or 0)>0 for r in feed.rows):
+                return Feed(error=FeedError("DELAYED", "Provider reported delayed options flow."))
         return feed
 
     selected = session or active_session(now)
@@ -207,7 +210,7 @@ def scope_timeline(fetch, now, dte, *, symbol=None, interval="5m", session=None,
             return feed
         if symbol and feed.snapshot.meta.get("symbol") not in (None, symbol):
             return Feed(error=FeedError("CHECK SYMBOL", "Options flow response identified a different ticker."))
-        rows = closed_flow_rows(same_ticker(feed.rows, symbol) if symbol else feed.rows, selected, now, interval)
+        rows = closed_flow_rows(same_ticker(feed.rows, symbol) if symbol else feed.rows, selected, min(now, feed.snapshot.received_at), interval)
         return Feed(Snapshot(rows, {**feed.snapshot.meta, "interval": interval}, feed.snapshot.received_at, feed.snapshot.cursor), feed.error, feed.loading)
     upper = checked(fetch("timeline", dte=dte, **params))
     lower = checked(fetch("timeline", dte=dte - 1, **params))

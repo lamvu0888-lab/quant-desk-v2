@@ -128,7 +128,7 @@ def process_scan(journal, ctx, read, *, check_move=True):
                          check_move=check_move, paper_only=False)
 
 
-def process_paper_scan(journal, ctx, read, *, flags, plan=None):
+def process_paper_scan(journal, ctx, read, *, flags, plan=None, still_allowed=None):
     """Use the incumbent Original and Early gates with no external delivery dependency.
 
     Callers provide the persisted watchlist permissions for this ticker. A prebuilt
@@ -144,13 +144,15 @@ def process_paper_scan(journal, ctx, read, *, flags, plan=None):
         return plan
     _, processed = _process_scan(journal, ctx, read, deepcopy(plan),
                                  tuple(flag for flag in flags if flag != "discord"),
-                                 check_move=False, paper_only=True)
+                                 check_move=False, paper_only=True, still_allowed=still_allowed)
     return processed
 
 
-def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only):
+def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, still_allowed=None):
     if display_plan(plan) or simulated_context(ctx, read):
         plan["demo"] = True
+        return [], plan
+    if still_allowed is not None and not still_allowed():
         return [], plan
     plan["monitor_features"] = list(flags)
     scope, symbol, now = plan_scope(plan), ctx.ticker, ctx.now
@@ -208,9 +210,13 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only):
             if early["status"] in ENTRY_STATES:
                 early = finalize_contract(ctx, early, read, track=EARLY)
             if early["status"] in ENTRY_STATES:
+                if still_allowed is not None and not still_allowed():
+                    return alerts, plan
                 ident = event_id("early-paper", scope, symbol, early["entry_bar"])
                 if not journal.record_early(ident, symbol, scope, now, strategy_record(early), ENTRY_COOLDOWN):
                     modes.update(status="GET READY", reasons=["Early paper setup already recorded or in cooldown."])
+                elif paper_only:
+                    modes["paper_intent_id"] = ident
             else:
                 modes.update(status=early["status"], reasons=early["blocks"] or early["missing"])
         else:
@@ -242,6 +248,8 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only):
             plan = apply_model_gate(plan, model, validation)
             passed_model = plan["status"] in ENTRY_STATES
             plan = finalize_contract(ctx, plan, read)
+            if still_allowed is not None and not still_allowed():
+                return alerts, plan
             candidate = {**plan, "origin": now.isoformat()}
             # A quote can arrive on the next scan of this same completed bar. Reserve
             # its candidate ID only once the required series is actually eligible.
@@ -260,6 +268,8 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only):
                                                                cooldown=ENTRY_COOLDOWN)
                 if reserved:
                     entry_alert = alert_id
+                    if paper_only:
+                        plan["paper_intent_id"] = alert_id
                 elif inserted and is_entry:
                     plan["paper_suppression" if paper_only else "discord_suppression"] = "10-minute ticker/setup cooldown."
 

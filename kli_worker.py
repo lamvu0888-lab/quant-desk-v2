@@ -28,7 +28,7 @@ def _closed_bar(read, now):
     return {k: row.get(k) for k in ("open", "high", "low", "close", "volume")}
 
 
-def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=clock):
+def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=clock, still_allowed=None):
     if (not journal or not {"history", "paper", "ai"}.intersection(flags)
             or "monitor" not in flags or session_state(ctx.now)["status"] != "OPEN"
             or display_plan(original) or simulated_context(ctx, read)):
@@ -80,13 +80,19 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
                 and session_state(captured)["status"] == "OPEN" and captured-ctx.now < timedelta(seconds=90)
                 and (not plan.get("opening_fallback") or opening_fallback_window(captured,rth_bounds(ctx.session))))
     with journal.connection() as db:
+        if still_allowed is not None and not still_allowed():
+            return
         inserted = journal._insert(db, scan_id, symbol, "kli_scan", session, captured, summary)
         if inserted and eligible and journal._claim_entry_window(db, symbol, "KLI", captured, ENTRY_COOLDOWN):
             from monitor_engine import strategy_record
             frozen = strategy_record({**plan, "monitor_features":sorted(flags), "kli_scan_id":scan_id})
             frozen.pop("zones", None)
-            journal._insert(db, "kli-entry:"+scan_id, symbol, "kli_paper_entry", session, captured,
-                            {"plan":frozen, "scan_id":scan_id})
+            ident = "kli-entry:"+scan_id
+            if journal._insert(db, ident, symbol, "kli_paper_entry", session, captured,
+                               {"plan":frozen, "scan_id":scan_id}):
+                summary["paper_intent_id"] = ident
+        elif eligible:
+            summary["paper_suppression"] = "Duplicate observation or ticker cooldown."
     if ("history" in flags and ranking.get("candidates") and time_or_none(ranking.get("arrival"))
             and captured < time_or_none(ranking["arrival"])):
         from rank_research import record_kli_rank

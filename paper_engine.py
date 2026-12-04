@@ -59,8 +59,9 @@ def dump(value):
 
 
 class PaperLedger:
-    def __init__(self, journal, advisor=None):
+    def __init__(self, journal, advisor=None, *, comparison_advisor=None):
         self.journal, self.advisor = journal, advisor
+        self.comparison_advisor = comparison_advisor
 
     def start(self, now):
         with self.journal.connection() as db:
@@ -86,10 +87,13 @@ class PaperLedger:
                 self.execute(db, "INSERT INTO qd_paper_meta VALUES (?,?) ON CONFLICT(key) DO NOTHING",
                              "gemini_activated", dump(stamp(now)))
 
-    def queue_reviews(self):
+    def queue_reviews(self, *, allowed_symbols=None):
         """Closed positions are the durable outbox even if advisory tables or Google are unavailable."""
         settings = self.journal.records("DESK", "watch_permissions", scope="watchlist", limit=1)
         members = settings[0]["payload"].get("ai", []) if settings else None
+        if allowed_symbols is not None:
+            permitted = set(allowed_symbols)
+            members = sorted(permitted if members is None else permitted.intersection(members))
         if members == []:
             return
         flags = ("CAST(p.body AS jsonb)->'plan'->'monitor_features'" if self.journal.dsn
@@ -154,9 +158,13 @@ class PaperLedger:
             ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
         entries.extend((ident, symbol, origin, json.loads(raw), KLI if kind == "kli_paper_entry" else EARLY)
                        for ident, symbol, origin, raw, kind in strategy_entries)
-        if self.advisor:
-            shadow = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
-                WHERE o.kind='gemini_entry' AND o.origin>=?
+        if self.advisor or self.comparison_advisor:
+            standalone = ""
+            if not self.advisor:
+                standalone = (" AND CAST(o.payload AS jsonb)->'plan'->>'standalone_abc'='true'" if self.journal.dsn
+                              else " AND json_extract(o.payload,'$.plan.standalone_abc')=1")
+            shadow = self.execute(db, f"""SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
+                WHERE o.kind='gemini_entry' AND o.origin>=? {standalone}
                 AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=o.id)
                 ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
             entries.extend((ident, symbol, origin, json.loads(raw), SHADOW) for ident, symbol, origin, raw in shadow)
@@ -369,7 +377,13 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         if not opening_fallback_window(now, bounds):
             return skip(trade, "Opening broker-confirmation entry window elapsed")
     quote = ctx.chart_quote
-    if not quote or not 0 <= (now - quote["at"]).total_seconds() <= 45:
+    source = plan.get("source") or "Tradytics"
+    if (getattr(ctx,"ticker",symbol) != symbol or getattr(ctx,"price_provider",source) != source
+            or quote and quote.get("source",source) != source):
+        trade["reason"] = "Waiting for the originating ticker and cash price provider"
+        return
+    if (not quote or not 0 <= (now - quote["at"]).total_seconds() <= 45
+            or quote["at"] < max(alert, time_or_none(plan.get("quote_at")) or alert)):
         trade["reason"] = "Waiting for current underlying price"
         return
     side, spot = plan["direction"], quote["price"]
@@ -689,9 +703,16 @@ def ranking_capacity(journal, now, track):
 
 
 class PaperWorker:
-    def __init__(self, ledger, webull, tradytics, get_now=clock, *, schwab=None):
+    def __init__(self, ledger, webull, tradytics, get_now=clock, *, schwab=None, permission_check=None):
         self.ledger, self.webull, self.tradytics, self.get_now = ledger, webull, tradytics, get_now
         self.schwab = schwab
+        self.permission_check = permission_check
+
+    def permits_entry(self, trade):
+        if self.permission_check is None:
+            return True
+        return self.permission_check(trade["symbol"], "paper") and (
+            trade.get("track") != SHADOW or self.permission_check(trade["symbol"], "ai"))
 
     def poll(self, assert_lock=lambda: None):
         book, now = self.ledger, self.get_now()
@@ -769,7 +790,14 @@ class PaperWorker:
                 continue
             track = trade.get("track", BASELINE)
             try:
-                if track == KLI and os.getenv("QD_KLI_NEW_ENTRIES", "true").strip().lower() not in ("1","true","yes"):
+                if (trade["plan"].get("standalone_abc") and
+                        (not book.comparison_advisor or not (trade["plan"].get("gemini") or {}).get("plan_id"))):
+                    skip(trade, "Standalone ABC comparison disabled or scenario ID missing")
+                elif not self.permits_entry(trade):
+                    trade["reason"] = "Waiting for fresh watchlist permission for this ticker"
+                    if now-time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
+                        skip(trade, "Fill window elapsed without fresh watchlist permission")
+                elif track == KLI and os.getenv("QD_KLI_NEW_ENTRIES", "true").strip().lower() not in ("1","true","yes"):
                     skip(trade, "New KLI paper entries are paused")
                 elif (track == KLI and not paper_allowed) or (paper_allowed is not None and trade["symbol"] not in paper_allowed):
                     skip(trade, "Paper trading disabled for ticker")
@@ -789,8 +817,6 @@ class PaperWorker:
                         attempt_entry(trade, desk(trade), self.webull, stop, self.get_now, remaining_risk=available or 0.,
                                       available_debit=debit, available_contracts=contracts)
                     if trade["state"] == "OPEN":
-                        if track in ACTIVE_BOOKS:
-                            account_open.add(trade["symbol"])
                         excursion = (trade["mark_bid"] - trade["entry_ask"]) * trade.get("multiplier",100)
                         trade.update(mae_per_contract=min(0., excursion), mfe_per_contract=max(0., excursion))
             except DataError:
@@ -798,12 +824,18 @@ class PaperWorker:
             assert_lock()
             with book.journal.connection() as db:
                 scenario = trade["plan"].get("gemini") or {}
-                if track == SHADOW and scenario and book.advisor:
-                    book.advisor.lock_plan(db,trade["symbol"],trade["session"])
-                    active_plan = book.advisor.session_plan(db,trade["symbol"],trade["session"])
+                if trade["state"] == "OPEN" and not self.permits_entry(trade):
+                    trade = json.loads(book.execute(db,"SELECT body FROM qd_paper_trade WHERE id=?",trade["id"]).fetchone()[0])
+                    skip(trade, "Watchlist permission changed during paper fill verification")
+                validator = book.advisor or (book.comparison_advisor if trade["plan"].get("standalone_abc") else None)
+                if track == SHADOW and scenario and validator and trade["state"] == "OPEN":
+                    validator.lock_plan(db,trade["symbol"],trade["session"])
+                    active_plan = validator.session_plan(db,trade["symbol"],trade["session"])
                     if not active_plan or active_plan["state"] != "ready" or active_plan["id"] != scenario["plan_id"]:
                         trade = json.loads(book.execute(db,"SELECT body FROM qd_paper_trade WHERE id=?",trade["id"]).fetchone()[0])
                         skip(trade,"Scenario superseded before the paper fill")
+                if track in ACTIVE_BOOKS and trade["state"] == "OPEN":
+                    account_open.add(trade["symbol"])
                 if track == SHADOW and trade["state"] == "OPEN":
                     shadow_open.add(trade["symbol"])
                 risk.include(trade, self.get_now())

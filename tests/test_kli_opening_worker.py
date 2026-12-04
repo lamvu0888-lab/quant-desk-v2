@@ -111,8 +111,10 @@ def test_standalone_worker_emits_permitted_kli_without_discord_or_ai(tmp_path,mo
     monkeypatch.setattr(kli_engine,"build_kli",lambda *_:plan)
     ai=Mock(side_effect=AssertionError("Unexpected paid KLI job"))
     monkeypatch.setattr("kli_ai.observe",ai)
-    scheduler.scan_plans(None,None,None,None,now_fn=lambda:now,review_journal=journal)
-    scheduler.scan_plans(None,None,None,None,now_fn=lambda:now,review_journal=journal)
+    from test_paper_abc_scheduler import fresh_watch
+    watch = fresh_watch(monitor=("SPY","QQQ"),paper=("SPY",),ai=())
+    for _ in range(2):
+        scheduler.scan_plans(None,None,None,None,now_fn=lambda:now,review_journal=journal, watchlist=watch)
     assert [call.args[0] for call in desk.call_args_list]==["SPY","SPY"]
     # Same store and cooldown as a concurrently resumed Discord caller.
     duplicate=scheduler.Desk("SPY",now,None,False,False,0,True,"Tradytics")

@@ -133,3 +133,20 @@ def test_pg_ranked_origin_survives_reconnect_and_matures_to_matched_mark(worker_
     assert result["complete"] == result["paired_origins"] == 1
     assert result["median_selected_minus_median_alternative_usd"] == pytest.approx(26.)
     assert len(producer.records("SPY","contract_rank_training_day",scope=DAY)) == 1
+
+
+def test_shared_readonly_worker_report_isolates_missing_optional_tables(worker_journals):
+    from paper_scan_health import save, summary
+    from paper_worker_report import report
+
+    journal = worker_journals[0]
+    at = datetime(2026, 12, 4, 16, 10, tzinfo=timezone.utc)
+    save(journal, [("SPX", at, summary("no_prices"))])
+
+    def read_only():
+        return psycopg.connect(journal.dsn, options="-c default_transaction_read_only=on")
+
+    checks = report(read_only, ("SPX", "SPY", "QQQ"), at)["tickers"]
+    assert checks["SPX"]["at"] == at.isoformat()
+    assert checks["QQQ"]["at"] is None and checks["SPY"]["at"] is None
+    assert all(check["abc"]["state"] == "job table unavailable" for check in checks.values())

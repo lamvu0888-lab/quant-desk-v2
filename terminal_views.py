@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ticker_workspace import selectable_table
+from cash_pair import feed_issue
 from instrument_universe import is_security
 import json
 from collections import defaultdict, deque
@@ -309,6 +310,7 @@ def read_price(ctx):
         candles = candles[:end]
     close = utc(candles[-1]["time_utc"]) + MINUTE if candles else None
     usable = bool(not ctx.paused and not bars.error and not feed_has_delay(bars) and candles
+                  and not feed_issue(bars, ctx.ticker, ctx.now, ctx.price_provider, close)
                   and not (bars.snapshot and bars.snapshot.meta.get("sandbox")))
     if ctx.price_provider == "Webull" and ctx.ticker == "SPX":
         usable = usable and bars.obj.get("delay_minutes") == 0
@@ -323,20 +325,25 @@ def read_price(ctx):
     return {"candles": candles, "bars": bars, "minute_close": close, "bars_ready": ready, "bars_usable": usable}
 
 
+def _current_cash_pair(ctx, prices):
+    return prices["bars_ready"] and not price_quote_issues(ctx, ctx.quote(), setup_close=prices["minute_close"])
+
+
 def route_price(ctx, preference):
     """Share Auto price selection between the dashboard and the Discord worker."""
     prices = read_price(ctx)
     if ctx.price_provider == "Schwab" and preference == "Auto" and not ctx.preview and not ctx.paused:
         return route_schwab(ctx, prices)
+    regular = session_state(ctx.now)["status"] == "OPEN"
     if (ctx.price_provider != "Webull" or preference != "Auto" or ctx.preview or ctx.paused
-            or prices["bars_ready"]):
+            or (_current_cash_pair(ctx, prices) if regular else prices["bars_ready"])):
         return ctx, prices
     if ctx.schwab_store:
         broker = replace(ctx, price_provider="Schwab")
         candidate = read_price(broker)
         _, closed = rth_bounds(ctx.session)
-        if candidate["bars_ready"] or (candidate["bars_usable"] and candidate["minute_close"] == closed
-                                       and broker.schwab_quote_state == "SESSION CLOSE"):
+        if _current_cash_pair(broker, candidate) or (candidate["bars_usable"] and candidate["minute_close"] == closed
+                                                  and broker.schwab_quote_state == "SESSION CLOSE"):
             broker.price_fallback = f"Waiting for current Webull {ctx.ticker} candles."
             return broker, candidate
     if not ctx.store:
@@ -344,7 +351,10 @@ def route_price(ctx, preference):
     fallback = replace(ctx, price_provider="Tradytics")
     alternate = read_price(fallback)
     if session_state(ctx.now)["status"] == "OPEN":
-        usable = alternate["bars_ready"]
+        usable = _current_cash_pair(fallback, alternate)
+        # Price-only chart/EMA consumers can display explicitly unpaired candles when no pair exists.
+        if not usable and not prices["bars_ready"] and alternate["bars_ready"]:
+            usable = True
     else:
         usable = alternate["bars_usable"] and (not prices["bars_usable"] or
                                                alternate["minute_close"] > prices["minute_close"])
@@ -365,7 +375,7 @@ def route_schwab(ctx, prices):
     regular = opened <= ctx.now < closed
     first_minute = regular and ctx.now < opened + MINUTE
     if regular:
-        if prices["bars_ready"] or (first_minute and ctx.schwab_quote_state == "FRESH QUOTE"):
+        if _current_cash_pair(ctx, prices) or first_minute and ctx.chart_quote:
             return ctx, prices
     elif prices["bars_usable"] and prices["minute_close"] == closed and ctx.schwab_quote_state == "SESSION CLOSE":
         return ctx, prices
@@ -380,7 +390,7 @@ def route_schwab(ctx, prices):
             fallback.webull_prices = store.prices([ctx.ticker]).get(ctx.ticker)
         alternate = read_price(fallback)
         if regular:
-            valid = (alternate["bars_ready"] or first_minute) and fallback.chart_quote
+            valid = _current_cash_pair(fallback, alternate) or first_minute and fallback.chart_quote
         else:
             quote = fallback.quote()
             at = time_or_none(field(quote, "price_at", "time"))
@@ -1480,6 +1490,7 @@ def trade_plan(ctx):
             st.markdown("**WAIT** · Paper position status unavailable")
             st.write("No new strategy is shown until this dashboard can check for open paper positions.")
             st.link_button("Open Paper Trading ledger", "https://quant-desk-v2-lxhzdtkhkjjz2zcpitzb65.streamlit.app/")
+        paper_worker_status(ctx)
         trade_movement_review(ctx)
         return
 

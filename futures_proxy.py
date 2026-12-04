@@ -105,3 +105,47 @@ def recent_pressure(points, close, *, count=10):
         return None
     return {'delta': sum(p['delta'] for p in tail), 'close': target.isoformat(),
             'volume': sum(p['volume'] for p in tail), 'count': count}
+
+
+def pressure_health(feed, symbol, close, now, *, future=False, disabled=False):
+    """Three observed signed closes establish source availability. Ten remain necessary for the 10m CVD."""
+    from terminal_data import numeric, time_or_none
+    from v3_provenance import simulated_feed
+    snap = feed.snapshot if feed else None
+    meta = snap.meta if snap else {}
+    obj = feed.obj if snap else {}
+    contract = obj.get("contract") if future else symbol
+    received = time_or_none(obj.get("footprint_received_at")) if future else (snap.received_at if snap else None)
+    expected = time_or_none(close)
+    error = str(feed.error) if feed and feed.error else ""
+    fp_state = obj.get("footprint_status", "")
+    points = [p for p in obj.get("points",[]) if numeric(p.get("delta")) is not None]
+    latest = max((t for p in points if (t:=time_or_none(p.get("time")))), default=None)
+    times = [expected - timedelta(minutes=i) for i in (2,1,0)] if expected else []
+    from early_flow import window
+    count = sum(v is not None for v in window(points,"delta",times))
+    if disabled:
+        status = "disabled"
+    elif "DENIED" in fp_state or "403" in error or "NOT_SUBSCRIBED" in error:
+        status = "denied"
+    elif "unverified" in error.lower() or "zero-delay" in error.lower():
+        status = "unverified"
+    elif error or fp_state in ("READ ERROR","DATA ERROR","COOLDOWN","WEBULL UNAVAILABLE"):
+        status = "error"
+    elif not snap:
+        status = "missing"
+    elif (simulated_feed(feed) or meta.get("delay_minutes") != 0 or not contract or meta.get("symbol") != contract or
+          future and not re.fullmatch(re.escape(symbol)+r"[HMUZ][0-9]{1,2}",str(contract))):
+        status = "unverified"
+    elif not received or not latest or not expected:
+        status = "missing"
+    elif received>now or snap.received_at>now or latest>received:
+        status = "unverified"
+    elif latest<expected or (now-received).total_seconds()>90:
+        status = "late"
+    else:
+        status = "aligned" if count==3 else "missing"
+    def fmt(t):
+        return t.isoformat() if t else None
+    return dict(status=status,source="Webull",contract=contract,expected_close=fmt(expected),
+                latest_close=fmt(latest),received_at=fmt(received),confirmed_minutes=count)

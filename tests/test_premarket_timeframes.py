@@ -12,6 +12,7 @@ from gemini_sessions import (ETF_SYMBOLS, FIVE, MINUTE, etf_context, overnight_c
                              timeframe_context)
 from gemini_strategy import ScenarioMonitor
 from market_session import ET, rth_bounds
+from test_paper_abc_scheduler import fresh_watch
 from paper_abc_scheduler import SYMBOLS, context_window, planning_window, scan_plans
 from research_journal import Journal
 from test_spx_planner import Webull
@@ -133,7 +134,7 @@ def test_prewarm_is_distinct_from_paid_window():
     for lead,ref_warm,paid in ((36,False,None),(35,True,None),(31,True,None),(30,True,"PREMARKET"),(0,False,"OPEN")):
         check=opened-lead*MINUTE
         assert context_window(check) is ref_warm and planning_window(check)==paid
-    scan_plans(monitor,None,None,None,now_fn=lambda:opened-35*MINUTE)
+    scan_plans(monitor,None,None,None,now_fn=lambda:opened-35*MINUTE, watchlist=fresh_watch())
     monitor.prewarm.assert_called_once_with(SYMBOLS,opened-35*MINUTE)
     monitor.premarket.assert_not_called()
     monitor.daily.assert_not_called()
@@ -158,10 +159,10 @@ def test_prewarm_and_later_context_do_not_delay_or_requeue_paid_plan(tmp_path,mo
     monkeypatch.setattr("gemini_strategy.session_context",anchored)
     day=NOW.date().isoformat()
     try:
-        scan_plans(monitor,None,None,None,now_fn=lambda:early)
+        scan_plans(monitor,None,None,None,now_fn=lambda:early, watchlist=fresh_watch())
         assert start.wait(1)
         clock[0]=opened-30*MINUTE
-        scan_plans(monitor,None,None,None,now_fn=lambda:clock[0])
+        scan_plans(monitor,None,None,None,now_fn=lambda:clock[0], watchlist=fresh_watch())
         job=monitor.pending["SPY"].result(timeout=1)
         assert job["state"]=="queued" and job["input"]["stage"]=="Premarket"
         data=job["input"]

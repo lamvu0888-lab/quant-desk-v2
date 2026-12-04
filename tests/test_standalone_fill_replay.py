@@ -1,0 +1,257 @@
+"""Controlled replay through the standalone scan, real journal, ranker and fill worker.
+
+The provider reads, roll calendars, reference level map, and price-path simulation
+are fixtures. An evaluation result, strategy status, contract winner or fill is
+never injected. Each test owns an empty SQLite book and runs without paid APIs.
+"""
+from copy import deepcopy
+from datetime import timedelta
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import contract_recommendation as ranking
+import monitor_engine
+import paper_abc_scheduler as scheduler
+import paper_engine
+from early_flow import EARLY
+from paper_engine import BASELINE, KLI, PaperLedger, PaperWorker
+from paper_watchlist import PaperWatchlist
+from research_journal import Journal
+from paper_scan_health import worker_status
+from terminal_data import chart_buckets, time_or_none
+from terminal_views import Desk
+from tests.test_kli_engine import ZONE, TARGETS, inputs as bounce_inputs
+from tests.test_v25 import synthetic_inputs
+from tradytics_feed import Feed, FeedError, Snapshot
+from v3_options import YEAR, contract_spec, value
+
+
+def feed(data, now, **meta):
+    return Feed(Snapshot(data, meta, now))
+
+
+def replay(tmp_path, monkeypatch, symbol, family, fault=None):
+    args = synthetic_inputs()
+    candles = deepcopy(args["candles"])
+    now = args["now"]
+    if family == KLI:
+        kli_ctx, workspace, _, _ = bounce_inputs()
+        now = kli_ctx.now
+        candles = workspace["candles"]
+        for index, (opening, low, close) in enumerate(((100.2,100.01,100.30),
+                                                        (100.30,100.26,100.35),
+                                                        (100.35,100.33,100.40)), -3):
+            candles[index].update(open=opening, low=low, high=close+.02, close=close)
+    elif family == EARLY:
+        # Third completed minute accelerates; the last five-minute flow is
+        # non-directional, allowing Early to demonstrate its independent path.
+        candles[-1]["close"] += .02
+        candles[-1]["high"] += .02
+
+    if fault == "cash_gap":
+        # The first minute of the most recent fully elapsed 5m bucket is absent,
+        # while subsequent contiguous minutes can still produce a KLI/Early reaction.
+        boundary = now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0)
+        missing = boundary - timedelta(minutes=5)
+        candles = [row for row in candles if time_or_none(row["time_utc"]) != missing]
+
+    spot = candles[-1]["close"]
+    source = "Schwab" if symbol == "SPX" else "Webull"
+    expiry = now.date().isoformat()
+    minute = timedelta(minutes=1)
+    journal = Journal(tmp_path / "replay.sqlite", dsn="")
+    book = PaperLedger(journal)
+    book.start(now-timedelta(seconds=5))
+    ticks = [1.]
+    monitor_config = {"enabled":True, "symbols":[symbol], "features":{symbol:["monitor","paper"]}}
+    watch = PaperWatchlist(journal, SimpleNamespace(token="", repo="replay/project", branch="main", watchlist=lambda:(monitor_config,"replay-revision")),
+                           ticking=lambda:ticks[0])
+    assert watch.refresh(lambda: now)
+    if fault == "stale_watchlist":
+        ticks[0] += 91
+
+    quoted_at = now - timedelta(minutes=2) if fault == "stale_cash" else now
+    minute_at = now - minute if fault == "late_flow" else now
+    signed = -1 if fault == "opposing_flow" else 1
+    one = feed([{"time":(minute_at-i*minute).isoformat(), "net_premium_usd":100000*signed, "closed":True}
+                for i in (3,2,1)], now, symbol=symbol, interval="1m", delay_minutes=0)
+    buckets = chart_buckets(candles,5)
+    five = [{"time":b["time_utc"], "net_premium_usd":signed*(100000 if i < len(buckets)-3 else 500000)}
+            for i,b in enumerate(buckets)]
+    if family == EARLY:
+        five[-2]["net_premium_usd"] = 0
+    if fault == "late_flow":
+        five.pop()
+    five = feed(five, now, symbol=symbol, interval="5m", delay_minutes=0)
+    points = [] if fault == "missing_pressure" else [
+        {"time":(now-i*minute).isoformat(),"delta":100+i,"volume":1000,"closed":True}
+        for i in reversed(range(15))]
+    if family == BASELINE and points:
+        points[-2]["delta"] = -1  # Standard may enter, three aligned footprint deltas cannot.
+    rows = {}
+    requested = []
+
+    def chain(ctx, exp, right):
+        root = "SPXW" if symbol=="SPX" else symbol
+        strike = round(spot)
+        code = f"{root}{now:%y%m%d}{'C' if right=='call' else 'P'}{strike*1000:08d}"
+        row = dict(contract=code,type=right,strike=strike,expiry=exp,symbol=symbol,multiplier=100,
+                   standard=True,updated_at=now.isoformat(),delay_minutes=0,bid_size=2,ask_size=2,iv=.24)
+        spec = contract_spec(row,symbol)
+        fair = float(value(spec,spot,(spec.expires-now).total_seconds()/YEAR,.24,.04,0))
+        row.update(bid=max(.005,round(fair,3)-.005),ask=round(fair,3)+.005)
+        rows[code] = row
+        return feed([row],now,symbol=symbol,expiry=exp,delay_minutes=0,source="Webull")
+
+    class Broker:
+        settings = SimpleNamespace(option_max_age=30, quote_max_age=30)
+        def prices(self, symbols):
+            return {s:{"quote":feed({"last_price":spot, "price_time_utc":quoted_at.isoformat()}, now, symbol=s, source=source)} for s in symbols}
+        def stock_footprint(self, s):
+            return feed({"points":points},now,symbol=s,delay_minutes=0)
+        def futures_activity(self, root, *a, **kw):
+            contract = root+"Z6"
+            return feed({"contract":contract, "footprint_received_at":now.isoformat(),
+                         "points":[{**p, "close":6000+i} for i,p in enumerate(points)]},
+                        now,symbol=contract,delay_minutes=0)
+        def get(self, *a, **kw):
+            return Feed()
+        def _client(self):
+            return SimpleNamespace(data=SimpleNamespace(option_market_data=SimpleNamespace(get_option_snapshot=None)))
+        def _option_request(self, *a, symbols, **kw):
+            requested.extend(symbols.split(","))
+            return [{"symbol":code,"bid":.01 if fault=="wide_quote" else rows[code]["bid"],
+                     "ask":rows[code]["ask"], "quote_time":(now+timedelta(seconds=2)).isoformat(),
+                     "ask_size":2,"bid_size":2,"delay_minutes":0} for code in symbols.split(",")]
+
+    class ReplayDesk(Desk):
+        def quote(self):
+            return {"price":spot, "price_at":quoted_at.isoformat(),"realtime":True}
+        @property
+        def webull_quality(self):
+            return {"quote_ready":fault!="missing_cash","bars_ready":True,"price_kind":"Last","delay_minutes":0}
+        @property
+        def schwab_quote(self):
+            return (Feed(error=FeedError("ACCESS DENIED","fixture entitlement denied")) if fault=="denied_cash"
+                    else feed({"realtime":True},now,symbol=symbol))
+        @property
+        def schwab_quote_state(self):
+            return "ACCESS DENIED" if fault=="denied_cash" else "FRESH QUOTE"
+        def history(self,*a,**kw):
+            data = [] if fault=="missing_cash" else candles
+            return data,feed({"candles":data,"delay_minutes":0},now,symbol=symbol,source=source)
+        def timeline(self,*,interval="5m",**kw):
+            return one if interval=="1m" else five
+        def option_chain(self,exp,*,right=None,**kw):
+            return chain(self,exp,right or "call"),"Webull"
+
+    def read(ctx,*,prices,**kw):
+        # Join already-normalized observations. Production quote/candle freshness,
+        # 5m confirmation, setup and OCC gates run downstream on these values.
+        return {**prices,"buckets":chart_buckets(prices["candles"],5),"flow":five,
+                "flow_stamp":now-(5*minute if fault=="late_flow" else timedelta()),
+                "flow_state":"Flow late" if fault=="late_flow" else "Aligned",
+                "gamma_feed":Feed(),"vol":Feed(),"regime":dict(atr=1. if family==KLI else .5,label="Expanding"),
+                "gex":None,"levels":[] if family==KLI else args["levels"],
+                "reasons":[] if prices["bars_ready"] else ["Cash candles unavailable."]}
+
+    broker = Broker()
+    monkeypatch.setattr(scheduler,"Desk",ReplayDesk)
+    monkeypatch.setattr(paper_engine,"Desk",ReplayDesk)
+    monkeypatch.setattr(scheduler,"monitor_dte",lambda *args:0)
+    pick = scheduler._pick_pair
+    monkeypatch.setattr(scheduler,"_pick_pair",lambda ctx,pref,clock:pick(ctx,pref,clock,pause=lambda _:None))
+    monkeypatch.setattr(scheduler,"read_workspace",read)
+    monkeypatch.setattr(ranking,"contract_expirations",lambda ctx:feed([{"symbol":symbol,"expiry":expiry}],now,symbol=symbol))
+    monkeypatch.setattr(ranking,"contract_chain",lambda ctx,exp,right,**kw:(chain(ctx,exp,right),"Webull"))
+    # Deterministic forecast paths isolate scan -> ranking -> fill mechanics.
+    def paths(candles,now,plan,start,horizon,opened):
+        steps = np.tile(np.linspace(0, max(.8, abs(plan["tp1"]-start)*1.5),horizon+1),(100,1))
+        steps[-10:] *= -1
+        price = start + steps
+        return dict(close=price,low=np.minimum(price[:,1:],price[:,:-1]),
+                    high=np.maximum(price[:,1:],price[:,:-1])),300,3
+    monkeypatch.setattr(ranking,"_market_paths",paths)
+    monkeypatch.setattr(monitor_engine,"model_summary",lambda *a:{
+        "version":"controlled", "p_tp1":.55,"baseline_p_tp1":.51,"stress_p_tp1":.50,
+        "ev_ci":(-.1,.3),"baseline_ev_ci":(-.1,.2)})
+    monkeypatch.setattr("kli_levels.discover_levels",lambda *a,**kw:deepcopy([ZONE,*TARGETS]) if family==KLI else [])
+    worker = PaperWorker(book,broker,None,lambda:now,schwab=broker if source=="Schwab" else None)
+    with book.lock() as held:
+        worker.poll(held)
+        scheduler.scan_plans(None,None,broker,broker if source=="Schwab" else None,preference=source,
+                             now_fn=lambda:now,review_journal=journal,watchlist=watch)
+        worker.get_now = lambda: now+timedelta(seconds=2)
+        worker.poll(held)
+    with journal.connection() as db:
+        positions = book.rows(db)
+    return positions,requested,journal
+
+
+@pytest.mark.parametrize("symbol", ["SPY","SPX","QQQ"])
+@pytest.mark.parametrize("family", [BASELINE, EARLY, KLI])
+def test_standalone_scan_opens_ranked_series(tmp_path,monkeypatch,symbol,family):
+    positions,requested,journal = replay(tmp_path,monkeypatch,symbol,family)
+    opens = [r for r in positions if r["state"]=="OPEN" and r["track"]==family]
+    assert len(opens)==1, (positions,journal.records(symbol,"paper_scan_health"))
+    assert len([r for r in positions if r["state"]=="OPEN"]) == 1
+    family_key = {BASELINE: "original", EARLY: "early", KLI: "kli"}[family]
+    health = journal.records(symbol, "paper_scan_health")[0]["payload"]
+    assert health["families"][family_key] == "candidate queued"
+    p=opens[0]
+    status = worker_status(journal, symbol, time_or_none(p["opened"]) + timedelta(seconds=1))
+    family_status = status["families"][family_key]
+    assert family_status["phase"] == "filled"
+    assert family_status["last_intent"]["contract"] == p["contract"]
+    assert family_status["last_intent"]["entry_ask"] == p["entry_ask"]
+    selected=p["plan"]["contract_recommendation"]["selected"]
+    assert p["contract"]==selected["contract"] and p["contract"] in requested
+    assert p["symbol"]==symbol and p["entry_ask"]==selected["ask"] and p["qty"] in (1,2)
+    assert p["plan"]["source"]==("Schwab" if symbol=="SPX" else "Webull")
+    assert p["cost"]<=5000 and p["estimated_risk"]<=p["risk_limit"]
+
+
+@pytest.mark.parametrize("symbol,family,fault",[
+    ("SPY",BASELINE,"stale_watchlist"),("SPY",BASELINE,"stale_cash"),("SPX",BASELINE,"missing_cash"),
+    ("SPX",BASELINE,"denied_cash"),("QQQ",BASELINE,"late_flow"),("SPY",BASELINE,"opposing_flow"),
+    ("QQQ",EARLY,"missing_pressure"),("SPY",BASELINE,"wide_quote")])
+def test_nonqualifying_scan_does_not_fill(tmp_path,monkeypatch,symbol,family,fault):
+    positions,requested,journal=replay(tmp_path,monkeypatch,symbol,family,fault)
+    assert not [r for r in positions if r["state"]=="OPEN"]
+    health = journal.records(symbol, "paper_scan_health")[0]["payload"]
+    if fault == "stale_watchlist":
+        assert health["phase"] == fault
+        assert set(health["families"].values()) == {"not scanned"}
+    elif fault in {"stale_cash", "missing_cash", "denied_cash"}:
+        assert set(health["families"].values()) == {"data not ready"}
+        reason = {
+            "stale_cash": "Quote precedes setup close",
+            "missing_cash": "Recent completed one-minute candles missing",
+            "denied_cash": "Schwab cash source did not pass verification",
+        }[fault]
+        assert reason in health["original_reasons"]
+    elif fault in {"late_flow", "opposing_flow"}:
+        assert health["flow"] == ("Flow late" if fault == "late_flow" else "Aligned")
+        assert "Two completed options-flow intervals did not confirm" in health["original_reasons"]
+        assert health["families"]["original"] == "setup rejected"
+    elif fault == "missing_pressure":
+        assert "Three matching directional footprint minutes required" in health["early_reasons"]
+        assert health["families"]["early"] == "setup rejected"
+    if fault=="wide_quote":
+        assert health["families"]["original"] == "candidate queued"
+        assert requested and any("spread" in row["reason"].lower() for row in positions)
+    else:
+        assert not requested
+
+
+@pytest.mark.parametrize(("symbol", "family"), [("SPX", BASELINE), ("QQQ", EARLY), ("SPY", KLI)])
+def test_selected_but_gapped_pair_never_creates_a_paper_candidate(tmp_path, monkeypatch, symbol, family):
+    positions, requested, journal = replay(tmp_path, monkeypatch, symbol, family, "cash_gap")
+    health = journal.records(symbol, "paper_scan_health")[0]["payload"]
+    assert any(row["candle_state"] == "BAR GAP" for row in health["cash"])
+    assert health["families"] == dict.fromkeys(("original", "early", "kli"), "data not ready")
+    assert not requested and not positions
+    for kind in ("candidate", "early_paper_entry", "kli_paper_entry"):
+        assert not journal.records(symbol, kind)

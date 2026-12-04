@@ -27,12 +27,14 @@ def test_legacy_watchlist_cannot_grant_new_capabilities_and_removals_persist(tmp
                    {k: ["QQQ", "SPY"] for k in FEATURES})
     source = Mock()
     source.watchlist.return_value = ({"enabled": True, "symbols": ["SPY", "IWM"]}, "real-sha")
-    watch = PaperWatchlist(journal, source)
+    times = [0]
+    watch = PaperWatchlist(journal, source, ticking=lambda:times[0])
     assert watch.refresh(lambda: NOW + timedelta(seconds=1))
     assert watch.ready() and latest(journal) == {k: ["SPY"] for k in FEATURES}
     assert watch.allows("SPY") and not watch.allows("IWM")
     assert watch.refresh(lambda: NOW + timedelta(seconds=2))
     assert len(journal.records("DESK", "watch_permissions")) == 2
+    times[0] += 30
     source.watchlist.return_value = ({"enabled": False, "symbols": ["SPY", "IWM"]}, "new-sha")
     assert watch.refresh(lambda: NOW + timedelta(seconds=3))
     assert not latest(journal)["paper"]
@@ -48,7 +50,8 @@ def test_explicit_ticker_permissions_and_failed_refresh_expiry(tmp_path):
     assert watch.refresh(lambda: NOW)
     assert latest(journal)["monitor"] == ["AAPL", "IWM"]
     assert latest(journal)["paper"] == latest(journal)["discord"] == ["IWM"]
-    source.watchlist.return_value = ({"enabled": True, "symbols": ["SPY"]}, None)
+    source.watchlist.side_effect = TimeoutError
+    times[0] += 30
     assert not watch.refresh(lambda: NOW)
     times[0] = 91
     assert watch.ready()
@@ -86,7 +89,8 @@ def test_original_early_scan_respects_monitor_and_paper_and_leaves_abc_unchanged
     monkeypatch.setattr(scheduler, "build_decision",
                         lambda ctx, *a, **k: ({"symbol": ctx.ticker, "price_context_ready": True},))
     advisor = Mock()
-    watch = SimpleNamespace(ready=lambda: True, allows=lambda symbol: symbol == "SPY")
+    from test_paper_abc_scheduler import fresh_watch
+    watch = fresh_watch(monitor=("SPY","QQQ"), ai=("SPY",), paper=("SPY",), history=("QQQ",))
     scheduler.scan_plans(advisor, None, None, None, now_fn=lambda: NOW, review_journal=journal, watchlist=watch)
     main_scan.assert_called_once()
     assert main_scan.call_args.args[1].ticker == "SPY" and main_scan.call_args.args[1].journal is journal
