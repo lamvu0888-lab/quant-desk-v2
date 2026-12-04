@@ -20,6 +20,8 @@ from tradytics_feed import Feed, FeedError, Snapshot
 
 UTC = timezone.utc
 OPTION_REFRESH_SECONDS = 15
+DEFAULT_WORKSPACE_STRIKES = 10
+MAX_WORKSPACE_STRIKES = 50
 BAR_RETRY_SECONDS = 5
 MINUTE = timedelta(minutes=1)
 INDEX_SYMBOLS = INDICES | {"SPXW"}
@@ -207,7 +209,12 @@ class WebullFeedStore:
         now = snapshot.received_at
         opened = session_state(now)["status"] == "OPEN"
         if kind == "options":
-            return OPTION_REFRESH_SECONDS if opened else 60
+            if not opened:
+                return 60
+            # A wider UI sample can require up to six snapshot calls. Space
+            # those refreshes to keep the default sustained request envelope.
+            width = snapshot.meta.get("workspace_strikes", DEFAULT_WORKSPACE_STRIKES)
+            return OPTION_REFRESH_SECONDS * ((2 * width + 40) // 40)
         if kind == "footprint":
             return 20 if opened else 180
         if kind in ("futures", "futures_footprint"):
@@ -388,7 +395,8 @@ class WebullFeedStore:
                 result[ticker] = _error(exc)
         return result
 
-    def options(self, symbol, expiry, spot, now, *, paused=False, browse=False, workspace_side=None):
+    def options(self, symbol, expiry, spot, now, *, paused=False, browse=False, workspace_side=None,
+                workspace_strikes=DEFAULT_WORKSPACE_STRIKES):
         day = valid_date(expiry)
         bounds = rth_bounds(day) if day else None
         unanchored = spot is None
@@ -399,7 +407,10 @@ class WebullFeedStore:
         key = (symbol, expiry, "browse") if unanchored else (symbol, expiry)
         if not unanchored and workspace_side in ("call", "put"):
             # UI-only expanded quotes never replace the existing trading/analysis sample.
-            key += ("workspace", workspace_side)
+            count = max(1, min(MAX_WORKSPACE_STRIKES, int(workspace_strikes)))
+            # Bucket reads so small display adjustments can reuse the same quotes.
+            width = ((count + 9) // 10) * 10
+            key += ("workspace", workspace_side, width)
         with self._lock:
             entry = self._entry("options", key)
             if (not (paused or self._closed or entry.feed.loading) and self._pending["options"] < 2
@@ -494,20 +505,20 @@ class WebullFeedStore:
     def _read_options(self, key, spot, expires_at):
         symbol, expiry = key[:2]
         root = "SPXW" if symbol == "SPX" else symbol
-        workspace_side = key[3] if len(key) == 4 and key[2] == "workspace" else None
+        workspace_side, width = key[3:] if len(key) == 5 and key[2] == "workspace" else (None, None)
         contracts = self._discover(key[:2] if workspace_side else key, root, spot)
         # Without spot, show a bounded sample spread across listed strikes, not a synthetic ATM.
         selected = []
         for right in (workspace_side,) if workspace_side else ("call", "put"):
             rows = [row for row in contracts.values() if row["type"] == right]
             if workspace_side:
-                # Ten nearest distinct strikes on each side of spot, with exact ATM separate.
+                # Nearest distinct strikes on each side of spot, with exact ATM separate.
                 ordered = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["contract"]))
                 above = {row["strike"]: row for row in reversed(ordered) if row["strike"] > spot}
                 below = {row["strike"]: row for row in reversed(ordered) if row["strike"] < spot}
                 atm = next((row for row in ordered if row["strike"] == spot), None)
-                rows = ([above[strike] for strike in sorted(above)[:10]]
-                        + [below[strike] for strike in sorted(below, reverse=True)[:10]]
+                rows = ([above[strike] for strike in sorted(above)[:width]]
+                        + [below[strike] for strike in sorted(below, reverse=True)[:width]]
                         + ([atm] if atm else []))
             elif spot is not None:
                 rows = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["strike"]))[:10]
@@ -517,7 +528,7 @@ class WebullFeedStore:
                     rows = [rows[round(i * (len(rows)-1) / 9)] for i in range(10)]
             selected.extend(row["contract"] for row in rows)
         rows, batch_delays = [], []
-        # Match the existing per-request maximum. Only an exact ATM can need a second batch.
+        # Keep the existing per-request maximum even for a wider workspace sample.
         for offset in range(0, len(selected), 20):
             raw = self._option_request("Option snapshots", self._client().data.option_market_data.get_option_snapshot,
                                        category="US_OPTION", symbols=",".join(selected[offset:offset + 20]))
@@ -549,6 +560,8 @@ class WebullFeedStore:
         meta = {"symbol": symbol, "root": root, "expiry": expiry, "discovered": len(contracts),
                 "requested": len(selected), "source": "Webull", "delay_minutes": delay,
                 "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}
+        if workspace_side:
+            meta["workspace_strikes"] = width
         if spot is None:
             meta["coverage_note"] = ("Without an XSP index quote, Webull shows a sample of up to "
                                      "10 strikes per side from a limited set of listing pages.")

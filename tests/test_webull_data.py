@@ -147,7 +147,7 @@ def test_workspace_option_sample_is_balanced_and_does_not_expand_trading_sample(
 
     expiry = "2026-11-03"
     contracts = {}
-    for strike in range(85, 116):
+    for strike in range(40, 161):
         for kind in ("call", "put"):
             code = f"{root}261103{kind[0].upper()}{strike * 1000:08d}"
             contracts[code] = {"contract": code, "type": kind, "strike": strike}
@@ -163,7 +163,7 @@ def test_workspace_option_sample_is_balanced_and_does_not_expand_trading_sample(
                                 option_market_data=SimpleNamespace(get_option_snapshot=object()))),
                             _option_request=get_snapshots, settings=SimpleNamespace(endpoint="api.webull.com"))
     key = (symbol, expiry)
-    workspace_key = key + ("workspace", right)
+    workspace_key = key + ("workspace", right, 10)
     detailed = WebullFeedStore._read_options(store, workspace_key, 100, NOW)[workspace_key]
     store._discover.assert_called_once_with(key, root, 100)
     assert [len(batch) for batch in requests] == [20, 1]
@@ -175,6 +175,14 @@ def test_workspace_option_sample_is_balanced_and_does_not_expand_trading_sample(
     no_exact_atm = WebullFeedStore._read_options(store, workspace_key, 100.1, NOW)[workspace_key]
     assert [len(batch) for batch in requests] == [20]
     assert {row["strike"] for row in no_exact_atm.data} == set(range(91, 111))
+
+    requests.clear()
+    wide_key = key + ("workspace", right, 50)
+    wide = WebullFeedStore._read_options(store, wide_key, 100, NOW)[wide_key]
+    assert [len(batch) for batch in requests] == [20, 20, 20, 20, 20, 1]
+    assert {row["strike"] for row in wide.data} == set(range(50, 151))
+    assert {row["type"] for row in wide.data} == {right}
+    assert wide.meta["workspace_strikes"] == 50
 
     requests.clear()
     default = WebullFeedStore._read_options(store, key, 100, NOW)[key]
