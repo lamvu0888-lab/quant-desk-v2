@@ -319,6 +319,13 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            if payload.get("phase")=="evaluated" and payload.get("scan_started_at"):
+                from recorder_shadow import observation
+                try:
+                    extra=observation(journal,symbol,utc(payload["scan_started_at"]),connection=db)
+                    if extra:payload={**payload,"recorder_shadow":extra}
+                except (ValueError,TypeError,KeyError):
+                    pass
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":

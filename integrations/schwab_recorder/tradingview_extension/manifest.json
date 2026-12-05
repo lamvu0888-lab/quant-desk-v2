@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Quant Desk for TradingView",
+  "version": "0.3.0",
+  "description": "TradingView levels, options bubbles, per-tab ticker controls and recorded Schwab DOM liquidity bands.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://tradytics.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.tradingview.com/chart/*",
+        "https://tradingview.com/chart/*"
+      ],
+      "js": [
+        "axis_capture.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.tradingview.com/chart/*",
+        "https://tradingview.com/chart/*"
+      ],
+      "js": [
+        "common.js",
+        "price_overlay.js",
+        "spreads.js",
+        "chart_layers.js",
+        "chart_plan.js",
+        "cvd_labels.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "minimum_chrome_version": "106"
+}

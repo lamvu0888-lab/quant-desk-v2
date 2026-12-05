@@ -1,0 +1,4 @@
+*
+!*.py
+!schwab_heatmap_requirements.txt
+!Dockerfile.recorder
