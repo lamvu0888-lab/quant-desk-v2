@@ -7,6 +7,7 @@ from option_payoff import quoted_legs
 from terminal_data import feed_has_delay, numeric, positive, time_or_none
 
 MAX_QUOTE_AGE = 120
+EXECUTION_QUOTE_SECONDS = 30
 MAX_RELATIVE_SPREAD = .35
 
 

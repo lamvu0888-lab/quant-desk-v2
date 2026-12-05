@@ -95,5 +95,6 @@ def day_report(rows, session, *, ml_symbols=None):
     result["by_symbol"] = reports
     day = str(session)
     today = [t for t in rows if t["state"]=="CLOSED" and t["session"]==day]
+    result["skips"] = dict(Counter(t["reason"] for t in rows if t["session"] == day and t["state"] == "SKIPPED"))
     result.update(closed=len(today),pnl=round(sum(realized(t) for t in today),2))
     return result

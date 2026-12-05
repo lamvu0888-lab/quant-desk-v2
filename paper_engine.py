@@ -710,12 +710,14 @@ def ranking_capacity(journal, now, track):
     book = PaperLedger(journal)
     try:
         with journal.connection() as db:
+            heartbeat = time_or_none(book.meta(db, "heartbeat"))
+            # Observe the live ledger clock after reading the independently updated heartbeat.
+            now = now() if callable(now) else now
             day = str(now.astimezone(ET).date())
             halted = {name: book.meta(db, key) == day for name, key in LOSS_KEYS.items()}
             # A recorded daily halt survives disconnections and worker restarts.
             if halted[track] or (track in (EARLY, KLI) and halted[BASELINE]):
                 return 0., "Daily paper loss stop"
-            heartbeat = time_or_none(book.meta(db, "heartbeat"))
             if not heartbeat or not 0 <= (now - heartbeat).total_seconds() <= HEARTBEAT_MAX_AGE:
                 return None, "Waiting for a current paper worker heartbeat"
             return ledger_risk(book, db, now).remaining(track, halted)

@@ -12,7 +12,7 @@ from contract_sources import contract_chain, contract_expirations, live_feed, re
 from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
-from option_quotes import quote_status, spread_fraction
+from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
 from structural_risk import BUDGETS, paper_budget
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from trade_probability import fitting_sample, simulate_paths
@@ -27,7 +27,6 @@ MODES = {"risk_adjusted": "Risk-adjusted opportunity", "net_profit": "Expected p
 WEIGHTS = {"expected_net": .25, "target_before_stop": .20, "downside": .15, "liquidity": .15,
            "sensitivity": .10, "carry": .10, "iv_risk": .05}
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
-QUOTE_SECONDS = 30
 MAX_SYNC_GAP = 30
 MAX_RELATIVE_SPREAD = .20
 SIM_PATHS = 256

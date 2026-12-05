@@ -209,11 +209,17 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
             early = apply_model_gate(early, model_summary(read["candles"], early, now), validation)
             if early["status"] in ENTRY_STATES:
                 early = finalize_contract(ctx, early, read, track=EARLY)
+            if paper_only:
+                modes["model"] = early.get("model")
+                modes["contract_recommendation"] = strategy_record(early).get("contract_recommendation")
             if early["status"] in ENTRY_STATES:
                 if still_allowed is not None and not still_allowed():
                     return alerts, plan
                 ident = event_id("early-paper", scope, symbol, early["entry_bar"])
-                if not journal.record_early(ident, symbol, scope, now, strategy_record(early), ENTRY_COOLDOWN):
+                frozen = strategy_record(early)
+                if paper_only:
+                    frozen["paper_producer"] = "standalone"
+                if not journal.record_early(ident, symbol, scope, now, frozen, ENTRY_COOLDOWN):
                     modes.update(status="GET READY", reasons=["Early paper setup already recorded or in cooldown."])
                 elif paper_only:
                     modes["paper_intent_id"] = ident

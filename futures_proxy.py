@@ -5,6 +5,26 @@ from data_utils import DataError, number, records, reported_delay, utc
 from market_session import rth_bounds
 
 
+def footprint_distribution(row, buy_total, sell_total):
+    """Preserve actual price bins only if both sides reconcile to the provider totals."""
+    from terminal_data import numeric
+    bins = {}
+    for side, expected in (("buy_detail", buy_total), ("sell_detail", sell_total)):
+        detail = row.get(side)
+        if not isinstance(detail, dict):
+            return {}
+        total = 0.
+        for key, value in detail.items():
+            price, volume = numeric(key), numeric(value)
+            if price is None or price <= 0 or volume is None or volume < 0:
+                return {}
+            total += volume
+            bins[price] = bins.get(price, 0.) + volume
+        if abs(total-expected) > max(1e-6, expected*1e-9):
+            return {}
+    return {str(price): volume for price, volume in bins.items() if volume > 0}
+
+
 def choose_contract(rows, root, day):
     choices = [r for r in rows if isinstance(r, dict) and r.get('code') == root
                and re.fullmatch(re.escape(root) + r'[HMUZ][0-9]{1,2}', str(r.get('symbol', '')))
@@ -57,6 +77,9 @@ def footprint_points(payload, contract, now, day):
         if stamp in points:
             duplicate.add(stamp)
         points[stamp] = dict(time=(stamp + timedelta(minutes=1)).isoformat(), delta=buy-sell, volume=buy+sell)
+        distribution = footprint_distribution(row, buy, sell)
+        if distribution:
+            points[stamp]["volume_at_price"] = distribution
     return [points[stamp] for stamp in sorted(points) if stamp not in duplicate]
 
 
@@ -105,6 +128,16 @@ def recent_pressure(points, close, *, count=10):
         return None
     return {'delta': sum(p['delta'] for p in tail), 'close': target.isoformat(),
             'volume': sum(p['volume'] for p in tail), 'count': count}
+
+
+def standalone_footprint_health(feed, root, contract, close, now):
+    # The raw footprint endpoint is independent of the futures candle entitlement.
+    health = pressure_health(feed, contract, close, now)
+    if not re.fullmatch(re.escape(root) + r"[HMUZ][0-9]{1,2}", contract):
+        health["status"] = "unverified"
+    elif getattr(feed.error, "status", None) == "FOOTPRINT ACCESS DENIED":
+        health["status"] = "denied"
+    return health
 
 
 def pressure_health(feed, symbol, close, now, *, future=False, disabled=False):
