@@ -321,7 +321,7 @@ class WebullFeedStore:
                 self._futures_contracts.popitem(last=False)
         bars = client.request("Futures candles", client.data.futures_market_data.get_futures_history_bars,
                               self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
-                              count="420", real_time_required=False,
+                              count="420", real_time_required=True,
                               start_time=int(opened.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
         if not _symbol_in_payload(bars, contract):
             raise DataError("Futures candles: the requested contract identity is unverified.")
