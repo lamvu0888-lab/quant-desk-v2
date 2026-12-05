@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Quant Desk</title>
+<style>
+body{font:13px system-ui;background:#101b2a;color:#e6eef8;width:310px;margin:0;padding:16px}
+h1{font-size:17px;margin:0 0 12px}label{display:block;margin:10px 0 4px;color:#b9c9da}
+input,select{box-sizing:border-box;width:100%;background:#1e3045;border:1px solid #435b72;border-radius:5px;color:white;padding:7px}
+button{width:100%;margin-top:14px;background:#27b99d;color:#072019;border:0;border-radius:5px;padding:9px;font-weight:700}
+small{display:block;color:#a9b9c8;line-height:1.4;margin-top:9px}#status{min-height:19px;margin-top:10px}
+</style></head><body>
+<h1>Quant Desk</h1>
+<small>Open <strong>Plan</strong> on the floating Quant Desk chart panel to ask OpenAI about the chart.</small>
+<h1>Chart defaults</h1>
+<label for="apiKey">Tradytics API key</label><input type="password" id="apiKey" autocomplete="off" placeholder="tdy_…">
+<label for="symbol">Fallback symbol (chart symbol is detected automatically)</label><input id="symbol" maxlength="12" placeholder="SPY">
+<label for="dte">Expiry window · levels and option prints</label><select id="dte"></select><div id="exactWrap" hidden><label for="expiry">Expiration date</label><input type="date" id="expiry"></div>
+<label for="minPremium">Minimum options order premium ($)</label><input id="minPremium" type="number" min="25000" step="1">
+<label for="maxStrikes">Nearby GEX strikes</label><input id="maxStrikes" type="number" min="0" max="8">
+<label for="dailyCallBudget">Extension daily request budget</label><input id="dailyCallBudget" type="number" min="100" max="50000" step="100">
+<button id="save">Save and refresh</button><div id="status" role="status"></div>
+<small>Chart defaults apply when a new tab/ticker profile is created. Each TradingView tab saves its own premium, expiry and display controls. For Schwab DOM, run START_SCHWAB_HEATMAP.cmd on this PC.</small>
+<script src="common.js"></script><script src="popup.js"></script></body></html>

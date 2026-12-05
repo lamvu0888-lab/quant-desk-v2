@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+WORKDIR /recorder
+COPY schwab_heatmap_requirements.txt .
+RUN pip install --no-cache-dir -r schwab_heatmap_requirements.txt pyarrow
+COPY *.py ./
+CMD ["python","-u","schwab_depth_bridge.py"]

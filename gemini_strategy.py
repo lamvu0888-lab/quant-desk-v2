@@ -296,6 +296,12 @@ class ScenarioMonitor:
             self.planner_wait(symbol, day, "Premarket", now, "Unable to validate the prior session or price history.")
             raise
         self._attach_reference(context,symbol,day,now)
+        from recorder_shadow import observation
+        try:
+            observed=observation(self.journal,symbol,now)
+            if observed:context["estimated_recorder_context"]=observed
+        except Exception as exc:
+            print(f"Optional recorder context unavailable ({type(exc).__name__}).",flush=True)
         spot = levels.get("PRE close") or levels.get("RTH close")
         if spot and len(set(levels.values())) >= 3:
             snap = dict(session=day,symbol=symbol,as_of=now.isoformat(),spot=spot,levels=levels,
