@@ -76,6 +76,11 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     summary["contract"] = selected.get("contract")
     summary["contract_status"] = ranking.get("status")
     summary["contract_reason"] = ranking.get("reason")
+    if ranking:
+        summary["contract_recommendation"] = {k: ranking.get(k) for k in (
+            "status", "reason", "capacity_checked_at", "daily_capacity_verified", "daily_capacity", "capacity_issue")}
+        summary["contract_recommendation"]["selected"] = {k: selected.get(k) for k in (
+            "contract", "source", "quote_at")} if selected else None
     eligible = ("paper" in flags and plan.get("status") in ENTRY and selected and ranking.get("status") == "qualified"
                 and session_state(captured)["status"] == "OPEN" and captured-ctx.now < timedelta(seconds=90)
                 and (not plan.get("opening_fallback") or opening_fallback_window(captured,rth_bounds(ctx.session))))
@@ -87,6 +92,8 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
             from monitor_engine import strategy_record
             frozen = strategy_record({**plan, "monitor_features":sorted(flags), "kli_scan_id":scan_id})
             frozen.pop("zones", None)
+            if getattr(ctx, "paper_risk_clock", None):
+                frozen["paper_producer"] = "standalone"
             ident = "kli-entry:"+scan_id
             if journal._insert(db, ident, symbol, "kli_paper_entry", session, captured,
                                {"plan":frozen, "scan_id":scan_id}):

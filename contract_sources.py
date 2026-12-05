@@ -1,7 +1,7 @@
 """Read-only contract workspace routing. Worker execution uses its own established route."""
 from datetime import datetime, timezone
 
-from option_quotes import fresh_option_rows
+from option_quotes import EXECUTION_QUOTE_SECONDS, fresh_option_rows, quote_age
 from terminal_data import first_listed_dte, numeric, positive, time_or_none, valid_date
 from tradytics_feed import Feed, FeedError, Snapshot
 from v3_options import contract_spec
@@ -119,9 +119,16 @@ def reported_realtime(row, feed):
 
 
 def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
-    rows = fresh_option_rows(feed, ctx.ticker, expiry, ctx.now, paused=ctx.paused, max_age=ctx.option_max_age)
+    max_age = ctx.option_max_age
+    if broker_only:
+        if not feed.snapshot or feed.snapshot.received_at > ctx.now:
+            return False
+        max_age = min(max_age, EXECUTION_QUOTE_SECONDS)
+    rows = fresh_option_rows(feed, ctx.ticker, expiry, ctx.now, paused=ctx.paused, max_age=max_age)
     for row in rows:
-        if row.get("type") != right or broker_only and not reported_realtime(row, feed):
+        if row.get("type") != right:
+            continue
+        if broker_only and (not reported_realtime(row, feed) or quote_age(row.get("updated_at"), ctx.now) >= max_age):
             continue
         try:
             spec = contract_spec(row, ctx.ticker)

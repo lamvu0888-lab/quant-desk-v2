@@ -137,8 +137,16 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             callable(getattr(ctx.webull_store, "futures_activity", None)) and minute_close and not ctx.paused):
         for root in ("ES", "MES"):
             feed = ctx.webull_store.futures_activity(root, ctx.now, ctx.session, paused=ctx.paused)
+            if getattr(ctx, "paper_risk_clock", None):
+                read.setdefault("paper_futures_bars", {})[root] = feed
             health = pressure_health(feed,root,minute_close,ctx.now,future=True)
             pressure_diagnostics[root] = health
+            if getattr(ctx, "paper_risk_clock", None) and hasattr(ctx.webull_store, "cached_futures_footprint"):
+                contract, raw = ctx.webull_store.cached_futures_footprint(root, ctx.session)
+                if contract:
+                    from futures_proxy import standalone_footprint_health
+                    read.setdefault("independent_footprints", {})[root] = standalone_footprint_health(
+                        raw, root, contract, minute_close, ctx.now)
             if feed.error or not feed.snapshot or simulated_feed(feed) or feed_has_delay(feed) or feed.snapshot.meta.get("delay_minutes") != 0:
                 futures_status[root] = {
                     "price": ("Webull rejected the candle request" if feed.error and "HTTP 403" in str(feed.error)
@@ -381,11 +389,13 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
 
     from paper_engine import BASELINE, ranking_capacity
     track = track or BASELINE
+    risk_clock = getattr(ctx, "paper_risk_clock", None)
     capacity, issue = (None, "Preview scenario") if ctx.preview else ranking_capacity(
-        getattr(ctx, "journal", None), ctx.now, track)
+        getattr(ctx, "journal", None), risk_clock or ctx.now, track)
+    capacity_checked = risk_clock() if risk_clock else ctx.now
     ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity)
     ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
-                   capacity_track=track, capacity_issue=issue)
+                   capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())
     if capacity == 0 and ranking.get("status") in ("qualified", "developing"):
         ranking.update(status="unavailable", selected=None, reason=issue)
     elif ranking.get("status") == "qualified" and capacity is None:

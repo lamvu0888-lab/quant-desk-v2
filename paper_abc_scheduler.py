@@ -238,6 +238,16 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 ctx.journal = review_journal
             native_flow = None
             if scan_kli and not closeout and store is not None and is_security(symbol):
+                if "paper" in flags and symbol in SYMBOLS and getattr(ctx, "expiry", None):
+                    # Start background broker caches before freezing the decision clock.
+                    try:
+                        if getattr(ctx, "has_webull_options", False):
+                            ctx.option_chain(ctx.expiry, provider="Webull")
+                        if schwab:
+                            for right in ("call", "put"):
+                                schwab.get("option_chain", symbol=symbol, expiry=ctx.expiry, right=right, paused=False)
+                    except Exception as exc:
+                        print(f"Paper quote prefetch unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                 native_flow = _settle_paper_flow(ctx, now_fn)
                 if not still_allowed():
                     phase = "stale_watchlist"
@@ -248,6 +258,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 phase = "stale_watchlist"
                 continue
             if scan_kli:
+                ctx.paper_risk_clock = now_fn
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
                 ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai"))
             now = ctx.now
@@ -286,6 +297,9 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 except Exception as exc:
                     original_error = True
                     print(f"Original/Early paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+            if closeout and scan_kli and "paper" in flags and still_allowed():
+                from paper_session_profile import capture
+                capture(ctx, read, {}, archive=True, still_allowed=still_allowed)
             if closeout or not still_allowed():
                 continue
             if "history" in flags:
@@ -333,7 +347,22 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         kli=kli, evaluated=original is not None and not display_plan(original),
                         early_error=original_error, kli_error=kli_error)
                     payload.update(scan_started_at=started_at.isoformat(), scan_watchlist_revision=grant.revision,
+                                   scan_watchlist_refreshed_at=(watchlist.last_success.isoformat()
+                                   if getattr(watchlist, "last_success", None) else None),
                                    scan_grants=list(grant.features), scan_worker_revision=watchlist.worker_revision)
+                    profile = {}
+                    if phase == "evaluated" and read and (original or kli) and still_allowed():
+                        from paper_session_profile import capture
+                        try:
+                            profile = capture(ctx, read, {"original": original, "early": original, "kli": kli})
+                        except Exception as exc:
+                            profile = {"coverage": "Profile capture unavailable"}
+                            print(f"Paper profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                    if still_allowed():
+                        payload["session_profile"] = profile
+                    else:
+                        payload = {**scan_health("stale_watchlist"), **{k: v for k, v in payload.items()
+                                   if k.startswith("scan_")}}
                     diagnostics.append((symbol, now, payload))
                 except Exception as exc:
                     print(f"Paper scan status unavailable ({type(exc).__name__}).", flush=True)

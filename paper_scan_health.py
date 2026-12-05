@@ -273,7 +273,26 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
         pressure[key].update(source="Webull", state=_choice(row.get("status"), {"aligned","missing","late","denied","unverified","error","disabled"}),
                              confirmed_minutes=numeric(row.get("confirmed_minutes")))
     cvd = plan.get("cvd_proxy") or {}
-    return {"phase": phase if phase in WAITING else "scan_error",
+    stage_data = {}
+    if now and (evaluated or kli):
+        from paper_evidence import stages
+        symbol = plan.get("symbol")
+        if symbol:
+            for family, record in current.items():
+                if family == "early" and record:
+                    record = {**{k: early.get(k) for k in ("setup", "direction", "entry_bar", "score", "entry", "tp1", "stop", "hold")}, **record}
+                if record:
+                    stage_data[family] = stages(record, symbol, now)
+    independent = {}
+    for root, record in ((read or {}).get("independent_footprints") or {}).items():
+        if root in ("ES", "MES"):
+            independent[root] = {"state": record["status"], "confirmed_minutes": record["confirmed_minutes"],
+                                 "received_at": _stamp(record["received_at"]), "latest_close": _stamp(record["latest_close"])}
+    return {"stages": stage_data, "independent_footprints": independent, "phase": phase if phase in WAITING else "scan_error",
+            "queued_at": {f: _stamp((kli or {}).get("observed_at") if f == "kli" else now) for f in refs},
+            "bar_at": _stamp((kli or {}).get("bar_at")),
+            "observed_bar": {k: numeric(v) for k,v in ((kli or {}).get("ohlcv") or {}).items()
+                             if k in ("open","high","low","close")},
             "families":family_phases, "refs":refs, "abc_enabled":abc_enabled is True,
             "setup_at":_stamp(plan.get("bar")), "entry_bar_at":_stamp(plan.get("entry_bar")),
             "feeds":_diagnostics(plan), "footprint":footprint, "pressure":pressure,
@@ -302,9 +321,14 @@ def save(journal, rows):
             ts = utc(at).isoformat(timespec="microseconds")
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
+            if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":
+                from paper_evidence import EVENT
+                journal._insert(db, f"{EVENT}:{symbol}:{ts}", symbol, EVENT, str(at.astimezone(ET).date()), at, payload)
             for family, ident in (payload.get("refs") or {}).items():
                 if family in TRACKS:
-                    db.execute(sql,(f"{INTENTS}:{symbol}:{family}",symbol,INTENTS,family,ts,json.dumps({"ref":ident})))
+                    reserved = time_or_none((payload.get("queued_at") or {}).get(family)) or at
+                    db.execute(sql,(f"{INTENTS}:{symbol}:{family}",symbol,INTENTS,family,
+                                    utc(reserved).isoformat(timespec="microseconds"),json.dumps({"ref":ident})))
 
 
 def latest(journal, symbol, now):
@@ -322,6 +346,11 @@ def _ledger(journal, symbol, family, ident, queued, now):
             row = db.execute(journal.sql("SELECT updated,body FROM qd_paper_trade WHERE id=?"),(ident,)).fetchone()
     except DB_ERRORS:
         return {**result,"blocker":"Paper ledger unavailable; fill state unverified"}
+    return ledger_evidence(row, symbol, family, queued, now)
+
+
+def ledger_evidence(row, symbol, family, queued, now):
+    result = {"phase": "candidate queued", "queued_at": _stamp(queued), "at": None, "blocker": None}
     if not row:
         return result
     updated = time_or_none(row[0])
@@ -331,7 +360,7 @@ def _ledger(journal, symbol, family, ident, queued, now):
         trade = None
     if not isinstance(trade, dict):
         return {**result, "blocker":"Paper ledger record unverified"}
-    if (not updated or not queued <= updated <= now or trade.get("symbol") != symbol
+    if (not updated or (updated < queued or now is not None and updated > now) or trade.get("symbol") != symbol
             or trade.get("track","Original") != TRACKS[family]):
         return {**result,"blocker":"Paper ledger identity or timestamp unverified"}
     result["at"] = _stamp(updated)
@@ -486,7 +515,7 @@ def worker_status(journal, symbol, now):
             "scan_watchlist_revision":scan_revision if isinstance(scan_revision,str) and re.fullmatch(r"[a-f0-9]{7,64}",scan_revision) else None,
             "scan_worker_revision":scan_worker if isinstance(scan_worker,str) and re.fullmatch(r"[a-f0-9]{40}",scan_worker) else None,
             **{k:p.get(k) for k in ("phase","source","cash","flow","flow_at","feeds","setup_at","entry_bar_at","footprint",
-                                      "pressure","cvd_quality","cvd_at","abc_enabled")},
+                                      "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints")},
             "at":_stamp(at), "recent":recent, "families":families, "permissions":_permissions(journal,symbol,now),
             "abc":_publication(journal,symbol,now,p.get("source"))}
 
@@ -540,6 +569,9 @@ def render_status(data):
     for ticker, feed in (data["pressure"] or {}).items():
         st.caption(f"Webull {ticker} footprint · {feed['state'] or 'unverified'} · last close {et_time(feed['latest_close'])} · "
                    f"received {et_time(feed['received_at'])} · expected {et_time(feed['expected_close'])} · matching minutes {feed['confirmed_minutes'] if feed['confirmed_minutes'] is not None else '—'}")
+    for root, feed in (data.get("independent_footprints") or {}).items():
+        st.caption(f"Webull {root} footprint endpoint · {feed['state']} · {feed['confirmed_minutes']} matching minutes · "
+                   f"received {et_time(feed['received_at'])}")
     quality = {"footprint":"observed signed footprint", "estimated":"estimated from candles",
                "sampled":"sampled", "unavailable":"unavailable"}.get(data["cvd_quality"],"unverified")
     st.caption(f"CVD provenance · {quality} · latest close {et_time(data['cvd_at'])}"

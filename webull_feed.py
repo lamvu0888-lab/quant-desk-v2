@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
-from futures_proxy import activity, choose_contract, footprint_points, merge_footprint
+from futures_proxy import activity, choose_contract, footprint_points, footprint_distribution, merge_footprint
 from live_chain import contract_symbol, occ_info, unwrap
 from market_session import active_session, ET, rth_bounds, session_state
 from my_webull_adapter import WebullSDKAdapter, WebullSymbolUnavailable, category_for, normalize_candles, normalize_quote
@@ -47,25 +47,6 @@ class _Entry:
     feed: Feed = Feed()
     due: float = 0.0
     started: float = 0.0
-
-
-def footprint_distribution(row, buy_total, sell_total):
-    """Preserve actual price bins only if both sides reconcile to the provider totals."""
-    bins = {}
-    for side, expected in (("buy_detail", buy_total), ("sell_detail", sell_total)):
-        detail = row.get(side)
-        if not isinstance(detail, dict):
-            return {}
-        total = 0.
-        for key, value in detail.items():
-            price, volume = numeric(key), numeric(value)
-            if price is None or price <= 0 or volume is None or volume < 0:
-                return {}
-            total += volume
-            bins[price] = bins.get(price, 0.) + volume
-        if abs(total-expected) > max(1e-6, expected*1e-9):
-            return {}
-    return {str(price): volume for price, volume in bins.items() if volume > 0}
 
 
 def _symbol_in_payload(payload, symbol):
@@ -270,7 +251,7 @@ class WebullFeedStore:
         started = datetime.now(UTC)
         raw = client.request("Stock footprint", client.data.market_data.get_footprint, self.budget,
                              symbols=[ticker], category=self._category_hints.get(ticker) or category_for(ticker, self.settings.category),
-                             timespan="M1", count="10", real_time_required=True, trading_sessions="RTH")
+                             timespan="M1", count="420", real_time_required=False, trading_sessions="RTH")
         now = datetime.now(UTC)
         if not _symbol_in_payload(raw, ticker) or reported_delay(raw, ticker) != 0:
             raise DataError("Footprint symbol or zero-delay entitlement unverified.")
@@ -279,6 +260,7 @@ class WebullFeedStore:
             start = time_or_none(row.get("time"))
             buy, sell = numeric(row.get("buy_total")), numeric(row.get("sell_total"))
             if (row.get("closed") is not False and not row.get("forming") and start
+                    and row.get("symbol", ticker) == ticker
                     and not start.second and not start.microsecond and start + MINUTE <= started
                     and buy is not None and sell is not None and min(buy, sell) >= 0):
                 point = {"time": (start + MINUTE).isoformat(), "delta": buy - sell, "volume": buy + sell}
@@ -296,15 +278,19 @@ class WebullFeedStore:
             if not (paused or self._closed or entry.feed.loading) and time.monotonic() >= entry.due:
                 self._schedule("futures", {key: entry}, self._read_futures, key)
             feed = entry.feed
-            if feed.error or not feed.snapshot or not feed.obj.get("contract"):
+            contract = self._futures_contracts.get(key)
+            if not contract and feed.snapshot:
+                contract = feed.obj.get("contract")
+            if not contract:
                 return feed
-            contract = feed.obj["contract"]
             fp_key = (contract, str(day))
             footprint = self._entry("futures_footprint", fp_key)
             if (not (paused or self._closed or footprint.feed.loading) and
                     time.monotonic() >= footprint.due):
                 self._schedule("futures_footprint", {fp_key: footprint}, self._read_futures_footprint, fp_key)
             fp = footprint.feed
+            if feed.error or not feed.snapshot or feed.obj.get("contract") != contract:
+                return feed
             bars = feed.obj["points"]
             points = merge_footprint(bars, fp.obj.get("points", [])) if not fp.error else bars
             status = (fp.error.status if fp.error else "Aligned footprint available"
@@ -314,6 +300,12 @@ class WebullFeedStore:
                 **feed.obj, "points": points, "footprint_status": status,
                 "footprint_received_at": fp.snapshot.received_at.isoformat() if fp.snapshot and not fp.error else None,
             }))
+
+    def cached_futures_footprint(self, root, day):
+        with self._lock:
+            contract = self._futures_contracts.get((root, str(day)))
+            cached = self._entries["futures_footprint"].get((contract, str(day)))
+            return contract, cached.feed if cached else Feed()
 
     def _read_futures(self, key):
         root, day = key
@@ -356,7 +348,8 @@ class WebullFeedStore:
         if not _symbol_in_payload(payload, contract) or reported_delay(payload, contract) != 0:
             raise DataError("Futures footprint: contract or zero-delay entitlement unverified.")
         points = footprint_points(payload, contract, now, day)
-        return {key: Snapshot({"points": points}, {"symbol": contract, "delay_minutes": 0}, datetime.now(UTC))}
+        return {key: Snapshot({"points": points}, {"symbol": contract, "delay_minutes": 0,
+                                          "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, datetime.now(UTC))}
 
     def _read_prices(self, kind, category, previous):
         client = self._client()

@@ -177,10 +177,21 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 if last_review != session and watchlist.ready():
                     with journal.connection() as db:
                         review_key = "review:" + str(session)
-                        if ledger.meta(db, review_key) is None:
+                        review = ledger.meta(db, review_key)
+                        if review is None:
                             baseline = [r for r in ledger.rows(db) if r.get("track", BASELINE) == BASELINE]
                             ml = set(watchlist.symbols("ml"))
-                            ledger.set_meta(db, review_key, day_report(baseline, session, ml_symbols=ml))
+                            review = day_report(baseline, session, ml_symbols=ml)
+                        if "paper_evidence" not in review:
+                            from paper_evidence import session_report
+                            review["paper_evidence"] = {}
+                            for symbol in sorted(set(watchlist.symbols("paper")).intersection(("SPX", "SPY", "QQQ"))):
+                                evidence = session_report(db, journal.sql, symbol, session)
+                                review["paper_evidence"][symbol] = {
+                                    k: evidence[k] for k in ("scan_count", "first_scan_et", "last_scan_et", "phases", "gates", "comparison")}
+                                review["paper_evidence"][symbol].update(candidates=len(evidence["candidates"]),
+                                                                      reservations=len(evidence["intents"]))
+                            ledger.set_meta(db, review_key, review)
                     last_review = session
             except Exception as exc:
                 print(f"Paper poll failed ({type(exc).__name__}).", flush=True)
@@ -550,11 +561,28 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                    "Adaptive TP2": b["plan"].get("tp2") if b["state"] != "SKIPPED" else None}
                                   for a, b in pairs], hide_index=True)
         with learning:
-            if not reports:
+            days = {report["day"] for report in reports}
+            if not is_demo:
+                days.add(str(active_session(now)))
+            if not days:
                 st.caption("A report appears after a completed market session.")
                 return
-            chosen = st.selectbox("Session", [report["day"] for report in reports])
-            review = next(report for report in reports if report["day"] == chosen)
+            chosen = st.selectbox("Session", sorted(days, reverse=True))
+            if not is_demo:
+                with st.expander("Session decisions and volume-profile research", on_change="rerun",
+                                 key="paper_session_evidence") as evidence:
+                    if evidence.open:
+                        from paper_evidence import review_panel
+                        from paper_scan_health import DB_ERRORS
+                        ticker = selected_symbol or st.selectbox("Evidence ticker", ("SPX", "SPY", "QQQ"))
+                        try:
+                            review_panel(read_connection, ticker, chosen)
+                        except DB_ERRORS:
+                            st.caption("The shared journal could not verify session decisions.")
+            review = next((report for report in reports if report["day"] == chosen), None)
+            if not review:
+                st.caption("The after-close learning report is pending.")
+                return
             if selected_symbol:
                 review = review.get("by_symbol", {}).get(selected_symbol)
                 if not review:
