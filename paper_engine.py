@@ -355,11 +355,14 @@ def snapshot_quotes(webull, codes, get_now=clock):
     return result
 
 
-def executable_quotes(webull, schwab, codes, get_now):
+def executable_quotes(webull, schwab, codes, get_now, *, accept=None):
+    """Fetch exact contracts. An optional entry check must pass at either broker."""
     try:
         found = snapshot_quotes(webull, codes, get_now)
     except DataError:
         found = {}
+    if accept is not None:
+        found = {code: row for code, row in found.items() if accept(row)}
     missing = sorted(set(codes) - found.keys())
     if schwab is not None:
         for offset in range(0, len(missing), 20):
@@ -373,7 +376,9 @@ def executable_quotes(webull, schwab, codes, get_now):
                 size = numeric(row.get("bid_size"))
                 if (code in group and at and 0 <= (get_now()-at).total_seconds() <= QUOTE_AGE
                         and bid and (ask is None or ask >= bid) and (size is None or size >= 1)):
-                    found[code] = {**row, "at":at, "source":"Schwab"}
+                    quote = {**row, "at":at, "source":"Schwab"}
+                    if accept is None or accept(quote):
+                        found[code] = quote
     return found
 
 

@@ -147,7 +147,9 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 from swing_leaps import Worker as SwingWorker
                 from paper_engine import executable_quotes
                 swing = SwingWorker(journal, tradytics.client, config,
-                                    option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock))
+                                    option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock),
+                                    entry_option_quotes=lambda codes, accept: executable_quotes(
+                                        webull, schwab, codes, clock, accept=accept))
                 swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
                 print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
             except Exception as exc:

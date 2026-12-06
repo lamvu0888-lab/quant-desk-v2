@@ -211,7 +211,9 @@ class Book:
                 q=self.journal.sql("""INSERT INTO qd_swing_decision (id,scan_session,result,payload)
                     VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET result=excluded.result,payload=excluded.payload
                     WHERE qd_swing_decision.result<>excluded.result
-                      AND qd_swing_decision.result<>'Entered'""")
+                      AND qd_swing_decision.result<>'Entered'
+                      AND NOT (qd_swing_decision.result='Skipped: option execution'
+                               AND excluded.result='Skipped: entry window')""")
                 for ident,scan_session,record in checks:
                     db.execute(q,(ident,scan_session,record["result"],json.dumps(record,allow_nan=False)))
         except Exception:
@@ -461,6 +463,11 @@ def can_fill_option(q, now, after, *, max_age=30):
                 and ask>=bid>0 and (ask-bid)/ask<=.15 and (size is None or size>=1))
 
 
+def entry_quote_usable(q, now, after):
+    return bool(can_fill_option(q, now, after) and q.get("multiplier", 100) == 100
+                and not q.get("adjusted"))
+
+
 def next_exit(p,candles):
     after=time_or_none(p["opened"])
     for candle in candles:
@@ -473,11 +480,12 @@ def next_exit(p,candles):
 
 
 class Worker:
-    def __init__(self,journal,client,get,option_quotes=None,now_fn=None):
+    def __init__(self,journal,client,get,option_quotes=None,now_fn=None,*,entry_option_quotes=None):
         self.journal,self.client,self.get=journal,client,get
         self.book=Book(journal)
         self.book.start()
         self.option_quotes=option_quotes
+        self.entry_option_quotes=entry_option_quotes
         self.now=now_fn or (lambda:datetime.now(UTC))
         self.earnings={}
         self.option_context={}
@@ -630,7 +638,7 @@ class Worker:
         with self.journal.connection() as db:
             if db.execute(self.journal.sql("SELECT 1 FROM qd_swing_paper WHERE id=?"),(ident,)).fetchone():
                 return "duplicate",None
-        if not self.option_quotes or not 0 <= (now-trigger_at).total_seconds() <= 22*60:
+        if not (self.entry_option_quotes or self.option_quotes) or not 0 <= (now-trigger_at).total_seconds() <= 22*60:
             return "No usable broker quote in the permitted window.",None
         if not p["trigger"]<=entry[4]<=p["max_entry"]:
             return "The underlying moved outside the permitted entry range.",None
@@ -654,8 +662,13 @@ class Worker:
         if not codes:
             return "No qualifying call contract was available for this horizon.",None
         missing=[code for code in codes if code not in shared_quote]
+        after=entry[0]+timedelta(minutes=15)
         if missing:
-            quotes,_=data_status(self.option_quotes,missing)
+            if self.entry_option_quotes:
+                quotes,_=data_status(self.entry_option_quotes,missing,
+                                     lambda row: entry_quote_usable(row,self.now(),after))
+            else:
+                quotes,_=data_status(self.option_quotes,missing)
             shared_quote.update({code:(quotes or {}).get(code) for code in missing})
         now=self.now()
         close=rth_bounds(today)[1]
@@ -666,8 +679,7 @@ class Worker:
         # Without a fresh, usable recommendation, retain the existing conservative
         # maximum per-position loss. Debit is the full long-call loss ceiling.
         contract_budget=min(buying_power,1000 if loss_budget is None else loss_budget)
-        valid=[(c,shared_quote[c]) for c in codes if can_fill_option(shared_quote[c],now,entry[0]+timedelta(minutes=15))
-               and shared_quote[c].get("multiplier",100)==100 and not shared_quote[c].get("adjusted")]
+        valid=[(c,shared_quote[c]) for c in codes if entry_quote_usable(shared_quote[c],now,after)]
         if not valid:
             return "The exact contract quotes did not pass freshness or spread checks.",None
         selected=next(((c,q) for c,q in valid if q["ask"]*100+FEE<=contract_budget),None)
