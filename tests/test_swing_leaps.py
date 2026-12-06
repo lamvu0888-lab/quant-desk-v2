@@ -62,10 +62,15 @@ def test_scan_and_paper_round_trip(tmp_path,monkeypatch):
     now=[CLOSE]
     ai=[]
     def provider(codes):
-        return {code:dict(at=now[0],bid=8.8,ask=9) for code in codes}
+        return {code:dict(at=now[0],bid=8.8,ask=None) for code in codes}
+    def entry_provider(codes, accept):
+        # The exit feed has only bids. A separate entry read must have both sides.
+        assert not accept(next(iter(provider(codes).values())))
+        offers = {code:dict(at=now[0],bid=8.8,ask=9) for code in codes}
+        return {code: row for code, row in offers.items() if accept(row)}
     monkeypatch.setattr(q,"structured",lambda *args,**kw:(ai.append(args[8]) or {"decision":"Watch","summary":"Test review."},.01))
     work=q.Worker(j,feed,lambda key,default="":{"OPENAI_API_KEY":"not-a-real-key","QD_SWING_AI_ENABLED":"true"}.get(key,default),
-                  option_quotes=provider,now_fn=lambda:now[0])
+                  option_quotes=provider,now_fn=lambda:now[0],entry_option_quotes=entry_provider)
     work.poll()
     work.poll()
     batch=q.latest_scan(j,DAY)
@@ -239,3 +244,45 @@ def test_option_budget_and_no_share_fallback(tmp_path):
     assert status=="filled" and fill["loss_budget_usd"]==1800 and fill["option_debit"]==1500.65
     assert not any(key.startswith("share_") for key in fill)
     assert q.open_option_debit(active,"Baseline")==19000.65
+
+
+def test_swing_entry_uses_eligible_alternate_without_changing_exit_marks(monkeypatch):
+    from types import SimpleNamespace
+    import paper_engine
+
+    now = ENTRY
+    after = now - timedelta(seconds=10)
+    primary = {
+        CODE: dict(at=now, bid=8.8, ask=None),
+        SWING_CODE: dict(at=now - timedelta(seconds=15), bid=8.8, ask=9),
+    }
+    monkeypatch.setattr(paper_engine, "snapshot_quotes",
+                        lambda _broker, codes, _clock: {c: primary[c] for c in codes})
+    calls = []
+
+    class Alternate:
+        def get(self, endpoint, *, symbol):
+            calls.append((endpoint, symbol))
+            return SimpleNamespace(error=None, snapshot=SimpleNamespace(meta={"delay_minutes": 0}),
+                rows=[dict(contract=c, at=now, bid=8.8, ask=9) for c in symbol.split(",")])
+
+    codes = [CODE, SWING_CODE]
+    marks = paper_engine.executable_quotes(object(), Alternate(), codes, lambda: now)
+    assert marks[CODE]["ask"] is None and not calls
+    entries = paper_engine.executable_quotes(object(), Alternate(), codes, lambda: now,
+        accept=lambda row: q.can_fill_option(row, now, after))
+    assert set(entries) == set(codes)
+    assert all(row["source"] == "Schwab" for row in entries.values())
+    assert calls == [("paper_option_quotes", ",".join(sorted(codes)))]
+
+
+def test_expired_swing_window_keeps_the_actual_option_blocker(tmp_path):
+    j = Journal(path=tmp_path / "journal.sqlite3", dsn="")
+    book = q.Book(j)
+    book.start()
+    initial = dict(result="Skipped: option execution", reason="Exact contract lacked a usable quote.")
+    expired = dict(result="Skipped: entry window", reason="The entry bar was outside the allowed window.")
+    book.write_decisions([("fixture", str(DAY), initial)])
+    book.write_decisions([("fixture", str(DAY), expired)])
+    from swing_leaps_view import read_decisions
+    assert read_decisions("", j.path, str(DAY)) == [initial]
