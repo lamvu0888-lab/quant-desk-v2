@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
-from futures_proxy import activity, choose_contract, footprint_points, footprint_distribution, merge_footprint
+from futures_proxy import activity, choose_contract, footprint_points, footprint_distribution, merge_footprint, verified_bar_entitlement
 from live_chain import contract_symbol, occ_info, unwrap
 from market_session import active_session, ET, rth_bounds, session_state
 from my_webull_adapter import WebullSDKAdapter, WebullSymbolUnavailable, category_for, normalize_candles, normalize_quote
@@ -325,6 +325,12 @@ class WebullFeedStore:
                               start_time=int(opened.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
         if not _symbol_in_payload(bars, contract):
             raise DataError("Futures candles: the requested contract identity is unverified.")
+        # The documented bars response has no delay field. Keep the live entitlement
+        # requirement, but obtain its explicit value from the same contract's snapshot.
+        if reported_delay(bars, contract) is None:
+            quote = client.request("Futures snapshot", client.data.futures_market_data.get_futures_snapshot,
+                                   self.budget, symbols=contract, category="US_FUTURES")
+            bars = verified_bar_entitlement(bars, quote, contract, datetime.now(UTC))
         # Use the request start, not receipt, to reject a forming minute even if
         # the download crossed its close. Explicitly unclosed bars stay excluded.
         points = activity(bars, None, contract, now, day)

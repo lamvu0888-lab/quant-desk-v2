@@ -35,6 +35,23 @@ def choose_contract(rows, root, day):
     return min(choices, key=lambda r: (str(r['last_trading_date']), str(r['symbol'])))['symbol']
 
 
+def verified_bar_entitlement(payload, snapshot, contract, now):
+    """Bars omit delay metadata; an exact, current snapshot can verify the same contract's price feed."""
+    from terminal_data import positive, time_or_none
+    delay = reported_delay(payload, contract)
+    if delay is not None:
+        if delay != 0:
+            raise DataError("Futures candles are delayed.")
+        return payload
+    rows = records(snapshot, contract)
+    quote = rows[0] if len(rows) == 1 else {}
+    at = time_or_none(quote.get("quote_time")) or time_or_none(quote.get("last_trade_time"))
+    if (quote.get("symbol") != contract or reported_delay(snapshot, contract) != 0
+            or not positive(quote.get("price")) or not at or not timedelta(0) <= now-at <= timedelta(seconds=90)):
+        raise DataError("Futures candles: exact-contract real-time snapshot entitlement unverified.")
+    return {"symbol":contract, "delay_minutes":0, "result":records(payload,contract)}
+
+
 def activity(bars_payload, footprint_payload, contract, now, day):
     bounds = rth_bounds(day)
     if not bounds or reported_delay(bars_payload, contract) != 0:
