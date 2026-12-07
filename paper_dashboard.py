@@ -207,11 +207,13 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
             review_close = rth_bounds(active_session(now))[1] if research_pool else None
             review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
             if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
+                    and watchlist and watchlist.ready()
                     and session_state(now)["status"] != "OPEN" and (research is None or review_window)):
                 if research is not None and research.exception() is not None:
                     print(f"Paper session review failed ({type(research.exception()).__name__}).", flush=True)
                 next_research = time.monotonic() + 120
-                research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions if watchlist else {})
+                research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions,
+                                                schwab=schwab,webull=webull)
             if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
                     and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
                          or watchlist and watchlist.ready() and paper_closeout(now))):
@@ -571,6 +573,20 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 return
             chosen = st.selectbox("Session", sorted(days, reverse=True))
             if not is_demo:
+                from contextlib import closing
+                from paper_worker_report import _StatusReader
+                from paper_learning import KIND, render_report
+                from paper_scan_health import DB_ERRORS
+                ticker = selected_symbol or st.selectbox("Replay ticker", ("SPX", "SPY", "QQQ"))
+                try:
+                    with closing(read_connection()) as db:
+                        replay = _StatusReader(db).records(ticker,KIND,scope=chosen,limit=1)
+                    if replay:
+                        render_report(replay[0]["payload"])
+                    else:
+                        st.caption("Rejected-setup replay has not been saved for this session yet.")
+                except DB_ERRORS:
+                    st.caption("The saved rejected-setup replay could not be read.")
                 with st.expander("Session decisions and volume-profile research", on_change="rerun",
                                  key="paper_session_evidence") as evidence:
                     if evidence.open:
@@ -588,7 +604,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             if selected_symbol:
                 review = review.get("by_symbol", {}).get(selected_symbol)
                 if not review:
-                    st.caption(f"No per-ticker learning report for {selected_symbol} in this session.")
+                    st.caption(f"No per-ticker learning report for {selected_symbol} in this session." if is_demo else
+                               f"No closed option-fill learning sample for {selected_symbol} in this session.")
                     return
             st.metric("Realized P/L of that session's setups", f"${review['pnl']:,.2f}")
             if review.get("by_symbol"):

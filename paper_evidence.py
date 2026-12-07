@@ -149,9 +149,20 @@ def session_report(db, sql, symbol, session):
             "comparison": comparisons}
 
 
-def setup_review(scans):
+def setup_review(scans, *, future_bars=None):
     """Observe later cash bars for distinct frozen setups, without estimating option returns."""
     bars = {}
+    # Historical bars supply labels only. They never replace frozen setup inputs,
+    # change the decision clock, or fill a gap using another price provider.
+    for source, rows in (future_bars or {}).items():
+        if source not in ("Schwab", "Webull", "Tradytics"):
+            continue
+        for bar in rows:
+            start = time_or_none(bar.get("time_utc"))
+            if (start and not start.second and not start.microsecond and valid_bar(bar)
+                    and not bar.get("forming") and bar.get("closed") is not False):
+                bars[source, start+MINUTE] = {k:bar[k] for k in ("open","high","low","close")}
+    historical = set(bars)
     setups = {}
     observations = defaultdict(list)
     for at, scan in scans:
@@ -160,10 +171,11 @@ def setup_review(scans):
         bar = scan.get("observed_bar")
         if source and close and close <= at and valid_bar(bar):
             key = source, close
-            if key in bars and bars[key] != bar:
-                bars[key] = None
-            else:
-                bars[key] = bar
+            if key not in historical:
+                if key in bars and bars[key] != bar:
+                    bars[key] = None
+                else:
+                    bars[key] = bar
         for family, stage in scan.get("stages", {}).items():
             anchor = stage.get("entry_bar")
             side, target, stop, entry, hold = (stage.get(k) for k in ("direction", "target", "stop", "entry", "hold"))
@@ -219,6 +231,7 @@ def setup_review(scans):
                      "contract": stage.get("contract"), "score": stage.get("score"),
                      "model_tp1": stage.get("model_tp1"), "baseline_tp1": stage.get("baseline_tp1"),
                      "quote_age_s": stage.get("quote_age_s"), "phase": scan["families"].get(family), "source": source, "target": target, "stop": stop,
+                     "direction":side, "entry":stage["entry"], "hold_minutes":stage["hold"], "entry_bar_at":anchor,
                      "underlying_path": outcome, "complete_minutes": covered,
                      "prior_confirmation_delay_s": delays.get("prior"),
                      "developing_confirmation_delay_s": delays.get("developing"),

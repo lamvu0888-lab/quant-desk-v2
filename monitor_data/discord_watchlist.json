@@ -10,17 +10,23 @@
     "SPY": [
       "monitor",
       "paper",
-      "ai"
+      "ai",
+      "history",
+      "ml"
     ],
     "SPX": [
       "monitor",
       "paper",
-      "ai"
+      "ai",
+      "history",
+      "ml"
     ],
     "QQQ": [
       "monitor",
       "paper",
-      "ai"
+      "ai",
+      "history",
+      "ml"
     ]
   }
 }

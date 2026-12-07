@@ -73,7 +73,8 @@ def completed_review_day(now):
 @st.cache_data(ttl=45, max_entries=32, show_spinner=False)
 def _trade_learning_rows(ticker, day, identity, _journal):
     out = {}
-    for symbol, kind in (("DESK","v3_report"), (ticker,"v3_events"), ("DESK","v3_forward_shadow")):
+    for symbol, kind in (("DESK","v3_report"), (ticker,"v3_events"), ("DESK","v3_forward_shadow"),
+                         (ticker,"paper_learning_review")):
         rows = _journal.records(symbol,kind,scope=day,limit=1)
         if rows:
             row = rows[0]
@@ -109,6 +110,11 @@ def trade_learning_evidence(ctx):
                "paper entry paths need at least ten contiguous 5-minute cash bars, normally 10:20 a.m. ET "
                "at the earliest. Other entry checks can require a longer wait.")
     report = ticker_payload("v3_report")
+    replay = payload("paper_learning_review")
+    if replay:
+        from paper_learning import render_report
+        with st.expander("Rejected setup replay",expanded=True):
+            render_report(replay)
     event_set = payload("v3_events")
     windows = event_set.get("eligible_origins",0)
     if not report and not event_set:

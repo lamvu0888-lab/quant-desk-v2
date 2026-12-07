@@ -109,7 +109,10 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
                                 and gate.get("expected_5m_close") is None and gate.get("quote_state") == "READY"
                                 and gate.get("candle_state") in {"READY", "LAGGING"}
                                 and session_state(candidate.now)["status"] == "OPEN")
-                if not gate["reasons"] or opening_pair:
+                # A cache read starts its refresh asynchronously. A lagging minute
+                # is a fallback, not a reason to stop before that refresh finishes.
+                lagging = gate.get("candle_state") == "LAGGING"
+                if (not gate["reasons"] or opening_pair) and not lagging:
                     if source != base.price_provider:
                         candidate.price_fallback = f"Preferred {base.price_provider} cash pair did not pass the plan checks."
                     return candidate, pair, list(attempts.values())
@@ -260,7 +263,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             if scan_kli:
                 ctx.paper_risk_clock = now_fn
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
-                ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai"))
+                ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai", "ml"))
             now = ctx.now
             source = ctx.price_provider
             if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):

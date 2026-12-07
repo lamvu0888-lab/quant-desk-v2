@@ -100,7 +100,7 @@ def send_daily(journal, scope, webhook, *, sender=None, allowed=None):
     return {"status":"HTTP acknowledged"}
 
 
-def paper_daily(journal, now, *, permissions=None):
+def paper_daily(journal, now, *, permissions=None, schwab=None, webull=None):
     """Use the existing stage leases and paid-feedback guard, without notifying Discord."""
     if permissions is None:
         records = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
@@ -109,10 +109,12 @@ def paper_daily(journal, now, *, permissions=None):
         saved = permissions() if callable(permissions) else permissions
     saved = saved if isinstance(saved,dict) else {}
     permissions = {}
-    for key in ("history","ai","ml"):
+    for key in ("monitor","paper","history","ai","ml"):
         values = saved.get(key)
         permissions[key] = tuple(dict.fromkeys(s for s in values if is_security(s))) if isinstance(values,(list,tuple)) else ()
     permissions["discord"] = ()
+    from paper_learning import run
+    run(journal,now,permissions,schwab=schwab,webull=webull)
     return daily(journal, now, permissions=permissions, paper_review=True)
 
 
@@ -186,6 +188,9 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                     kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()))
                     if kli:
                         value[s]["key_level_intelligence"] = kli
+                    replay = journal.records(s,"paper_learning_review",scope=scope,limit=1)
+                    if replay:
+                        value[s]["paper_replay"] = {k:v for k,v in replay[0]["payload"].items() if k != "setups"}
                     if s == "SPX":
                         hourly = next((item for item in value[s]["horizons"] if item["horizon"]==5), {})
                         value[s]["futures_cvd"] = hourly.get("futures_cvd", {"status":"No matched futures observations"})
