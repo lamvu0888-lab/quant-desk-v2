@@ -16,7 +16,7 @@ from v3_provenance import display_only
 
 KIND = "paper_learning_review"
 HISTORY = "paper_cash_history"
-VERSION = "paper-replay.1"
+VERSION = "paper-replay.2"
 MINUTE = timedelta(minutes=1)
 
 
@@ -32,10 +32,10 @@ def _cash_history(journal, symbol, day, source, now, schwab, webull):
             raise ValueError("Historical cash source unverified")
         rows = snap.data.get("candles",[])
     elif source == "Webull" and webull is not None:
-        from webull_feed import _symbol_in_payload, category_for
+        from webull_feed import WebullFeedStore, _symbol_in_payload, category_for
         adapter = webull._client()
-        raw = adapter.request("Paper replay cash history",adapter.data.market_data.get_batch_history_bar,
-            webull.budget,symbols=[symbol],category=category_for(symbol,webull.settings.category),
+        raw = WebullFeedStore._background_request(webull,"Paper replay cash history",adapter.data.market_data.get_batch_history_bar,
+            symbols=[symbol],category=category_for(symbol,webull.settings.category),
             timespan="M1",count="1200",real_time_required=False,trading_sessions="RTH",
             start_time=int(opened.timestamp()*1000),end_time=int(closed.timestamp()*1000))
         if not _symbol_in_payload(raw,symbol) or webull.settings.endpoint != "api.webull.com":
@@ -83,7 +83,7 @@ def _windows(rows, outcome):
 def _futures_probe(journal, webull, day, now):
     """A post-close read verifies the deployed decoder without authorizing any entry."""
     saved = journal.records("SPX","paper_futures_health",scope=day,limit=1)
-    if saved:
+    if saved and saved[0]["payload"].get("version")==VERSION and not saved[0]["payload"].get("retry"):
         return saved[0]["payload"]
     if webull is None:
         return {}
@@ -106,7 +106,13 @@ def _futures_probe(journal, webull, day, now):
             if status:
                 value["http_status"] = int(status[1])
         result[root] = value
-    journal.insert(f"paper-futures-health:{VERSION}:{day}","SPX","paper_futures_health",day,
+    result["retry"] = any(v.get("price")!="verified" and v.get("http_status") not in (401,403)
+                          or v.get("footprint")=="unavailable" and v.get("error_type")=="BudgetPause"
+                          for v in (result["ES"],result["MES"]))
+    identity = f"paper-futures-health:{VERSION}:{day}"
+    if saved:
+        identity += ":"+hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest()[:16]
+    journal.insert(identity,"SPX","paper_futures_health",day,
                    max(now,datetime.now(timezone.utc)),result)
     return result
 
@@ -137,7 +143,7 @@ def run(journal, now, permissions, *, schwab=None, webull=None):
                     health[symbol] = {"status":"no recorded paper scans"}
                 continue
             futures = _futures_probe(journal,webull,scope,now) if symbol=="SPX" and scope==str(day) else {}
-            histories, coverage, retry = {}, {}, False
+            histories, coverage, retry = {}, {}, bool(futures.get("retry"))
             for source in sorted({p["source"] for _,p in scans}):
                 try:
                     bars, status, incomplete = _cash_history(journal,symbol,scope,source,now,schwab,webull)
@@ -169,7 +175,7 @@ def run(journal, now, permissions, *, schwab=None, webull=None):
                 metric="Frozen setup price barriers only. Overlapping evaluations are not independent trades; no option fills or profits inferred.")
             ident = f"{KIND}:{VERSION}:{symbol}:{scope}"
             if prior:
-                ident += ":"+hashlib.sha256(json.dumps(coverage,sort_keys=True).encode()).hexdigest()[:16]
+                ident += ":"+hashlib.sha256(json.dumps([coverage,futures],sort_keys=True).encode()).hexdigest()[:16]
             saved_at = max(now,datetime.now(timezone.utc)) if schwab or webull else now
             journal.insert(ident,symbol,KIND,scope,saved_at,report)
             if scope == str(day):
@@ -194,5 +200,10 @@ def render_report(report):
         st.dataframe([{k:r.get(k) for k in ("time_et","family","setup","direction","score","entry","target","stop","gate")}
                       for r in windows],hide_index=True,width="stretch")
     st.caption("Option profitability remains unverified without contemporaneous executable option quotes.")
+    if report.get("setups"):
+        with st.expander("All frozen setup outcomes"):
+            st.dataframe([{k:r.get(k) for k in ("time_et","family","setup","state","score","entry","target","stop",
+                                               "underlying_path","gate","source")}
+                          for r in report["setups"]],hide_index=True,width="stretch")
     if report.get("futures_probe"):
         st.write("After-close ES/MES data check",{k:v for k,v in report["futures_probe"].items() if k in ("ES","MES")})

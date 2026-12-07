@@ -26,4 +26,8 @@ Webull futures bars omit delay metadata in their documented response. When that 
 
 The cash-pair reader also waits through its existing bounded retry window for a pending latest-minute refresh instead of immediately accepting a lagging cache. It retains the existing strategy freshness gates and fallback behavior when the refresh cannot complete.
 
+Futures contract discovery, bars, snapshots and footprint reads use the existing bounded background pacing, so consecutive calls respect the shared 1.05-second gap. Brief pacing pauses no longer make a multi-request futures refresh fail automatically. After-close probes retry transient failures instead of permanently caching them.
+
+The KLI review stores undefined precision/recall as missing values rather than adding them as Counter counts. Failed post-close stages release only their own unfinished lease for retry. The repaired report stage uses a new lease namespace to recover sessions left blocked by the earlier crash; saved report IDs still prevent duplicate results.
+
 Broker references: [Webull futures bars](https://developer.webull.com/apis/docs/reference/futures-historical-bars/), [futures snapshots](https://developer.webull.com/apis/docs/reference/futures-snapshot/) and [market data permissions FAQ](https://developer.webull.com/apis/docs/market-data-api/faq/).

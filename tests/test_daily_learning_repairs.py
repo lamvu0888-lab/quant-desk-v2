@@ -174,3 +174,71 @@ def test_spx_daily_probe_keeps_working_prices_separate_from_denied_footprint(tmp
     es=result[0]["payload"]["ES"]
     assert es["price"]=="verified" and es["footprint"]=="access denied"
     assert "Private upstream" not in str(result)
+
+
+def test_kli_review_accepts_missing_precision_after_observing_zones_without_entries():
+    from kli_review import review
+    rows=[]
+    for i in range(8):
+        at=OPEN+(60+i)*MINUTE
+        rows.append(dict(origin=(at+timedelta(seconds=10)).isoformat(),payload=dict(
+            symbol="QQQ",session=DAY,source="Schwab",scope="0DTE",bar_at=at.isoformat(),status="WAIT",
+            direction=1,price=100,atr=2,zone={"price":100,"low":99,"high":101},
+            ohlcv=dict(open=100,high=100.2,low=99.8,close=100))))
+    report,_=review(rows,[],"QQQ",DAY)
+    assert report["near_zone_half_atr_price_events"]["eligible"] > 0
+    assert report["near_zone_half_atr_price_events"]["precision"] is None
+
+
+def test_multi_request_futures_read_obeys_shared_request_pacing(monkeypatch):
+    from rate_control import RequestBudget
+    ticking=[0.]
+    monkeypatch.setattr("webull_feed.time.sleep",lambda seconds:ticking.__setitem__(0,ticking[0]+seconds))
+    now=OPEN+90*MINUTE
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None): return now
+    monkeypatch.setattr("webull_feed.datetime",Clock)
+    class Adapter:
+        data=SimpleNamespace(instrument=SimpleNamespace(get_futures_instrument="instruments"),
+            futures_market_data=SimpleNamespace(get_futures_history_bars="bars"))
+        def request(self,label,method,limiter,**params):
+            limiter.acquire(reserve=params.pop("budget_reserve",0))
+            if method=="instruments":
+                return [{"symbol":"ESZ6","code":"ES","status":"OC","last_trading_date":"2026-12-18"}]
+            return {"symbol":"ESZ6","delay_minutes":0,"result":[dict(time=(now-MINUTE).isoformat(),
+                    open=7220,high=7221,low=7219,close=7220,volume=100)]}
+    store=SimpleNamespace(_client=Adapter,_futures_contracts={},budget=RequestBudget(45,clock=lambda:ticking[0]),
+                          settings=SimpleNamespace(endpoint="api.webull.com",max_requests=45))
+    result=WebullFeedStore._read_futures(store,("ES",DAY))["ES",DAY]
+    assert result.data["points"][0]["close"] == 7220
+    assert ticking[0]>=1.05
+
+
+def test_repaired_report_can_recover_an_abandoned_legacy_report_lease(tmp_path,monkeypatch):
+    from test_v3 import fake_records, DAY as session, CLOSE as closed
+    from v3_feedback import claim_stage
+    monkeypatch.setenv("QD_V3_ML","false")
+    journal=Journal(tmp_path/"legacy-lease.sqlite",dsn="")
+    for r in fake_records(6):
+        journal.insert(r['id'],"SPY","v3_scan",str(session),r['origin'],r['payload'])
+    assert claim_stage(journal,session,"report",closed+15*MINUTE)
+    paper_daily(journal,closed+16*MINUTE,permissions={"history":["SPY"]})
+    assert journal.records("DESK","v3_report",scope=str(session))
+
+
+def test_failed_report_releases_its_own_lease_for_the_next_attempt(tmp_path,monkeypatch):
+    import rank_research
+    from test_v3 import fake_records, DAY as session, CLOSE as closed
+    monkeypatch.setenv("QD_V3_ML","false")
+    journal=Journal(tmp_path/"retry.sqlite",dsn="")
+    for r in fake_records(6):
+        journal.insert(r['id'],"SPY","v3_scan",str(session),r['origin'],r['payload'])
+    original=rank_research.end_of_day
+    def failed(*args,**kwargs): raise RuntimeError("fixture failure")
+    monkeypatch.setattr(rank_research,"end_of_day",failed)
+    with pytest.raises(RuntimeError,match="fixture failure"):
+        paper_daily(journal,closed+16*MINUTE,permissions={"history":["SPY"]})
+    monkeypatch.setattr(rank_research,"end_of_day",original)
+    paper_daily(journal,closed+17*MINUTE,permissions={"history":["SPY"]})
+    assert journal.records("DESK","v3_report",scope=str(session))

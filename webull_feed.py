@@ -313,14 +313,14 @@ class WebullFeedStore:
         now = datetime.now(UTC)
         client = self._client()
         if not (contract := self._futures_contracts.get(key)):
-            instruments = client.request("Futures contracts", client.data.instrument.get_futures_instrument,
-                                         self.budget, category="US_FUTURES", code=root, status="OC")
+            instruments = WebullFeedStore._background_request(self,"Futures contracts", client.data.instrument.get_futures_instrument,
+                                         category="US_FUTURES", code=root, status="OC")
             contract = choose_contract(records(instruments), root, day)
             self._futures_contracts[key] = contract
             if len(self._futures_contracts) > 16:
                 self._futures_contracts.popitem(last=False)
-        bars = client.request("Futures candles", client.data.futures_market_data.get_futures_history_bars,
-                              self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
+        bars = WebullFeedStore._background_request(self,"Futures candles", client.data.futures_market_data.get_futures_history_bars,
+                              symbols=contract, category="US_FUTURES", timespan="M1",
                               count="420", real_time_required=True,
                               start_time=int(opened.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
         if not _symbol_in_payload(bars, contract):
@@ -328,8 +328,8 @@ class WebullFeedStore:
         # The documented bars response has no delay field. Keep the live entitlement
         # requirement, but obtain its explicit value from the same contract's snapshot.
         if reported_delay(bars, contract) is None:
-            quote = client.request("Futures snapshot", client.data.futures_market_data.get_futures_snapshot,
-                                   self.budget, symbols=contract, category="US_FUTURES")
+            quote = WebullFeedStore._background_request(self,"Futures snapshot", client.data.futures_market_data.get_futures_snapshot,
+                                   symbols=contract, category="US_FUTURES")
             bars = verified_bar_entitlement(bars, quote, contract, datetime.now(UTC))
         # Use the request start, not receipt, to reject a forming minute even if
         # the download crossed its close. Explicitly unclosed bars stay excluded.
@@ -343,8 +343,8 @@ class WebullFeedStore:
         now = datetime.now(UTC)
         client = self._client()
         try:
-            payload = client.request("Futures footprint", client.data.futures_market_data.get_futures_footprint,
-                                     self.budget, symbols=contract, category="US_FUTURES", timespan="M1",
+            payload = WebullFeedStore._background_request(self,"Futures footprint", client.data.futures_market_data.get_futures_footprint,
+                                     symbols=contract, category="US_FUTURES", timespan="M1",
                                      count="420", real_time_required=False, trading_sessions="RTH")
         except DataError as exc:
             message = safe_error(exc)
@@ -429,16 +429,19 @@ class WebullFeedStore:
                 self._schedule("options", {key: entry}, self._read_options, key, spot, bounds[1])
             return entry.feed
 
-    def _option_request(self, label, method, **params):
-        # Honor the shared pacing without making a UI or price request wait for an option page.
+    def _background_request(self, label, method, **params):
+        # Background sequences share pacing and preserve capacity for current prices.
         for attempt in range(3):
             try:
                 return self._client().request(label, method, self.budget,
-                                              budget_reserve=max(4, self.settings.max_requests // 4), **params)
+                                              budget_reserve=max(4, getattr(self.settings,"max_requests",45) // 4), **params)
             except BudgetPause as exc:
                 if exc.seconds > 1.1 or attempt == 2:
                     raise
                 time.sleep(exc.seconds)
+
+    def _option_request(self, label, method, **params):
+        return WebullFeedStore._background_request(self,label,method,**params)
 
     def _discover(self, key, root, spot):
         symbol, expiry = key[:2]

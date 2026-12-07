@@ -165,3 +165,10 @@ def claim_stage(journal,day,stage,now):
 def finish_stage(journal,day,stage,token):
     with journal.connection() as db:
         db.execute(journal.sql("UPDATE qdv3_stage SET done=1 WHERE id=? AND owner=?"),(f"{day}:{stage}",token))
+
+
+def release_stage(journal,day,stage,token):
+    """Only a failed stage's owner may release its unfinished lease for retry."""
+    with journal.connection() as db:
+        db.execute(journal.sql("UPDATE qdv3_stage SET lease=0 WHERE id=? AND owner=? AND done=0"),
+                   (f"{day}:{stage}",token))

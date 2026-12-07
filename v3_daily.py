@@ -9,7 +9,7 @@ import os
 from market_session import active_session, calendar, rth_bounds
 from v3_challenger import delayed_online, lead_lag, profile, replay_proposal, threshold_search
 import json
-from v3_feedback import claim_stage, finish_stage, feedback
+from v3_feedback import claim_stage, finish_stage, release_stage, feedback
 from v3_movement import enabled, HORIZONS, VERSION, active_mode
 from v3_research import archive, benchmark, matured, summary, pricing_errors, event_summary, market_events, training_records, same_model
 
@@ -161,89 +161,96 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                 reports = journal.records("DESK","v3_report",scope=scope,limit=1)
                 if not reports or reports[0]["payload"].get("research_config") != {"version":VERSION, "mode":mode}:
                     continue
-            lease=claim_stage(journal,d,stage,now)
+            # New report code must not inherit abandoned leases from the broken
+            # Counter-based review. Report record IDs still enforce idempotence.
+            stage_key = "report.2" if stage=="report" else stage
+            lease=claim_stage(journal,d,stage_key,now)
             if not lease:continue
-            if stage=="report":
-                value={"research_config":{"version":VERSION, "mode":mode}}
-                tracks={s:[r for r in coverage[s,"v3_scan"] if same_model(r,VERSION,mode)] for s in symbols}
-                paper=paper_results(journal,scope)
-                for s,rows in tracks.items():
-                    labels=matured(rows)
-                    health=[r for r in coverage[s,"v3_health"] if same_model(r,VERSION,mode)]
-                    events=market_events(rows,health)
-                    journal.insert(f"v3:events:{scope}:{s}",s,"v3_events",scope,now,events)
-                    counts={k:sum(e["classification"]==k for e in events["events"]) for k in ("early","late","wrong_direction","missed")}
-                    value[s]=dict(recorded=len(rows),unavailable=len(health),independent_events=counts,paper=paper.get(s,{}),pricing=pricing_errors(rows),episodes=event_summary(rows),profile=profile(labels),horizons=[summary(labels,h) for h in HORIZONS])
-                    value[s]["coverage"] = ("Recorded observations; gaps are not scored" if rows
-                                            else "No eligible recorded scans; missed trades cannot be assessed")
-                    value[s]["wait_observations"] = count_waits(rows,health)
-                    value[s]["wait_reasons"] = blockers([*rows,*health])
-                    value[s]["decision_counts"] = dict(Counter(
-                        row["payload"].get("decision") or "Unknown" for row in rows))
-                    from rank_research import end_of_day
-                    from gemini_strategy import abc_outcomes
-                    value[s]["contract_selection"] = end_of_day(journal,s,scope,now)
-                    value[s]["abc_outcomes"] = abc_outcomes(journal,s,scope,rows)
-                    from kli_review import session_review
-                    kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()))
-                    if kli:
-                        value[s]["key_level_intelligence"] = kli
-                    replay = journal.records(s,"paper_learning_review",scope=scope,limit=1)
-                    if replay:
-                        value[s]["paper_replay"] = {k:v for k,v in replay[0]["payload"].items() if k != "setups"}
-                    if s == "SPX":
-                        hourly = next((item for item in value[s]["horizons"] if item["horizon"]==5), {})
-                        value[s]["futures_cvd"] = hourly.get("futures_cvd", {"status":"No matched futures observations"})
-                    root=os.getenv("QD_V3_ARCHIVE_DIR")
-                    if root:archive([*coverage[s,"v3_scan"],*coverage[s,"v3_health"]],root,s,d)
-                value["cross_market"] = {
-                    f"{leader}/{follower}": lead_lag(tracks, leader, follower)
-                    for leader, follower in permutations(tracks, 2)
-                }
-            elif stage=="training":
-                value={}
-                for s in symbols:
-                    if s not in permissions["ml"]:
-                        continue
-                    labels=matured(training_records(journal,s,scope))
-                    value[s]=benchmark(labels)
-                    value[s]["threshold_search"]=threshold_search(labels)
-                    if enabled("ONLINE"):value[s]["online"]=delayed_online(labels)
-            elif stage=="forward_shadow":
-                # Paper-only after close, with no calls, writes to trade settings, or historical trial starts.
-                from v3_forward_shadow import track
-                value = {}
-                for s in shadow_symbols:
-                    labels = matured(training_records(journal,s,scope,limit=16000))
-                    value[s] = track(journal,s,labels,scope,now,VERSION,mode)
-            elif stage=="feedback":
-                reports=journal.records("DESK","v3_report",scope=scope,limit=1)
-                if not reports:continue
-                training=journal.records("DESK","v3_training",scope=scope,limit=1)
-                aggregate={s:reports[0]["payload"][s] for s in symbols if s in permissions["ai"] and s in reports[0]["payload"]}
-                if training:
-                    for sym in list(aggregate):
-                        model=training[0]["payload"].get(sym,{})
-                        aggregate[sym]=dict(aggregate.get(sym,{}),model_metrics={
-                            k:model[k] for k in ("status","sessions","target","online","threshold_search") if k in model},
-                            heldout=model.get("folds",[])[-1:] )
-                value=feedback(journal,d,aggregate)
-            elif stage=="discord":
-                value=send_daily(journal,scope,webhook,allowed=permissions["discord"])
-            else:
-                previous=journal.records("DESK","v3_feedback",scope=scope,limit=1)
-                proposal=previous[0]["payload"].get("proposal") if previous else None
-                if not proposal:
-                    value={"status":"No proposal to evaluate"}
+            try:
+                if stage=="report":
+                    value={"research_config":{"version":VERSION, "mode":mode}}
+                    tracks={s:[r for r in coverage[s,"v3_scan"] if same_model(r,VERSION,mode)] for s in symbols}
+                    paper=paper_results(journal,scope)
+                    for s,rows in tracks.items():
+                        labels=matured(rows)
+                        health=[r for r in coverage[s,"v3_health"] if same_model(r,VERSION,mode)]
+                        events=market_events(rows,health)
+                        journal.insert(f"v3:events:{scope}:{s}",s,"v3_events",scope,now,events)
+                        counts={k:sum(e["classification"]==k for e in events["events"]) for k in ("early","late","wrong_direction","missed")}
+                        value[s]=dict(recorded=len(rows),unavailable=len(health),independent_events=counts,paper=paper.get(s,{}),pricing=pricing_errors(rows),episodes=event_summary(rows),profile=profile(labels),horizons=[summary(labels,h) for h in HORIZONS])
+                        value[s]["coverage"] = ("Recorded observations; gaps are not scored" if rows
+                                                else "No eligible recorded scans; missed trades cannot be assessed")
+                        value[s]["wait_observations"] = count_waits(rows,health)
+                        value[s]["wait_reasons"] = blockers([*rows,*health])
+                        value[s]["decision_counts"] = dict(Counter(
+                            row["payload"].get("decision") or "Unknown" for row in rows))
+                        from rank_research import end_of_day
+                        from gemini_strategy import abc_outcomes
+                        value[s]["contract_selection"] = end_of_day(journal,s,scope,now)
+                        value[s]["abc_outcomes"] = abc_outcomes(journal,s,scope,rows)
+                        from kli_review import session_review
+                        kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()))
+                        if kli:
+                            value[s]["key_level_intelligence"] = kli
+                        replay = journal.records(s,"paper_learning_review",scope=scope,limit=1)
+                        if replay:
+                            value[s]["paper_replay"] = {k:v for k,v in replay[0]["payload"].items() if k != "setups"}
+                        if s == "SPX":
+                            hourly = next((item for item in value[s]["horizons"] if item["horizon"]==5), {})
+                            value[s]["futures_cvd"] = hourly.get("futures_cvd", {"status":"No matched futures observations"})
+                        root=os.getenv("QD_V3_ARCHIVE_DIR")
+                        if root:archive([*coverage[s,"v3_scan"],*coverage[s,"v3_health"]],root,s,d)
+                    value["cross_market"] = {
+                        f"{leader}/{follower}": lead_lag(tracks, leader, follower)
+                        for leader, follower in permutations(tracks, 2)
+                    }
+                elif stage=="training":
+                    value={}
+                    for s in symbols:
+                        if s not in permissions["ml"]:
+                            continue
+                        labels=matured(training_records(journal,s,scope))
+                        value[s]=benchmark(labels)
+                        value[s]["threshold_search"]=threshold_search(labels)
+                        if enabled("ONLINE"):value[s]["online"]=delayed_online(labels)
+                elif stage=="forward_shadow":
+                    # Paper-only after close, with no calls, writes to trade settings, or historical trial starts.
+                    from v3_forward_shadow import track
+                    value = {}
+                    for s in shadow_symbols:
+                        labels = matured(training_records(journal,s,scope,limit=16000))
+                        value[s] = track(journal,s,labels,scope,now,VERSION,mode)
+                elif stage=="feedback":
+                    reports=journal.records("DESK","v3_report",scope=scope,limit=1)
+                    if not reports:continue
+                    training=journal.records("DESK","v3_training",scope=scope,limit=1)
+                    aggregate={s:reports[0]["payload"][s] for s in symbols if s in permissions["ai"] and s in reports[0]["payload"]}
+                    if training:
+                        for sym in list(aggregate):
+                            model=training[0]["payload"].get(sym,{})
+                            aggregate[sym]=dict(aggregate.get(sym,{}),model_metrics={
+                                k:model[k] for k in ("status","sessions","target","online","threshold_search") if k in model},
+                                heldout=model.get("folds",[])[-1:] )
+                    value=feedback(journal,d,aggregate)
+                elif stage=="discord":
+                    value=send_daily(journal,scope,webhook,allowed=permissions["discord"])
                 else:
-                    candidates=[s for s in symbols if s in permissions["ml"] and proposal["ticker"] in ("ALL",s)]
-                    if proposal["parameter"] == "contract_rank_profile":
-                        from rank_research import replay_rank_proposal
-                        value = {s:replay_rank_proposal(journal,s,scope,proposal) for s in candidates}
+                    previous=journal.records("DESK","v3_feedback",scope=scope,limit=1)
+                    proposal=previous[0]["payload"].get("proposal") if previous else None
+                    if not proposal:
+                        value={"status":"No proposal to evaluate"}
                     else:
-                        value={s:replay_proposal(matured(training_records(journal,s,scope)),proposal) for s in candidates}
-            journal.insert("v3:"+stage+":"+scope,"DESK","v3_"+stage,scope,now,value)
-            finish_stage(journal,d,stage,lease)
+                        candidates=[s for s in symbols if s in permissions["ml"] and proposal["ticker"] in ("ALL",s)]
+                        if proposal["parameter"] == "contract_rank_profile":
+                            from rank_research import replay_rank_proposal
+                            value = {s:replay_rank_proposal(journal,s,scope,proposal) for s in candidates}
+                        else:
+                            value={s:replay_proposal(matured(training_records(journal,s,scope)),proposal) for s in candidates}
+                journal.insert("v3:"+stage+":"+scope,"DESK","v3_"+stage,scope,now,value)
+            except Exception:
+                release_stage(journal,d,stage_key,lease)
+                raise
+            finish_stage(journal,d,stage_key,lease)
 
 
 if __name__=="__main__":
