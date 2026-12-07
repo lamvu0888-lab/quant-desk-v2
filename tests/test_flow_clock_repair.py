@@ -82,7 +82,8 @@ def test_cloud_footprint_entitlement_and_contract_precede_pressure_label():
 
 
 @pytest.mark.parametrize("impersonator",["ES sampled-price estimate","TradingView ES footprint","SPY proxy footprint"])
-def test_kli_opening_exception_rejects_unverified_pressure_label(impersonator):
+def test_kli_opening_exception_rejects_unverified_pressure_label(impersonator, monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
     from tests.test_kli_opening_worker import opening_inputs, ZONE, TARGETS
     from kli_engine import evaluate
     ctx,read,plan=opening_inputs()

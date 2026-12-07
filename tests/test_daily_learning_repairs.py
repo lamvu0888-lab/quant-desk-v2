@@ -156,7 +156,8 @@ def test_standalone_scan_preserves_explicit_ml_grant_in_paper_plan(tmp_path, mon
     assert "ml" in captured
 
 
-def test_spx_daily_probe_keeps_working_prices_separate_from_denied_footprint(tmp_path):
+def test_spx_daily_probe_keeps_working_prices_separate_from_denied_footprint(tmp_path, monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
     from tradytics_feed import FeedError
     journal=Journal(tmp_path/"spx.sqlite",dsn="")
     payload=dict(source="Schwab",bar_at=(CLOSE-MINUTE).isoformat(),

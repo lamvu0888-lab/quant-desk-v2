@@ -44,7 +44,7 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
     keys = ("status", "score", "setup", "direction", "atr", "zone", "evidence", "confirmations",
             "market_context", "gamma_environment", "regime", "flow", "cvd", "reasons", "missing", "data_reasons",
             "entry", "trigger", "stop", "tp1", "tp2", "hold", "version", "reaction_at", "confirmation_mode",
-            "opening_fallback", "rule_version")
+            "opening_fallback", "rule_version", "footprint_enabled")
     summary = {k: plan.get(k) for k in keys}
     # Store a compact zone description; historical reaction paths can be reconstructed from closed bars.
     zone_fields = ("id", "price", "low", "high", "as_of", "strength", "families", "sources", "explanation",

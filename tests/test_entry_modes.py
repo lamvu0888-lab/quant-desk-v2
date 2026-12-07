@@ -18,6 +18,11 @@ from decision_engine import make_trade_plan
 NOW = datetime(2026, 11, 20, 16, 3, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def subscribed_footprint(monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
+
+
 def sample(side=1):
     args = synthetic_inputs()
     plan = make_trade_plan(**args)

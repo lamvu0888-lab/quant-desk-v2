@@ -8,6 +8,7 @@ from statistics import median
 from decision_engine import MIN_REWARD_R
 from early_flow import window
 from entry_score import MIN_ENTRY_SCORE
+from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from instrument_universe import is_security
 from market_session import rth_bounds
 from structural_risk import buffered
@@ -159,6 +160,7 @@ def _live_input_issues(ctx, read, original, close, spot, bounds):
 
 
 def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow=None, frozen_zones=None):
+    use_footprint = footprint_enabled()
     spot = positive((ctx.chart_quote or {}).get("price"))
     atr = positive((read.get("regime") or {}).get("atr"))
     bounds = rth_bounds(ctx.session)
@@ -181,6 +183,9 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                 gamma_environment=env,regime=original.get("regime"), blocks=[], data_reasons=[],
                 entry_bar=closed.isoformat() if closed else None, quote_at=original.get("quote_at"),
                 demo=bool(display_plan(original) or simulated_context(ctx,read)), rank_contracts=True)
+    plan.update(footprint_enabled=use_footprint,rule_version="KLI.1" if use_footprint else "KLI.1-no-footprint")
+    if not use_footprint:
+        plan["cvd"] = FOOTPRINT_DISABLED
     plan["data_reasons"] = _live_input_issues(ctx, read, original, closed, spot, bounds)
     if plan["data_reasons"]:
         return _return(plan,"WAITING FOR KEY LEVEL",*plan["data_reasons"])
@@ -217,6 +222,9 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                                   ("gex","net_pressure","footprint_pressure","relative_volume","acceleration","range_ratio")}
             plan["indicators"].update(cvd_source=quality.get("cvd"),ema=original.get("ema"),vwap=original.get("vwap"))
             plan["data_quality"].update(netflow=quality.get("netflow"),cvd=quality.get("cvd"))
+            if not use_footprint:
+                plan["indicators"].update(footprint_pressure=None,cvd_source=FOOTPRINT_DISABLED)
+                plan["data_quality"]["cvd"] = FOOTPRINT_DISABLED
         return _return(plan,status,"Awaiting a directional reaction at a level established before the pattern.")
     # Prefer a local reaction over an already-extended one, then the freshest and strongest.
     i,zone,side,setup,anchor = max(matches,key=lambda m:(abs(spot-m[1]["price"])<=.8*atr,m[0],m[1]["strength"],-abs(spot-m[1]["price"])))
@@ -240,7 +248,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     cvd = numeric(f.get("footprint_pressure")) if time_or_none((sig.get("freshness") or {}).get("cvd")) == closed else None
     cvd_label = (sig.get("quality") or {}).get("cvd","")
     allowed_sources = {"ES footprint proxy","MES footprint proxy"} if ctx.ticker=="SPX" else {f"{ctx.ticker} observed footprint"}
-    observed = cvd is not None and cvd_label in allowed_sources
+    observed = use_footprint and cvd is not None and cvd_label in allowed_sources
     if not observed:
         cvd = None
     proxy = original.get("cvd_proxy") or {}
@@ -273,12 +281,12 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     cvd_divergence = bool(observed and delta_change is not None and delta_change*side>0 and
                           side*(tail[-2]["close"]-tail[-3]["close"])<0)
     plan["data_quality"].update(netflow=("Available" if current_flow is not None else "Unavailable"),
-                                cvd=cvd_label if observed else "Candle estimate" if estimated is not None else "Unavailable")
+                                cvd=cvd_label if observed else FOOTPRINT_DISABLED if not use_footprint else "Candle estimate" if estimated is not None else "Unavailable")
     plan.update(confirmations=confirm,confirmation_mode=chosen,gex=gamma,
                 flow=dict(floor=floor,momentum=net_change,recent_net=current_flow,
                           direction=(int(current_flow>0)-int(current_flow<0)) if current_flow is not None else None),
                 flow_label=f"{current_flow:,.0f} signed premium ({'5m' if chosen=='5m' else '3m' if chosen=='3m' else '1m'})" if current_flow is not None else "Unavailable",
-                cvd=f"{cvd_label}: {cvd:+.2f} normalized signed pressure" if observed else
+                cvd=FOOTPRINT_DISABLED if not use_footprint else f"{cvd_label}: {cvd:+.2f} normalized signed pressure" if observed else
                     f"Estimated candle CVD: {estimated:+,.0f}" if estimated is not None else "Unavailable",
                 indicators=dict(netflow_1m=flow1,netflow_5m=flow5[0],netflow_change=net_change,
                                 cvd_pressure=cvd,cvd_source=cvd_label if observed else "Estimated OHLCV" if estimated is not None else "Unavailable",
@@ -311,14 +319,15 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     # SPX has no cash share volume. Its exact cash candle range can confirm
     # expansion, while ES/MES footprint contributes only observed pressure.
     index_expansion = ctx.ticker == "SPX" and vol_change is not None and vol_change >= 1.25
-    opening_broker_confirmed = (opening_no_flow and opening_holds and directional_cvd and
-                                side*cvd >= .5 and momentum is not None and momentum*side>0 and
+    opening_pressure = (directional_cvd and side*cvd >= .5) if use_footprint else True
+    opening_broker_confirmed = (opening_no_flow and opening_holds and opening_pressure
+                                and momentum is not None and momentum*side>0 and
                                 (not breaking or index_expansion or relative is not None and relative>=1.25))
     if opening_no_flow:
         plan["data_quality"]["netflow"]="Unavailable in opening window"
     if opening_broker_confirmed:
-        plan.update(confirmation_mode=OPENING_FALLBACK, opening_fallback=True,
-                    rule_version="KLI.1-opening-broker")
+        plan.update(confirmation_mode=OPENING_FALLBACK if use_footprint else "Opening · completed price confirmation",
+                    opening_fallback=True,rule_version="KLI.1-opening-broker" if use_footprint else "KLI.1-opening-price")
         confirm["opening_broker"] = True
     aligned = current_flow is not None and current_flow*side>0
     momentum_ok = momentum is not None and momentum*side>0
@@ -339,7 +348,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
         return _return(plan,"AVOID","Two remaining significant targets, sufficient structural reward/risk and an open holding window required.")
     if confirm[chosen] is not True and not opening_broker_confirmed:
         reason = ("Tradytics flow unavailable. Opening exception needs two completed closes holding the level, "
-                  "aligned observed broker footprint and directional momentum."
+                  + ("aligned observed broker footprint and directional momentum." if use_footprint else "directional momentum and breakout participation.")
                   if opening_no_flow else
                   f"Waiting for {chosen} synchronized completed directional price and options premium confirmation.")
         return _return(plan,watch,reason)

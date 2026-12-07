@@ -32,7 +32,8 @@ def feed(data, now, **meta):
     return Feed(Snapshot(data, meta, now))
 
 
-def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None):
+def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None, footprint=True):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true" if footprint else "false")
     args = synthetic_inputs()
     candles = deepcopy(args["candles"])
     now = args["now"]

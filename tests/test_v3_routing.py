@@ -165,7 +165,8 @@ def test_research_selects_the_configured_build_and_mode(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("sandbox", [True,False])
-def test_webull_footprint_and_futures_mark_the_environment(sandbox):
+def test_webull_footprint_and_futures_mark_the_environment(sandbox, monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
     from webull_feed import WebullFeedStore
     from v3_provenance import simulated_feed
     market = SimpleNamespace(get_footprint=None)

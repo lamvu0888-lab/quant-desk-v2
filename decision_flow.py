@@ -13,6 +13,7 @@ from flow_diagnostics import flow_health
 from schwab_futures import fetch_context as schwab_futures_context
 from v3_provenance import simulated_context, simulated_feed
 from early_flow import confirmation
+from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from decision_engine import ENTRY_STATES, make_trade_plan
 from desk_analytics import FIVE_MINUTES, MINUTE, candles_on
 from iv_decision import iv_read
@@ -126,12 +127,13 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     session = session_state(ctx.now)
     minute_close = read.get("minute_close")
     points = []
-    footprint_source = "Footprint unavailable"
+    use_footprint = footprint_enabled()
+    footprint_source = "Footprint unavailable" if use_footprint else FOOTPRINT_DISABLED
     cvd_proxy = None
     cross_market = None
     futures_status = {}
     pressure_diagnostics = {s: pressure_health(None,s,minute_close,ctx.now,future=ctx.ticker=="SPX",
-                            disabled=ctx.paused or not ctx.webull_store or session["status"]!="OPEN")
+                            disabled=not use_footprint or ctx.paused or not ctx.webull_store or session["status"]!="OPEN")
                             for s in (("ES","MES") if ctx.ticker=="SPX" else (ctx.ticker,))}
     if (ctx.ticker == "SPX" and ctx.webull_store and
             callable(getattr(ctx.webull_store, "futures_activity", None)) and minute_close and not ctx.paused):
@@ -139,9 +141,9 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             feed = ctx.webull_store.futures_activity(root, ctx.now, ctx.session, paused=ctx.paused)
             if getattr(ctx, "paper_risk_clock", None):
                 read.setdefault("paper_futures_bars", {})[root] = feed
-            health = pressure_health(feed,root,minute_close,ctx.now,future=True)
+            health = pressure_health(feed,root,minute_close,ctx.now,future=True,disabled=not use_footprint)
             pressure_diagnostics[root] = health
-            if getattr(ctx, "paper_risk_clock", None) and hasattr(ctx.webull_store, "cached_futures_footprint"):
+            if use_footprint and getattr(ctx, "paper_risk_clock", None) and hasattr(ctx.webull_store, "cached_futures_footprint"):
                 contract, raw = ctx.webull_store.cached_futures_footprint(root, ctx.session)
                 if contract:
                     from futures_proxy import standalone_footprint_health
@@ -151,13 +153,14 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                 futures_status[root] = {
                     "price": ("Webull rejected the candle request" if feed.error and "HTTP 403" in str(feed.error)
                               else "Waiting for verified zero-delay Webull candles"),
-                    "footprint": "Waiting for a verified contract",
+                    "footprint": "Waiting for a verified contract" if use_footprint else FOOTPRINT_DISABLED,
                 }
                 continue
             aligned = price_confirmation(feed.obj.get("points", []), minute_close, feed.obj.get("contract"))
             futures_status[root] = {
                 "price": "Aligned completed candles" if aligned else "Waiting for two matching completed futures candles",
-                "footprint": ("Webull denied footprint access" if feed.obj.get("footprint_status") == "FOOTPRINT ACCESS DENIED"
+                "footprint": (FOOTPRINT_DISABLED if not use_footprint else
+                              "Webull denied footprint access" if feed.obj.get("footprint_status") == "FOOTPRINT ACCESS DENIED"
                               else "Waiting for three matching finalized footprint minutes"),
             }
             if not cross_market:
@@ -177,7 +180,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         value = cvd_context(read["candles"], ctx.session, minute_close, f"{ctx.ticker} estimated share CVD")
         if value["delta"] is not None:
             cvd_proxy = {**value, "symbol": ctx.ticker, "quality": "estimated"}
-    if (session["status"] == "OPEN" and not ctx.paused and not ctx.preview and minute_close
+    if (use_footprint and session["status"] == "OPEN" and not ctx.paused and not ctx.preview and minute_close
             and ctx.ticker not in INDICES and callable(getattr(ctx.webull_store, "stock_footprint", None))):
         footprint = ctx.webull_store.stock_footprint(ctx.ticker)
         health = pressure_health(footprint,ctx.ticker,minute_close,ctx.now)
@@ -209,6 +212,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
 
     levels = read["levels"] + gamma_levels
     plan = assemble(levels)
+    plan["footprint_enabled"] = use_footprint
     box = plan.get("range_reversal")
     if box and box["direction"] and gamma and spot:
         snapshot, _ = get_hedge(ctx, read["gamma_feed"])
@@ -219,6 +223,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                                     if row["horizon"] == 5 and row["scenario"] == shock and row["total"] is not None), None)
             if dealer_scenario:
                 plan = assemble(levels)
+                plan["footprint_enabled"] = use_footprint
     flow1 = Feed()
     if is_security(ctx.ticker) and session["status"] == "OPEN" and not ctx.paused:
         flow1 = read["flow_1m"] if "flow_1m" in read else ctx.timeline(interval="1m")

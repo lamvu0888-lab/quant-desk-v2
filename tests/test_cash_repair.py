@@ -161,6 +161,7 @@ def test_new_paper_position_needs_post_decision_cash_from_originating_source(mon
 
 
 def test_first_incomplete_five_minute_interval_preserves_real_kli_opening_requirements(monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
     from cash_pair import cash_structure_issue
     from tests.test_kli_opening_worker import opening_inputs
     from tests.test_kli_engine import ZONE, TARGETS

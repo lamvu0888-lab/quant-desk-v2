@@ -44,5 +44,7 @@ def futures_workspace(symbol, page, store, preview, paused):
             if frame["cvd"].notna().any():
                 st.line_chart(frame["cvd"], y_label="Observed cumulative signed contracts")
         st.dataframe(frame.tail(40),width="stretch")
-        st.caption("Signed volume is available only on minutes with a verified futures footprint.")
+        from footprint_policy import footprint_enabled
+        st.caption("Signed volume is available only on minutes with a verified futures footprint." if footprint_enabled() else
+                   "Footprint is disabled. This comparison uses available futures prices and volume.")
     show()
