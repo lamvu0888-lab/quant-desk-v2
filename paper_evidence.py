@@ -46,6 +46,7 @@ def stages(plan, symbol, at):
     reason = rank.get("reason") or plan.get("contract_reason")
     status = rank.get("status") or plan.get("contract_status")
     return {"setup": plan.get("setup") if plan.get("setup") in SETUPS else None,
+            "footprint_enabled": plan.get("footprint_enabled") if type(plan.get("footprint_enabled")) is bool else None,
             "status": plan.get("status") if plan.get("status") in STATUSES else None,
             "direction": numeric(plan.get("direction")), "score": numeric(plan.get("score")),
             "entry_bar": _stamp(plan.get("entry_bar") or plan.get("reaction_at")),

@@ -12,6 +12,11 @@ ZONE = dict(id="A",low=99.9,price=100.,high=100.1,strength=80,as_of=OPEN.isoform
 TARGETS = [dict(ZONE,id=str(n),price=100.+n,low=99.9+n,high=100.1+n) for n in (2,3)]
 
 
+@pytest.fixture(autouse=True)
+def subscribed_footprint(monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
+
+
 def makebar(at, op, low, high, close):
     return dict(time_utc=at.isoformat(),open=op,high=high,low=low,close=close,volume=100)
 

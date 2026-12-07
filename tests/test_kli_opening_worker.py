@@ -14,6 +14,11 @@ from tests.test_paper_dashboard import PLAN, qualified
 from tradytics_feed import Feed, Snapshot
 
 
+@pytest.fixture(autouse=True)
+def subscribed_footprint(monkeypatch):
+    monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true")
+
+
 def opening_inputs(minute=9):
     ctx, read, base, _ = inputs()
     now = OPEN + minute * MINUTE

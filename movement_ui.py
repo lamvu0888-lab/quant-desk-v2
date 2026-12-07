@@ -213,7 +213,10 @@ def detector_view(ctx, read, plan, iv):
     st.caption(f"Chart: completed {flow_interval} net premium. Trade Plan confirmation still uses two completed 5m intervals.")
     proxy = plan.get("cvd_proxy")
     if ctx.ticker == "SPX":
-        if proxy and proxy.get("quality") == "footprint":
+        if not plan.get("footprint_enabled", True):
+            st.caption("Footprint is disabled. Entry checks use available price, netflow, momentum and dealer evidence. "
+                       "Schwab sampled CVD remains an estimate for comparison.")
+        elif proxy and proxy.get("quality") == "footprint":
             contract = proxy["symbol"]
             futures = ctx.webull_store.futures_activity("MES" if contract.startswith("MES") else "ES", ctx.now, ctx.session,
                                                         paused=ctx.paused)

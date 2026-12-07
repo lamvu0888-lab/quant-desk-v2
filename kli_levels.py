@@ -363,7 +363,8 @@ def discover_levels(ctx, read, *, spot, asof=None, include_external=True):
             for level in dark_levels(same_ticker(dark.rows,ctx.ticker),receipt.isoformat()):
                 extras.append(Level(level.label,level.price,"off-exchange prints",receipt,62,"Tradytics historical notional"))
         store = getattr(ctx,"webull_store",None)
-        if callable(getattr(store,"stock_footprint",None)):
+        from footprint_policy import footprint_enabled
+        if footprint_enabled() and callable(getattr(store,"stock_footprint",None)):
             feed = store.stock_footprint(ctx.ticker)
             receipt = _receipt(feed,cutoff)
             if receipt and feed.snapshot.meta.get("symbol")==ctx.ticker and feed.snapshot.meta.get("delay_minutes")==0:

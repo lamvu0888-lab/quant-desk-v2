@@ -22,6 +22,10 @@ Historical prices cannot recover unrecorded intraday ML features. Model training
 
 ## SPX data repair
 
+Footprint requests and confirmation are disabled by default because this deployment has no footprint subscription. `QD_FOOTPRINT_ENABLED=true` is an explicit opt-in for a future entitled feed. This applies to stock and futures footprint, profile requests, the Early path and KLI. Missing footprint earns no evidence points. The Early path still requires three aligned premium bins, completed price structure, accelerating momentum, the existing score minimum, reward/risk and executable options. KLI uses its existing completed-price and flow confirmations; its opening exception can use completed price confirmation without footprint while retaining the existing score, momentum, participation, option and risk checks. These decisions carry a distinct no-footprint rule version.
+
+Schwab's current integration exposes quotes and candles, with sampled futures CVD explicitly estimated. It does not supply the Webull footprint product. No Schwab estimate is relabeled as observed footprint. The thinkorswim Bookmap interface is separate from this API integration. Price requests remain independent of the optional footprint product.
+
 Webull futures bars omit delay metadata in their documented response. When that field is missing, the decoder now requires an explicit zero-delay snapshot for the same exact futures contract with a current provider timestamp. Delayed or unverified snapshots fail closed. Futures prices remain available when the separate footprint subscription is denied. Observed footprint CVD stays unavailable in that case; sampled Schwab estimates retain their existing research-only role.
 
 The cash-pair reader also waits through its existing bounded retry window for a pending latest-minute refresh instead of immediately accepting a lagging cache. It retains the existing strategy freshness gates and fallback behavior when the refresh cannot complete.

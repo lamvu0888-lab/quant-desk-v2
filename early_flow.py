@@ -5,6 +5,7 @@ from market_session import ET
 from datetime import timedelta
 
 from entry_score import MIN_ENTRY_SCORE
+from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from decision_engine import MIN_REWARD_R
 from desk_analytics import share_cvd
 from market_session import rth_bounds
@@ -41,6 +42,7 @@ def window(rows, field, times, *, starts=False):
 
 
 def confirmation(plan, now, flow, points, cvd_label, candles):
+    use_footprint = footprint_enabled()
     side = plan["direction"]
     wanted = {1: "Bullish", -1: "Bearish"}.get(side)
     close = time_or_none(plan.get("entry_bar"))
@@ -55,7 +57,7 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
                    and not meta.get("sandbox") and not meta.get("delayed")
                    and numeric(meta.get("delay_minutes", 0)) == 0)
     signed = window(flow.rows, "net_premium_usd", times, starts=True) if flow_ok else []
-    delta = window(points, "delta", times) if recent else []
+    delta = window(points, "delta", times) if recent and use_footprint else []
     net, cvd = direction(signed), direction(delta)
     # At least one minute's share of the strategy's existing five-minute premium floor.
     floor = numeric(plan["flow"].get("floor"))
@@ -79,7 +81,7 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
         reasons.append("Confirmed directional 5m trend required.")
     if net != wanted or not participation:
         reasons.append("Three consecutive aligned 1m net premium bins above the participation floor required.")
-    if cvd != wanted:
+    if use_footprint and cvd != wanted:
         reasons.append("Three synchronized observed footprint deltas in the setup direction required.")
     if not structure:
         reasons.append("Waiting for a completed 1m entry trigger and hold.")
@@ -92,14 +94,15 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
     if not (plan.get("option_quote") or {}).get("ready"):
         reasons.append("Waiting for an executable exact-expiry option quote.")
     reasons = list(dict.fromkeys(reasons))
-    observed = net != "Unavailable" and cvd != "Unavailable"
+    observed = net != "Unavailable" and (not use_footprint or cvd != "Unavailable")
+    pressure_aligned = net == wanted and (not use_footprint or cvd == wanted)
     status = ("AVOID" if plan.get("blocks") else "EARLY PAPER CANDIDATE" if not reasons
-              else "EARLY MOVE DETECTED" if wanted and net == cvd == wanted and recent
+              else "EARLY MOVE DETECTED" if wanted and pressure_aligned and recent
               else "GET READY" if plan["status"] == "GET READY" else "WAIT")
     five = plan["flow_confirmation"]
     five_close = time_or_none(plan.get("bar"))
-    five_delta = window(points, "delta", [five_close - i * MINUTE for i in range(4,-1,-1)]) if five_close else []
-    source = cvd_label
+    five_delta = window(points, "delta", [five_close - i * MINUTE for i in range(4,-1,-1)]) if five_close and use_footprint else []
+    source = cvd_label if use_footprint else FOOTPRINT_DISABLED
     five_source = source
     estimated = False
     if (not five_delta or None in five_delta) and five_close and is_security(plan.get("symbol")) and plan["symbol"] not in INDEX_SYMBOLS:
@@ -118,9 +121,9 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
     if plan.get("data_reasons"):
         std_quality = "Stale / unavailable"
     return {"status": status, "reasons": reasons, "early": {
-        "Netflow": net, "CVD": cvd, "CVD source": source, "Price confirmation": "Confirmed" if structure else "Waiting",
+        "Netflow": net, "CVD": cvd if use_footprint else "Disabled", "CVD source": source, "Price confirmation": "Confirmed" if structure else "Waiting",
         "Momentum": "Accelerating" if acceleration else "Weakening" if changes else "Unavailable",
-        "Data quality": "Observed" if observed else "Stale" if close and not recent else "Unavailable"},
+        "Data quality": ("Observed" if use_footprint else "Observed flow · footprint disabled") if observed else "Stale" if close and not recent else "Unavailable"},
         "standard": {"Netflow": direction([i["net"] for i in five.get("intervals", [])]),
                      "CVD": five_cvd, "CVD source": five_source,
                      "Price confirmation": "Confirmed" if move.get("price_confirmed") else "Waiting",

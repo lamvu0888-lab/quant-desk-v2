@@ -160,18 +160,23 @@ def checklist(sig, plan):
                          "Watch the price response near the dealer levels." if gamma is not None else "Await a current scoped exposure snapshot.",
                          time_label((sig.get("freshness") or {}).get("gamma") or (plan.get("gamma_at") if gamma is not None else None))))
 
-    net, cvd = numeric(f.get("net_pressure")), numeric(f.get("footprint_pressure"))
-    evidence = [alignment(v, side) for v in (net, cvd)]
+    use_footprint = plan.get("footprint_enabled", True)
+    net = numeric(f.get("net_pressure"))
+    cvd = numeric(f.get("footprint_pressure")) if use_footprint else None
+    evidence = [alignment(v, side) for v in ((net, cvd) if use_footprint else (net,))]
     flow_status = ("Conflicting" if "Conflicting" in evidence or net is not None and cvd is not None and net * cvd < 0
-                   else MISSING if net is None and cvd is None else "Supportive" if evidence == ["Supportive"]*2 else "Developing")
+                   else MISSING if net is None and cvd is None else "Supportive" if all(v=="Supportive" for v in evidence) else "Developing")
     # Pressure describes the signed fraction of three intervals. Display the latest
     # native interval value when retained, with the signed pressure as a fallback.
     net_value = numeric(f.get("net_value"))
-    cvd_value = numeric(f.get("footprint_value"))
+    cvd_value = numeric(f.get("footprint_value")) if use_footprint else None
     net_label = amount(net_value) if net_value is not None else (f"{net:+.2f} pressure" if net is not None else MISSING)
     cvd_label = f"{number(cvd_value,0,signed=True)} {f.get('footprint_units') or 'units'}" if cvd_value is not None else (f"{cvd:+.2f} pressure" if cvd is not None else MISSING)
-    flow_value = f"1m netflow {net_label} · CVD delta {cvd_label}"
+    flow_value = (f"1m netflow {net_label} · CVD delta {cvd_label}" if use_footprint else
+                  f"1m netflow {net_label} · Footprint disabled")
     details = []
+    if not use_footprint:
+        details.append("Footprint is disabled and is not an entry requirement. Available netflow confirms pressure.")
     for name, p, delta, accel, units in (
         ("Netflow", net, f.get("net_change"), f.get("net_acceleration"), "$"),
         ("CVD", cvd, f.get("footprint_change"), f.get("footprint_acceleration"), f.get("footprint_units") or "units"),
@@ -189,17 +194,20 @@ def checklist(sig, plan):
     from schwab_futures import proxy_caption
     sampled = proxy_caption(sig.get("futures_cvd"))
     feed_status = sig.get("futures_feed_status") or {}
-    if cash_index and cvd is None:
+    if cash_index and cvd is None and use_footprint:
         details.append("SPX has no native trading volume. Observed CVD requires synchronized ES or MES footprint.")
         if feed_status:
             details.append(" · ".join(f"{root}: {state['footprint']}" for root, state in feed_status.items()) + ".")
         if sampled:
             details.append(sampled + ".")
     flow_next = {"Conflicting":"Watch whether premium flow and signed volume return to the same direction.",
-                 "Supportive":"Watch whether both remain aligned into the next completed minute."}.get(flow_status,
-                 "Await three aligned, observed one-minute intervals for each input.")
+                 "Supportive":("Watch whether both remain aligned into the next completed minute." if use_footprint else
+                               "Watch whether netflow remains aligned into the next completed minute.")}.get(flow_status,
+                 "Await three aligned, observed one-minute intervals for each input." if use_footprint else
+                 "Watch completed netflow, price structure and momentum; footprint is disabled.")
     out.append(Indicator("Netflow and CVD", flow_status, flow_value, " ".join(details) or "No complete three-minute flow window.",
-                         flow_next, f"Netflow {fresh_label(sig,'netflow')} · CVD {fresh_label(sig,'cvd')}"))
+                         flow_next, (f"Netflow {fresh_label(sig,'netflow')} · CVD {fresh_label(sig,'cvd')}" if use_footprint else
+                                     f"Netflow {fresh_label(sig,'netflow')} · Footprint disabled")))
 
     velocity, accel, rv_ratio = (numeric(f.get(k)) for k in ("velocity", "acceleration", "relative_volume"))
     momentum_status = alignment(velocity, side)

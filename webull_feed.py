@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
+from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from futures_proxy import activity, choose_contract, footprint_points, footprint_distribution, merge_footprint, verified_bar_entitlement
 from live_chain import contract_symbol, occ_info, unwrap
 from market_session import active_session, ET, rth_bounds, session_state
@@ -240,6 +241,8 @@ class WebullFeedStore:
         return result
 
     def stock_footprint(self, ticker, *, paused=False):
+        if not footprint_enabled():
+            return Feed(error=FeedError("FOOTPRINT DISABLED", FOOTPRINT_DISABLED, 86400))
         with self._lock:
             entry = self._entry("footprint", ticker)
             if not (paused or self._closed or entry.feed.loading) and time.monotonic() >= entry.due:
@@ -247,6 +250,8 @@ class WebullFeedStore:
             return entry.feed
 
     def _read_footprint(self, ticker):
+        if not footprint_enabled():
+            return {ticker: FeedError("FOOTPRINT DISABLED", FOOTPRINT_DISABLED, 86400)}
         client = self._client()
         started = datetime.now(UTC)
         raw = client.request("Stock footprint", client.data.market_data.get_footprint, self.budget,
@@ -283,6 +288,12 @@ class WebullFeedStore:
                 contract = feed.obj.get("contract")
             if not contract:
                 return feed
+            if not footprint_enabled():
+                if feed.snapshot:
+                    return replace(feed, snapshot=replace(feed.snapshot, data={
+                        **feed.obj, "footprint_status": "FOOTPRINT DISABLED", "footprint_received_at": None,
+                    }))
+                return feed
             fp_key = (contract, str(day))
             footprint = self._entry("futures_footprint", fp_key)
             if (not (paused or self._closed or footprint.feed.loading) and
@@ -302,6 +313,8 @@ class WebullFeedStore:
             }))
 
     def cached_futures_footprint(self, root, day):
+        if not footprint_enabled():
+            return None, Feed(error=FeedError("FOOTPRINT DISABLED", FOOTPRINT_DISABLED, 86400))
         with self._lock:
             contract = self._futures_contracts.get((root, str(day)))
             cached = self._entries["futures_footprint"].get((contract, str(day)))
@@ -339,6 +352,8 @@ class WebullFeedStore:
                                "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, datetime.now(UTC))}
 
     def _read_futures_footprint(self, key):
+        if not footprint_enabled():
+            return {key: FeedError("FOOTPRINT DISABLED", FOOTPRINT_DISABLED, 86400)}
         contract, day = key
         now = datetime.now(UTC)
         client = self._client()

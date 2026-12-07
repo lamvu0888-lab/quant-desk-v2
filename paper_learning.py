@@ -1,5 +1,6 @@
 """Saved after-close outcomes of frozen paper decisions; no retrospective fills or rule promotion."""
 from collections import Counter
+from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -16,7 +17,7 @@ from v3_provenance import display_only
 
 KIND = "paper_learning_review"
 HISTORY = "paper_cash_history"
-VERSION = "paper-replay.2"
+VERSION = "paper-replay.3"
 MINUTE = timedelta(minutes=1)
 
 
@@ -83,23 +84,26 @@ def _windows(rows, outcome):
 def _futures_probe(journal, webull, day, now):
     """A post-close read verifies the deployed decoder without authorizing any entry."""
     saved = journal.records("SPX","paper_futures_health",scope=day,limit=1)
-    if saved and saved[0]["payload"].get("version")==VERSION and not saved[0]["payload"].get("retry"):
+    use_footprint = footprint_enabled()
+    if (saved and saved[0]["payload"].get("version")==VERSION
+            and saved[0]["payload"].get("footprint_enabled")==use_footprint and not saved[0]["payload"].get("retry")):
         return saved[0]["payload"]
     if webull is None:
         return {}
-    result = {"label_only":True,"session":day,"version":VERSION}
+    result = {"label_only":True,"session":day,"version":VERSION,"footprint_enabled":use_footprint}
     for root in ("ES","MES"):
-        value = {"price":"unavailable","footprint":"unavailable"}
+        value = {"price":"unavailable","footprint":"unavailable" if use_footprint else FOOTPRINT_DISABLED}
         try:
             snap = webull._read_futures((root,day))[root,day]
             if (not display_only(snap.meta) and snap.meta.get("delay_minutes") == 0
                     and snap.meta.get("symbol") == snap.data.get("contract") and snap.data.get("points")):
                 value.update(price="verified",contract=snap.data["contract"],minutes=len(snap.data["points"]),
                              latest_close=snap.data["points"][-1]["time"])
-                key = snap.data["contract"],day
-                fp = webull._read_futures_footprint(key)[key]
-                value["footprint"] = ("access denied" if isinstance(fp,FeedError) and fp.status=="FOOTPRINT ACCESS DENIED" else
-                                      "unavailable" if isinstance(fp,FeedError) else "observed" if fp.data.get("points") else "no finalized minutes")
+                if use_footprint:
+                    key = snap.data["contract"],day
+                    fp = webull._read_futures_footprint(key)[key]
+                    value["footprint"] = ("access denied" if isinstance(fp,FeedError) and fp.status=="FOOTPRINT ACCESS DENIED" else
+                                          "unavailable" if isinstance(fp,FeedError) else "observed" if fp.data.get("points") else "no finalized minutes")
         except Exception as exc:
             value["error_type"] = type(exc).__name__
             status = re.search(r"\bHTTP ([1-5][0-9]{2})\b",str(exc))
