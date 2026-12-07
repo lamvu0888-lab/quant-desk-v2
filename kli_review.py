@@ -181,7 +181,9 @@ def review(scans, abc_scans, symbol, session, horizon=5):
         delays[event[-1]].append(value)
     def rate(a,b):
         return near_zone[a]/near_zone[b] if near_zone[b] else None
-    near_zone.update(precision=rate("correct_entries","entry_signals"),recall=rate("correct_entries","directional_moves"))
+    # Rates can be undefined. Counter.update adds counts and cannot add None.
+    near_zone["precision"] = rate("correct_entries","entry_signals")
+    near_zone["recall"] = rate("correct_entries","directional_moves")
     return ({"near_zone_half_atr_price_events":dict(near_zone), "first_confirmation_delay_sec":{key:{"n":len(times),"median":median(times)} for key,times in delays.items()},
              "observations":sum(statuses.values()), "distinct_origins":len(decisions), "statuses":dict(statuses),
              "horizon_minutes":horizon, "missing":dict(missing), "paired_underlying":dict(pairs),
