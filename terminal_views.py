@@ -573,9 +573,14 @@ def price_panel(ctx, read):
         if paper_positions is None:
             st.caption("Paper position markers unavailable from this journal.")
         kli_zones = []
-        if show_kli and not daily and read["bars_ready"] and rows:
-            from kli_levels import discover_levels
-            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
+        if show_kli and not daily and rows:
+            from kli_reference import closed_context
+            reference = closed_context(ctx, read)
+            if reference is not None:
+                kli_zones = reference["zones"]
+            elif read["bars_ready"]:
+                from kli_levels import discover_levels
+                kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
         fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies, kli_zones=kli_zones,
                             oscillator=oscillator, levels_by_close=levels_by_close, chart_type=chart_type,
                             five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
