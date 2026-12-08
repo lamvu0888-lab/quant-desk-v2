@@ -296,12 +296,11 @@ def _chain_sources(ctx, expiry, right):
     yield feed, source
     if ctx.preview or source != "Webull" or not feed.snapshot or not getattr(ctx, "schwab_store", None):
         return
-    meta = feed.snapshot.meta
-    # Webull's established collector quotes a limited strike window. Supplement
-    # a disclosed truncated result through the asynchronous authenticated Schwab store.
-    if (numeric(meta.get("discovered")) or 0) > (numeric(meta.get("requested")) or 0):
-        other = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry, right=right, paused=ctx.paused)
-        yield live_feed(other), "Schwab"
+    # A complete listing can still contain unusable timestamps or quotes.
+    # The warmed secondary cache may price those series. The caller deduplicates
+    # contracts already evaluated successfully by the primary broker.
+    other = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry, right=right, paused=ctx.paused)
+    yield live_feed(other), "Schwab"
 
 
 def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
