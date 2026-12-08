@@ -201,6 +201,8 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                             "method":"sampled futures return", "shadow":True}
     dealer_scenario = None
 
+    room_review = None
+
     def assemble(levels):
         return make_trade_plan(candles=read["candles"], buckets=read["buckets"], flow_rows=read["flow"].rows,
                                levels=levels, now=ctx.now, session=ctx.session, expiry=ctx.expiry, dte=ctx.dte,
@@ -208,10 +210,14 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                                quote_at=stamp.isoformat() if stamp else None, minutes_left=session["minutes_left"],
                                source=ctx.price_provider, preview=ctx.preview,
                                flow_usable=read.get("flow_state", "Aligned") == "Aligned",
-                               cvd_proxy=cvd_proxy, dealer_scenario=dealer_scenario)
+                               cvd_proxy=cvd_proxy, dealer_scenario=dealer_scenario, target_room_review=room_review)
 
     levels = read["levels"] + gamma_levels
     plan = assemble(levels)
+    if getattr(ctx, "target_room_revision", None) and not ctx.preview:
+        from target_room_ai import assessment
+        room_review = assessment(ctx.journal, ctx.ticker, ctx.now, plan, ctx.target_room_revision)
+        plan = assemble(levels)
     plan["footprint_enabled"] = use_footprint
     box = plan.get("range_reversal")
     if box and box["direction"] and gamma and spot:

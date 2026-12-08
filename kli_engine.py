@@ -301,8 +301,21 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     stop = policy["stop"]
     targets = sorted({z["low"] if side==1 else z["high"] for z in major if
                       z["id"] != zone["id"] and (z["low"]>max(spot,zone["high"]) if side==1 else z["high"]<min(spot,zone["low"]))},reverse=side==-1)
-    reward = side*(targets[0]-spot) if targets else 0
+    from target_room_ai import setting, target_price
+    review = original.get("target_room_review")
+    row = setting(review, setup, kli=True)
+    plan["target_room_review"] = review
+    min_reward = row["minimum_room_r"] if row else MIN_REWARD_R
+    if row:
+        plan["target_room_minimum_r"] = min_reward
     risk = side*(spot-stop)
+    if row and row["action"] == "wait":
+        return _return(plan, "AVOID", "AI target-room review: KLI strategy unsuitable for this regime/hour.")
+    if row and risk > 0 and len(targets) >= 2:
+        cap = side*(targets[1]-spot)
+        targets[:2] = [target_price(spot, side, min(side*(targets[0]-spot), row["tp1_r"]*risk, cap)),
+                       target_price(spot, side, min(row["tp2_r"]*risk, cap))]
+    reward = side*(targets[0]-spot) if targets else 0
     rr = reward/risk if risk>0 else 0
     # Only the KLI paper path has an opening exception. Check the latest *completed*
     # five-minute flow bin on its own clock, so valid contrary flow cannot be hidden
@@ -336,7 +349,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                     cvd=15 if directional_cvd else 0, netflow=15 if aligned and floor and abs(current_flow)>=floor/5 else 0,
                     dealer=5 if env_favors and same_dealer else 10 if env_favors else 0,
                     momentum=(6 if momentum_ok else 0)+(4 if breaking and vol_change is not None and vol_change>1 or not breaking and cvd_divergence else 0),
-                    volume=5 if relative is not None and relative>=1 else 0,location=5 if rr>=MIN_REWARD_R else 0)
+                    volume=5 if relative is not None and relative>=1 else 0,location=5 if rr>=min_reward else 0)
     plan.update(evidence=evidence,component_scores=evidence,score=round(sum(evidence.values()),1),stop=stop,invalidation=anchor,structural_risk=policy,
                 tp1=targets[0] if targets else None,tp2=targets[1] if len(targets)>1 else None,rr=rr,
                 hold=min(15 if breaking else 10, int((bounds[1]-ctx.now).total_seconds()//60)))
@@ -344,7 +357,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
         return _return(plan,"AVOID","The current quote has lost the trigger or invalidated the structural stop.")
     if side*(spot-boundary)>.8*atr or risk>2.25*atr:
         return _return(plan,"AVOID","Entry is extended from the level or structural stop.")
-    if len(targets)<2 or rr<MIN_REWARD_R or plan["hold"]<1:
+    if len(targets)<2 or rr<min_reward or side*(targets[1]-targets[0])<=0 or plan["hold"]<1:
         return _return(plan,"AVOID","Two remaining significant targets, sufficient structural reward/risk and an open holding window required.")
     if confirm[chosen] is not True and not opening_broker_confirmed:
         reason = ("Tradytics flow unavailable. Opening exception needs two completed closes holding the level, "

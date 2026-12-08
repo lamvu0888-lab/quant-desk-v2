@@ -42,7 +42,7 @@ def range_break(bars, tolerance):
 
 def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry, dte,
                     spot, regime, iv, gamma, quality_reasons, quote_at, minutes_left, source, preview=False,
-                    flow_usable=True, cvd_proxy=None, dealer_scenario=None):
+                    flow_usable=True, cvd_proxy=None, dealer_scenario=None, target_room_review=None):
     """Use completed bars only. Quote drift and structural room are separate gates."""
     minutes = [bar for bar in candles[-636:] if bar.get("closed", True) and not bar.get("forming")
                and utc(bar["time_utc"]) + MINUTE <= now]
@@ -110,10 +110,18 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
     result["confidence"] = "Synchronized" if core_ready else "Waiting for data"
     if not price or not atr or len(bars1) < 4 or len(bars5) < 6:
         return result
+    from target_room_ai import setting, target_price
+    result["target_room_review"] = target_room_review
     if box:
+        row = setting(target_room_review, "Range reversal")
+        if row:
+            result["target_room_minimum_r"] = row["minimum_room_r"]
+            result["rule_version"] += "+target-room.1"
+        if row and row["action"] == "wait":
+            stops.append("AI target-room review: range reversal unsuitable for this regime/hour.")
         return reversal_plan(result, box, minutes=minutes, threes=three_history, flow_rows=flow_rows,
                              flow_usable=flow_usable, levels=levels, atr=atr, noise=noise, iv=iv,
-                             dealer_scenario=dealer_scenario, min_reward=MIN_REWARD_R)
+                             dealer_scenario=dealer_scenario, min_reward=row["minimum_room_r"] if row else MIN_REWARD_R, target_policy=row)
     if not trend:
         missing.append(f"Directional 5-minute {EMA_LABEL} trend.")
     else:
@@ -209,6 +217,13 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
     }
     setup, trigger = next((candidates[key] for key in SETUP_ORDER[movement["playbook"]] if candidates[key][1] is not None),
                           ("Breakout watch", level))
+    row = setting(target_room_review, setup)
+    min_reward = row["minimum_room_r"] if row else MIN_REWARD_R
+    if row:
+        result["target_room_minimum_r"] = min_reward
+        result["rule_version"] += "+target-room.1"
+    if row and row["action"] == "wait":
+        stops.append("AI target-room review: strategy unsuitable for this regime/hour.")
     confirmed = setup != "Breakout watch"
     # Pending geometry is anchored to the trigger plus its confirmation buffer.
     # Confirmed geometry uses a fresh quote and a distinct protective stop.
@@ -244,7 +259,7 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
                      and trend * (level.price - entry) > .005]
         room, label = min(obstacles, default=(float("inf"), None))
         result["opposing_level"] = label
-        if label and room / risk < MIN_REWARD_R:
+        if label and room / risk < min_reward:
             stops.append(f"{label} is only {room / risk:.2f}R from entry.")
         first = min(1.5 * risk, room)
         second = max(2.5 * risk, first + .5 * risk)
@@ -254,7 +269,15 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
         remaining = iv["remaining_up"] if trend > 0 else iv["remaining_down"]
         if remaining is not None and remaining < risk:
             stops.append("The matching provider expected-move band leaves less than 1R of headroom.")
-        target1, target2 = round(entry + trend * first, 2), round(entry + trend * second, 2)
+        if row:
+            cap = min(room, remaining) if remaining is not None else room
+            first, second = min(row["tp1_r"] * risk, cap), min(row["tp2_r"] * risk, cap)
+            if first / risk < min_reward or second <= first:
+                stops.append("AI target-room geometry lacks required reward or two distinct targets within verified room.")
+        target1, target2 = ((target_price(entry, trend, first), target_price(entry, trend, second)) if row else
+                            (round(entry + trend * first, 2), round(entry + trend * second, 2)))
+        if row and (trend * (target1-entry) + 1e-9 < min_reward*risk or trend * (target2-target1) <= 0):
+            stops.append("AI target-room geometry fails after inward price rounding.")
         result.update(tp1=target1, tp2=target2, rr=round(trend * (target1 - entry) / risk, 2),
                       rr2=round(trend * (target2 - entry) / risk, 2), expected_remaining=remaining)
     if iv["valuation"] == "Rich vs trailing RV":
@@ -263,9 +286,9 @@ def make_trade_plan(*, candles, buckets, flow_rows, levels, now, session, expiry
     proxy_agrees = proxy_delta is not None and trend * proxy_delta > 0
     if proxy_delta is not None and trend * proxy_delta < 0:
         conflicts.append("Synchronized futures footprint pressure opposes the price trend.")
-    opposing_room = result.get("opposing_level") is not None and result["rr"] is not None and result["rr"] >= MIN_REWARD_R
+    opposing_room = result.get("opposing_level") is not None and result["rr"] is not None and result["rr"] >= min_reward
     safe_risk = bool(confirmed and risk > 0 and risk <= 2.25 * atr and
-                     result["rr"] is not None and result["rr"] >= MIN_REWARD_R and not stops)
+                     result["rr"] is not None and result["rr"] >= min_reward and not stops)
     headroom = result.get("expected_remaining")
     proxy_quality = (cvd_proxy or {}).get("quality")
     proxy_points = (10 if proxy_quality == "footprint" else 5 if proxy_quality == "estimated" else 0) if proxy_agrees else 0

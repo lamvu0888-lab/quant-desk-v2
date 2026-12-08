@@ -220,7 +220,7 @@ def paper_closeout(now):
 
 
 def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *,
-               review_journal=None, watchlist=None, comparison_entries=False, stopping=None):
+               review_journal=None, watchlist=None, comparison_entries=False, stopping=None, target_room_enabled=False):
     if stopping is not None and stopping.is_set():
         return
     now = now_fn()
@@ -320,6 +320,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 ctx.paper_risk_clock = now_fn
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
                 ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai", "ml"))
+            ctx.target_room_revision = grant.revision if target_room_enabled and {"paper", "ai"}.issubset(flags) else None
             now = ctx.now
             source = ctx.price_provider
             if not (paper_closeout(now) if closeout else session_state(now)["status"] == "OPEN"):
@@ -348,6 +349,13 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     phase = "invalid_plan"
                 plan = None
                 continue
+            if ctx.target_room_revision and still_allowed() and not closeout:
+                try:
+                    from target_room_ai import observe
+                    observe(review_journal, symbol, now, plan, ctx.target_room_revision, enabled=True,
+                            market=read["regime"], levels=read["levels"])
+                except Exception as exc:
+                    print(f"Target-room review unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             if scan_kli and "paper" in flags:
                 try:
                     from monitor_engine import process_paper_scan

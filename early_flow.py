@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from entry_score import MIN_ENTRY_SCORE
 from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
-from decision_engine import MIN_REWARD_R
+from target_room_ai import required_room
 from desk_analytics import share_cvd
 from market_session import rth_bounds
 from terminal_data import numeric, time_or_none
@@ -89,7 +89,7 @@ def confirmation(plan, now, flow, points, cvd_label, candles):
         reasons.append("Waiting for accelerating 1m price momentum.")
     if plan["score"] < MIN_ENTRY_SCORE:
         reasons.append(f"Evidence {plan['score']}/100 is below {MIN_ENTRY_SCORE}.")
-    if not (plan.get("rr") and plan["rr"] >= MIN_REWARD_R) or plan.get("premium_review_required"):
+    if not (plan.get("rr") and plan["rr"] >= required_room(plan)) or plan.get("premium_review_required"):
         reasons.append("Reward/risk or premium review blocks the candidate.")
     if not (plan.get("option_quote") or {}).get("ready"):
         reasons.append("Waiting for an executable exact-expiry option quote.")
