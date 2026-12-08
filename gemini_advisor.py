@@ -145,6 +145,12 @@ class OpenAIAdvisor:
 
     def run_job(self, kind, data, ident, attempt, now):
         from openai_intelligence import structured
+        if kind == "target_room":
+            from target_room_ai import PROMPT, schema, validated
+            raw, _ = structured(self.journal, self.key, self.model, self.effort, "target_room", PROMPT,
+                                data, schema(data), f"openai:target-room:{ident}:{attempt}", get=self.get,
+                                post=self.post, lookup=self.lookup, now=now, group=f"openai:target-room:{ident}:")
+            return validated(data, raw)
         if kind == "kli":
             from kli_ai import PROMPT, schema as kli_schema, validated
             raw, _ = structured(self.journal, self.key, self.model, self.effort, "kli", PROMPT,
@@ -337,11 +343,11 @@ class AdvisorQueue:
                     "input": json.loads(data), "legs": legs, "context": context, "issue": issue, "model": model}
         return None
 
-    def process_one(self, client, clock, *, plan_symbols=None, allowed_symbols=None):
+    def process_one(self, client, clock, *, plan_symbols=None, allowed_symbols=None, target_room_enabled=False):
         now = clock().timestamp()
         ticket = uuid.uuid4().hex
         with self.journal.connection() as db:
-            self.run(db, """UPDATE qd_gemini_job SET state='expired',owner=NULL WHERE kind IN ('plan','kli')
+            self.run(db, """UPDATE qd_gemini_job SET state='expired',owner=NULL WHERE kind IN ('plan','kli','target_room')
                      AND state IN ('queued','retry','working') AND deadline<=?""", now)
             constraint = "kind IN ('plan','review')"
             symbols = ()
@@ -354,13 +360,19 @@ class AdvisorQueue:
             if isinstance(client, OpenAIAdvisor):
                 permissions = self.run(db, """SELECT payload FROM qd25_observation WHERE symbol='DESK'
                     AND kind='watch_permissions' AND scope='watchlist' ORDER BY origin DESC,id DESC LIMIT 1""").fetchone()
-                allowed = json.loads(permissions[0]).get("ai", []) if permissions else []
+                permission = json.loads(permissions[0]) if permissions else {}
+                allowed = permission.get("ai", [])
                 if isinstance(allowed, list) and allowed:
                     from instrument_universe import is_security
                     kli_symbols = tuple(dict.fromkeys(s for s in allowed if is_security(s)))
                     if kli_symbols:
                         constraint = "(" + constraint + ") OR (kind='kli' AND symbol IN (" + ",".join("?" for _ in kli_symbols) + "))"
                         symbols += kli_symbols
+                    paper = permission.get("paper")
+                    room_symbols = tuple(s for s in kli_symbols if isinstance(paper, list) and s in paper)
+                    if room_symbols and target_room_enabled:
+                        constraint = "(" + constraint + ") OR (kind='target_room' AND symbol IN (" + ",".join("?" for _ in room_symbols) + "))"
+                        symbols += room_symbols
             constraint = " AND (" + constraint + ")"
             if allowed_symbols is not None:
                 from instrument_universe import is_security
@@ -369,19 +381,26 @@ class AdvisorQueue:
                     return False
                 constraint += " AND symbol IN (" + ",".join("?" for _ in permitted) + ")"
                 symbols += permitted
-            row = self.run(db, """SELECT id,kind,input,attempt,issue FROM qd_gemini_job
+            row = self.run(db, """SELECT id,kind,input,attempt,issue,symbol FROM qd_gemini_job
                            WHERE state IN ('queued','retry','working') AND due<=? AND (deadline IS NULL OR deadline>?)"""
                            + constraint + " ORDER BY CASE WHEN kind='plan' THEN 0 ELSE 1 END,due,id LIMIT 1",
                            now, now, *symbols).fetchone()
             if not row:
                 return False
-            ident, kind, raw, attempts, previous_issue = row
+            ident, kind, raw, attempts, previous_issue, job_symbol = row
             claimed = self.run(db, """UPDATE qd_gemini_job SET state='working',owner=?,attempt=attempt+1,due=?,updated=?
                                WHERE id=? AND state IN ('queued','retry','working') AND due<=?""",
                                ticket, now + 120, now, ident, now).rowcount
         if not claimed:
             return False
         data = json.loads(raw)
+        from target_room_ai import verified_permission
+        if kind == "target_room" and (data.get("ticker") != job_symbol or not verified_permission(
+                self.journal, job_symbol, datetime.fromtimestamp(now, timezone.utc), data.get("watchlist_revision"))):
+            with self.journal.connection() as db:
+                self.run(db, "UPDATE qd_gemini_job SET state='expired',owner=NULL,issue=? WHERE id=? AND owner=?",
+                         "Watchlist revision changed before review", ident, ticket)
+            return True
         if previous_issue and previous_issue.startswith("Validation: "):
             data["previous_validation_error"] = previous_issue
         try:

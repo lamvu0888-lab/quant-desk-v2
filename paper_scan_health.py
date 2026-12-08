@@ -70,6 +70,10 @@ REASONS = {
     "no longer confirms the completed": "Cash quote no longer confirms completed entry candle",
     "completed candle confirming": "Completed entry trigger candle required",
     "too far beyond the trigger": "Price too extended from the trigger",
+    "ai target-room review": "ChatGPT marks this strategy unsuitable for the current regime/hour",
+    "ai target-room geometry": "Verified room cannot meet the current ChatGPT target requirements",
+    "ai target-room hour/session": "ChatGPT review expired before fill",
+    "ai target-room regime or watchlist": "ChatGPT regime or watchlist permission changed before fill",
     "r from entry": "Structural level limits remaining reward",
     "less than 1r of headroom": "Expected-move band leaves less than 1R headroom",
     "regular-session cash quote": "Fresh regular-session cash quote required",
@@ -288,7 +292,7 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
         if root in ("ES", "MES"):
             independent[root] = {"state": record["status"], "confirmed_minutes": record["confirmed_minutes"],
                                  "received_at": _stamp(record["received_at"]), "latest_close": _stamp(record["latest_close"])}
-    return {"stages": stage_data, "independent_footprints": independent, "phase": phase if phase in WAITING else "scan_error",
+    return {"target_room_review": (plan or {}).get("target_room_review"), "stages": stage_data, "independent_footprints": independent, "phase": phase if phase in WAITING else "scan_error",
             "queued_at": {f: _stamp((kli or {}).get("observed_at") if f == "kli" else now) for f in refs},
             "bar_at": _stamp((kli or {}).get("bar_at")),
             "observed_bar": {k: numeric(v) for k,v in ((kli or {}).get("ohlcv") or {}).items()
@@ -510,13 +514,16 @@ def worker_status(journal, symbol, now):
     scan_grants = p.get("scan_grants")
     scan_revision = p.get("scan_watchlist_revision")
     scan_worker = p.get("scan_worker_revision")
+    from target_room_ai import public_review
+    permission = _permissions(journal, symbol, now)
     return {"scan_started_at":_stamp(p.get("scan_started_at")),
             "scan_grants":[f for f in FEATURES if f in scan_grants] if isinstance(scan_grants,(list,tuple)) else None,
             "scan_watchlist_revision":scan_revision if isinstance(scan_revision,str) and re.fullmatch(r"[a-f0-9]{7,64}",scan_revision) else None,
             "scan_worker_revision":scan_worker if isinstance(scan_worker,str) and re.fullmatch(r"[a-f0-9]{40}",scan_worker) else None,
             **{k:p.get(k) for k in ("phase","source","cash","flow","flow_at","feeds","setup_at","entry_bar_at","footprint",
                                       "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints")},
-            "at":_stamp(at), "recent":recent, "families":families, "permissions":_permissions(journal,symbol,now),
+            "target_room_review": public_review(p.get("target_room_review"), now, permission),
+            "at":_stamp(at), "recent":recent, "families":families, "permissions":permission,
             "abc":_publication(journal,symbol,now,p.get("source"))}
 
 
@@ -553,6 +560,18 @@ def render_status(data):
     st.caption(f"Scan started {et_time(data.get('scan_started_at'))} · grants {', '.join(grants) if grants else ('none' if grants == [] else 'unverified')} · "
                f"watchlist {(data.get('scan_watchlist_revision') or '—')[:12]} · scan build {(data.get('scan_worker_revision') or '—')[:12]} · "
                f"heartbeat build {(policy.get('worker_revision') or '—')[:12]}")
+    review = data.get("target_room_review") or {}
+    if review:
+        active = review.get("state") == "active" and data.get("recent")
+        st.caption(f"ChatGPT target room · {review.get('state', 'unverified')} · hour {review.get('hour_et', '—')} ET · "
+                   f"observed {et_time(review.get('as_of'))} · valid until {et_time(review.get('valid_until'))} · paper experiment")
+        answer = review.get("answer") or {}
+        if answer:
+            st.caption(f"AI regime {answer.get('regime')} · confidence {answer.get('confidence')}/100 · "
+                       + ("Current paper guidance" if active else "Historical or uncertain; baseline applies"))
+            st.dataframe([{"Strategy": key, "Action": row["action"], "Min TP1 R": row["minimum_room_r"],
+                           "Desired TP1 R": row["tp1_r"], "Desired TP2 R": row["tp2_r"], "Reason": row["reason"]}
+                          for key, row in answer.get("strategies", {}).items()], hide_index=True)
     for row in data["cash"] or []:
         name = row["source"] + (" (selected)" if data["source"]==row["source"] else "")
         st.caption(f"{name} · {row['status']} · quote {et_time(row['quote'])} received {et_time(row.get('quote_received_at'))} · "

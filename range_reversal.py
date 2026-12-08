@@ -116,7 +116,7 @@ def ema_turn(history, width, reading, side):
 
 
 def reversal_plan(plan, box, *, minutes, threes, flow_rows, flow_usable, levels, atr, noise, iv,
-                  dealer_scenario, min_reward):
+                  dealer_scenario, min_reward, target_policy=None):
     """Apply the reversal's own price confirmation and the shared market evidence."""
     side = box["direction"]
     missing, blocks, evidence = plan["missing"], plan["blocks"], plan["evidence"]
@@ -172,7 +172,13 @@ def reversal_plan(plan, box, *, minutes, threes, flow_rows, flow_usable, levels,
     room, obstacle = min(limits)
     # Leave distinct targets even when an intervening level caps the rotation.
     first = min(side * (box["midpoint"] - entry), room * 2 / 3)
-    tp1, tp2 = round(entry + side * first, 2), round(entry + side * room, 2)
+    second = room
+    if target_policy and risk > 0:
+        first = min(first, target_policy["tp1_r"] * risk)
+        second = min(second, target_policy["tp2_r"] * risk)
+    from target_room_ai import target_price
+    tp1, tp2 = ((target_price(entry, side, first), target_price(entry, side, second)) if target_policy else
+                (round(entry + side * first, 2), round(entry + side * second, 2)))
     rr = side * (tp1 - entry) / risk if risk > 0 else 0
     room_ok = 0 < risk <= 2.25 * atr and rr >= min_reward and side * (tp2 - tp1) > 0
     plan.update(tp1=tp1, tp2=tp2, rr=round(rr, 2), rr2=round(side * (tp2 - entry) / risk, 2) if risk > 0 else None,

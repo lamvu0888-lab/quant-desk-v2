@@ -11,7 +11,7 @@ import psycopg
 
 from adaptive_exits import POLICY
 from data_utils import DataError, reported_delay
-from decision_engine import MIN_REWARD_R
+from target_room_ai import required_room
 from entry_score import MIN_ENTRY_SCORE
 from early_flow import EARLY
 from gemini_advisor import BASELINE, SHADOW
@@ -233,7 +233,7 @@ def begin_exit_trial(book, db, trade, halted, now):
     side, spot = plan["direction"], trade["spot"]
     reason = "Daily paper loss stop" if halted else proposal.get("reason")
     if not reason:
-        if side * (proposal["tp1"] - spot) + 1e-9 < MIN_REWARD_R * side * (spot - plan["stop"]):
+        if side * (proposal["tp1"] - spot) + 1e-9 < required_room(plan) * side * (spot - plan["stop"]):
             reason = "Adaptive TP1 below minimum reward/risk at fill"
         else:
             plan.update({k: proposal[k] for k in ("tp1", "tp2", "rr", "rr2")})
@@ -398,6 +398,9 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     bounds = rth_bounds(trade["session"])
     if not bounds or not bounds[0] <= now < bounds[1] or (now - alert).total_seconds() >= ENTRY_WINDOW:
         return skip(trade, "Fill window elapsed · " + trade["reason"])
+    from target_room_ai import fill_issue
+    if issue := fill_issue(getattr(ctx, "journal", None), plan, now):
+        return skip(trade, issue)
     if plan.get("opening_fallback"):
         from kli_engine import opening_fallback_window
         if not opening_fallback_window(now, bounds):
@@ -416,7 +419,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     if (side * (spot - plan["trigger"]) <= 0 or side * (spot - plan["stop"]) <= 0
             or side * (plan["tp1"] - spot) <= 0):
         return skip(trade, "Underlying no longer inside entry setup")
-    if side * (plan["tp1"] - spot) + 1e-8 < MIN_REWARD_R * side * (spot - plan["stop"]):
+    if side * (plan["tp1"] - spot) + 1e-8 < required_room(plan) * side * (spot - plan["stop"]):
         return skip(trade, "Scenario reward/risk fell below the minimum at fill time")
     day, fast = now.astimezone(ET).date(), fast_setup(plan)
     ranking = plan.get("contract_recommendation") or {}

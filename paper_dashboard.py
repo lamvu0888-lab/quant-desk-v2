@@ -14,7 +14,7 @@ import time
 from dotenv import dotenv_values
 
 from adaptive_exits import performance_by_profile
-from gemini_advisor import AdvisorQueue, BASELINE, configured_advisor
+from gemini_advisor import AdvisorQueue, BASELINE, OpenAIAdvisor, configured_advisor
 from gemini_views import paper_comparison
 from early_flow import EARLY, STANDARD
 from entry_comparison import paired_entries, summarize
@@ -73,6 +73,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     except Exception as exc:
         print(f"AI advisor setup unavailable ({type(exc).__name__}). Check the model and journal permissions.", flush=True)
         advisor = client = None
+    target_room_enabled = isinstance(client, OpenAIAdvisor) and config("QD_AI_TARGET_ROOM", "true").strip().lower() in ("1", "true", "yes")
     scheduler_requested = config("QD_PAPER_ABC_SCHEDULER").strip().lower() in ("1", "true", "yes")
     comparison_entries = scheduler_requested and config("QD_PAPER_ABC_COMPARISON_ENTRIES").strip().lower() == "true"
     ledger.advisor = None if scheduler_requested else advisor
@@ -106,8 +107,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         if not scheduler_requested:
             ledger.queue_reviews(allowed_symbols=allowed)
         allowed = watchlist.symbols("ai")
-        return advisor.process_one(client, clock, plan_symbols=allowed if scheduler_requested else None,
-                                   allowed_symbols=allowed)
+        return advisor.process_one(client, clock, plan_symbols=(allowed if scheduler else ()) if scheduler_requested else None,
+                                   allowed_symbols=allowed, target_room_enabled=target_room_enabled)
 
     try:
         ledger.start(clock())
@@ -225,8 +226,9 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 next_scan = time.monotonic() + 60
                 scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
                                              review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries,
-                                             stopping=stopping)
-            if advisor and (not scheduler_requested or scheduler) and (pending is None or pending.done()):
+                                             stopping=stopping,
+                                             target_room_enabled=target_room_enabled)
+            if advisor and (pending is None or pending.done()):
                 if pending is not None:
                     try:
                         pending.result()

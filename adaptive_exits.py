@@ -2,7 +2,7 @@
 from math import floor
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
-from decision_engine import MIN_REWARD_R
+from target_room_ai import required_room
 from terminal_data import numeric, positive, time_or_none
 
 POLICY = "Adaptive exits v1"
@@ -67,8 +67,8 @@ def propose(plan, atr, levels):
         return float(Decimal(str(round(entry + side * distance, 8))).quantize(Decimal(".01"), rounding=rounding))
     tp1, tp2 = price(first), price(second)
     explanation = {"profile": profile, "policy": POLICY, "nearest_boundary": label}
-    if tp2 <= 0 or side * (tp2 - tp1) <= 0 or side * (tp1 - entry) + 1e-9 < MIN_REWARD_R * risk:
-        return {**explanation, "reason": f"Insufficient room for two targets and {MIN_REWARD_R}R to TP1."}
+    if tp2 <= 0 or side * (tp2 - tp1) <= 0 or side * (tp1 - entry) + 1e-9 < required_room(plan) * risk:
+        return {**explanation, "reason": f"Insufficient room for two targets and {required_room(plan)}R to TP1."}
     return {**explanation, "tp1": tp1, "tp2": tp2, "rr": round(side * (tp1-entry)/risk, 2),
             "rr2": round(side * (tp2-entry)/risk, 2)}
 
