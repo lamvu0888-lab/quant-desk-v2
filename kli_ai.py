@@ -220,7 +220,7 @@ def observe(journal, symbol, now, candidate, *, ai_enabled=False, original=None)
 
 
 def assessment(journal, symbol, now, candidate):
-    empty = {"state": "unavailable", "reason": "No current paid review for this event."}
+    empty = {"state": "unavailable", "reason": "No saved assessment for the current qualifying key-level event."}
     sig = _signature(candidate)
     if not journal or not sig or display_plan(candidate):
         return empty

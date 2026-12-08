@@ -54,6 +54,9 @@ def _scan_history(ctx):
 
 def _analyst(ctx, plan):
     st.markdown("**ChatGPT assessment**")
+    if plan.get("context_only"):
+        st.caption("Event reviews resume when a qualifying key-level reaction is recorded during the regular session.")
+        return
     if ctx.preview or ctx.journal is None:
         st.caption("A saved assessment requires a monitored ticker with AI enabled.")
         return
@@ -76,6 +79,9 @@ def _analyst(ctx, plan):
 
 
 def _contract(ctx, plan):
+    if plan.get("context_only"):
+        st.caption("Contracts are ranked after a new confirmed reaction, a verified listed expiration and current executable quotes.")
+        return
     rec = plan.get("contract_recommendation") or {}
     selected = rec.get("selected")
     expires = time_or_none(rec.get("expires_at"))
@@ -108,8 +114,13 @@ def _contract(ctx, plan):
 
 def key_level_panel(ctx, read, original_plan, positions, *, plan=None):
     from kli_engine import build_kli
-    if plan is None:
+    from kli_reference import closed_context
+    reference = closed_context(ctx,read)
+    if reference is not None:
+        plan = reference
+    elif plan is None:
         plan = build_kli(ctx, read, original_plan)
+    context_only = bool(plan.get("context_only"))
     zones = plan.get("zones") or []
     spot = numeric(plan.get("spot", plan.get("price")))
     support, resistance = _bounds(zones, spot)
@@ -120,7 +131,7 @@ def key_level_panel(ctx, read, original_plan, positions, *, plan=None):
         heading = "EXIT"
     with st.container(border=True):
         st.subheader("Key Level Intelligence")
-        st.caption(f"{ctx.ticker} · {ctx.price_provider} · {'Illustrative preview' if ctx.preview else 'Experimental paper strategy'}")
+        st.caption(f"{ctx.ticker} · {ctx.price_provider} · {'Completed-session reference' if context_only else 'Illustrative preview' if ctx.preview else 'Experimental paper strategy'}")
         st.markdown(f"**{heading}** · {plan.get('setup') or 'Monitoring major levels'}")
         if pending:
             st.write(f"{pending.get('exit_reason') or pending.get('exit_status')} · Waiting for an executable bid.")
@@ -128,16 +139,29 @@ def key_level_panel(ctx, read, original_plan, positions, *, plan=None):
             st.caption("An open KLI position is shown in Manage open paper position.")
         for reason in dict.fromkeys([*(plan.get("reasons") or []), *(plan.get("missing") or [])]):
             st.write(reason)
-        kpis([("Current price", amount(spot), ctx.ticker, ""),
+        if context_only:
+            st.info(f"Regular session closed. Price and levels use completed cash bars through {et_time(plan['reference_at'])}. "
+                    f"Entry checks resume at {et_time(plan['next_open'])}.")
+        kpis([("Last completed cash close" if context_only else "Current price", amount(spot),
+               et_time(plan["reference_at"]) if context_only else ctx.ticker, ""),
               ("Nearest support", amount(support["price"] if support else None), ", ".join(support["sources"]) if support else "No lower zone", ""),
               ("Nearest resistance", amount(resistance["price"] if resistance else None), ", ".join(resistance["sources"]) if resistance else "No higher zone", ""),
-              ("Entry evidence", f"{plan.get('score', 0):g}/100", f"Experimental weights · minimum {plan.get('entry_minimum', 60)}", "")], small=True)
+              (("Recorded cash minutes", f"{plan['reference_minutes']}/{plan['expected_minutes']}", "Completed session history", "") if context_only else
+               ("Entry evidence", f"{plan.get('score', 0):g}/100", f"Experimental weights · minimum {plan.get('entry_minimum', 60)}", ""))], small=True)
         if zone := plan.get("zone"):
             st.write(f"Selected zone {amount(zone['low'])}–{amount(zone['high'])} · {', '.join(zone['sources'])}")
-        for label, key in (("Price reaction", "reaction"), ("Gamma environment (modeled)", "gamma_environment"),
-                           ("CVD confirmation", "cvd"), ("Options netflow", "flow_label")):
-            st.write(f"{label} · {plan.get(key) or 'Unavailable'}")
-        kpis([("Entry trigger", amount(plan.get("trigger")), f"Entry {amount(plan.get('entry'))}", ""),
+        labels = (("Next reaction check" if context_only else "Price reaction", "reaction"),
+                  ("Recorded gamma environment (modeled)" if context_only else "Gamma environment (modeled)", "gamma_environment"),
+                  ("CVD confirmation", "cvd"), ("Closing 15m options netflow" if context_only else "Options netflow", "flow_label"))
+        for label, key in labels:
+            if key=="cvd" and plan.get("footprint_enabled") is False:
+                continue
+            stamp = plan.get("gamma_at") if context_only and key=="gamma_environment" else plan.get("flow_at") if context_only and key=="flow_label" else None
+            st.write(f"{label} · {plan.get(key) or 'Unavailable'}" + (f" · {et_time(stamp)}" if stamp else ""))
+        if context_only:
+            st.caption("Entry trigger, structural stop, targets and holding window are set after a new confirmed reaction.")
+        else:
+            kpis([("Entry trigger", amount(plan.get("trigger")), f"Entry {amount(plan.get('entry'))}", ""),
               ("Structural stop", amount(plan.get("stop")), f"Invalidation {amount(plan.get('invalidation'))}", ""),
               ("TP1 / TP2", f"{amount(plan.get('tp1'))} / {amount(plan.get('tp2'))}", "Next eligible levels", ""),
               ("Expected hold", f"{plan['hold']}m" if plan.get("hold") else "—", "Planned holding window", "")], small=True)

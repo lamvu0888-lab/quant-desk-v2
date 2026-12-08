@@ -14,6 +14,8 @@ The December 7 repair enables `history` and `ml` for the existing SPY, SPX and Q
 
 Find the price replay in Paper Trading → Daily learning and Trade Plan → Movement Intelligence → Rejected setup replay. Exact menu nesting can depend on the selected ticker and detail view.
 
+Outside regular hours, the KLI detail panel shows completed-session cash levels and the last valid cash-bar close, with the original provider, recorded minute count and next exchange opening. This read-only view can use historical bars when the live quote and freshness checks are intentionally unavailable. Same-session gamma and a complete closing premium window are timestamped as recorded context. No score, entry geometry, executable contract or new AI event is generated from that reference view. Existing live entry checks remain in the engine.
+
 ## Interpretation
 
 The replay uses each recorded provider's own historical cash bars. It does not substitute ES prices for SPX, splice provider paths, invent missing footprint observations, or infer an option fill from a favorable underlying move. Touches inside the partial decision minute or in a bar spanning both barriers stay ambiguous. Setup evaluations overlap and are not independent trades. Option profitability is unverified without contemporaneous executable option quotes.
