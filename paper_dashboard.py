@@ -168,6 +168,9 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 next_swing = time.monotonic() + 300
                 swing_task = swing_pool.submit(swing.poll)
             try:
+                if scan_pool and watchlist.ready():
+                    from paper_abc_scheduler import warm_paper_inputs
+                    warm_paper_inputs(watchlist, webull, schwab, tradytics, clock())
                 worker.poll(assert_lock)
                 if stopping.is_set():
                     break

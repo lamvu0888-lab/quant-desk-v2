@@ -9,7 +9,8 @@ from paper_engine import clock
 from paper_scan_health import save as save_scan_health, summary as scan_health
 from terminal_views import Desk, read_price, read_workspace
 from v3_provenance import display_plan, simulated_feed
-from terminal_data import time_or_none, chart_buckets, completed_boundary
+from terminal_data import time_or_none, chart_buckets, completed_boundary, first_listed_dte, listed_dtes
+from tradytics_feed import Feed
 from cash_pair import clocks, cash_structure_issue
 from data_utils import field
 from webull_feed import price_source
@@ -87,7 +88,7 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
         sources.extend(name for name, store in (("Schwab",base.schwab_store), ("Webull",base.webull_store),
                                                 ("Tradytics",base.store)) if store and name != base.price_provider)
     attempts = {}
-    first = None
+    first = fallback = None
     for delay in (0, .4, .8, 1.6):
         if delay:
             # All stores coalesce in-flight work. Never force a refresh or create a second AI job.
@@ -116,12 +117,67 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
                     if source != base.price_provider:
                         candidate.price_fallback = f"Preferred {base.price_provider} cash pair did not pass the plan checks."
                     return candidate, pair, list(attempts.values())
+                if (not gate["reasons"] or opening_pair) and lagging:
+                    if fallback is None or pair["minute_close"] > fallback[1]["minute_close"]:
+                        fallback = (candidate, pair)
                 if first is None or source == base.price_provider:
                     first = (candidate, pair)
             except Exception:
                 attempts[source] = {"source":source,"reasons":["Cash price inputs could not be read."]}
-    ctx, prices = first or (base, None)
+    ctx, prices = fallback or first or (base, None)
     return ctx, prices, list(attempts.values())
+
+
+def warm_paper_inputs(watchlist, webull, schwab, store, now):
+    """Refresh authorized broker caches between scans, using their shared pacing."""
+    if not watchlist or not watchlist.ready() or session_state(now)["status"] != "OPEN":
+        return
+    grants = {symbol: grant for symbol in SYMBOLS
+              if (grant := watchlist.capture(symbol)) and {"monitor", "paper"}.issubset(grant.features)}
+    # Batch the ETF cash reads so the three-ticker worker shares its request budget.
+    tickers = [symbol for symbol, grant in grants.items()
+               if watchlist.current(grant) and (symbol != "SPX" or not schwab)]
+    prices = {}
+    if webull and tickers:
+        try:
+            prices = webull.prices(tickers)
+        except Exception as exc:
+            print(f"Paper Webull cache unavailable ({type(exc).__name__}).", flush=True)
+    session = active_session(now)
+    for symbol, grant in grants.items():
+        def read(method, *args, **kwargs):
+            if not watchlist.current(grant):
+                return Feed()
+            try:
+                return method(*args, **kwargs)
+            except Exception as exc:
+                print(f"Paper broker cache unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                return Feed()
+
+        if schwab:
+            read(schwab.get, "quote", symbol=symbol)
+            read(schwab.get, "history", symbol=symbol)
+            listing = read(schwab.get, "option_expirations", symbol=symbol)
+        else:
+            listing = Feed()
+        # Reuse the scanner's listing preference without another Tradytics request.
+        cached = read(store.get, "expirations", symbol=symbol, paused=True) if store else Feed()
+        if first_listed_dte(cached, symbol, session, now) is not None:
+            listing = cached
+        if first_listed_dte(listing, symbol, session, now) is None:
+            continue
+        dates = listed_dtes(listing, session)[:2]
+        ctx = Desk(symbol, now, store, False, False, None, True,
+                   price_source(symbol, "Auto", webull, schwab),
+                   webull_store=webull, schwab_store=schwab, webull_prices=prices.get(symbol))
+        spot = read(lambda: ctx.chart_quote)
+        for days in dates:
+            expiry = (session + timedelta(days=days)).isoformat()
+            if webull and isinstance(spot, dict):
+                read(webull.options, symbol, expiry, spot["price"], now)
+            if schwab:
+                for right in ("call", "put"):
+                    read(schwab.get, "option_chain", symbol=symbol, expiry=expiry, right=right)
 
 
 def _settle_paper_flow(ctx, now_fn, *, pause=time.sleep):

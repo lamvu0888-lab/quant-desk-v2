@@ -250,6 +250,12 @@ def cadence(name, snapshot):
     state = session_state(snapshot.received_at)
     opened = time_or_none(state["open_utc"])
     if state["status"] == "OPEN" or (opened and 0 <= (opened - snapshot.received_at).total_seconds() <= 60):
+        if name == "history":
+            candles = snapshot.data.get("candles", []) if isinstance(snapshot.data, dict) else []
+            last = time_or_none(candles[-1].get("time_utc")) if candles else None
+            # Ask shortly after the next close. Retry an upstream lag without
+            # waiting a full receipt-based period.
+            return max(3, (last + 2*MINUTE - snapshot.received_at).total_seconds() + 1.5) if last else 3
         return 5 if name in ("quote", "paper_option_quotes") else 15
     return 60
 

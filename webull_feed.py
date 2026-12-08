@@ -469,10 +469,10 @@ class WebullFeedStore:
         filters = {}
         if symbol in {"SPX", "XSP"}:
             filters["root_symbol"] = root
-        if symbol == "XSP":
-            # Webull returned later expirations with start_date alone. A matched
-            # start/end pair scoped the listing to the requested XSP expiration.
-            filters["end_date"] = expiry
+        # Apply the paired date filters used by the verified XSP route to every
+        # listing. Filtering only after pagination can exhaust the page budget
+        # on contracts belonging to other expirations.
+        filters["end_date"] = expiry
         if spot is not None:
             low, high = round(spot * (1 - width), 3), round(spot * (1 + width), 3)
             filters.update(strike_price_gte=str(low), strike_price_lte=str(high))

@@ -181,3 +181,21 @@ def test_replay_excludes_late_receipts_even_with_earlier_quote_timestamps(inputs
     result=engine.recommend(ctx,PLAN,{})
     assert not result["selected"] and not result["candidates"]
     assert all("decision timestamp" in s["issue"] for s in result["diagnostics"]["listings"])
+
+
+
+def test_complete_primary_with_invalid_receipts_uses_secondary(inputs, monkeypatch):
+    ctx, get_chain = inputs
+    def primary(c, expiry, right, **kwargs):
+        full, source = get_chain(c, expiry, right, **kwargs)
+        return Feed(Snapshot(full.rows, {**full.snapshot.meta, "discovered":3, "requested":3},
+                             NOW-timedelta(seconds=1))), source
+    def secondary(name, *, symbol, expiry, right, paused):
+        return get_chain(ctx, expiry, right, broker_only=True)[0]
+    ctx.schwab_store = SimpleNamespace(get=secondary)
+    monkeypatch.setattr(engine, "contract_chain", primary)
+    result = engine.recommend(ctx, PLAN, {})
+    assert result["status"] == "qualified"
+    assert result["selected"]["source"] == "Schwab"
+    assert all(r["reason"] == "Quote timestamp follows its receipt."
+               for r in result["candidates"] if r["source"] == "Webull")
