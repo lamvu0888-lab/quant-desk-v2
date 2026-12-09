@@ -199,3 +199,52 @@ def test_complete_primary_with_invalid_receipts_uses_secondary(inputs, monkeypat
     assert result["selected"]["source"] == "Schwab"
     assert all(r["reason"] == "Quote timestamp follows its receipt."
                for r in result["candidates"] if r["source"] == "Webull")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("eligible secondary", "Schwab"), ("eligible primary", "Webull"),
+    ("stale secondary", None), ("secondary arrived late", None), ("both rejected", None),
+    ("other ticker", None), ("dashboard", None), ("A/B/C", None), ("history only", None),
+])
+def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch, case, expected):
+    ctx, _ = inputs
+    ctx.paper_risk_clock = None if case == "dashboard" else lambda: NOW
+    ctx.monitor_features = ("monitor", "history") if case == "history only" else ("monitor", "paper")
+    ctx.ticker = "AAPL" if case == "other ticker" else "SPY"
+    plan = {**PLAN, "tp1":101.4, "structural_risk":True}
+    if case == "A/B/C":
+        plan["gemini"] = {"plan_id":"comparison"}
+    expiry = NOW.date().isoformat()
+    listing = Feed(Snapshot([{"symbol":ctx.ticker, "expiry":expiry}], {"symbol":ctx.ticker}, NOW))
+    monkeypatch.setattr(engine, "contract_expirations", lambda _: listing)
+    code = f"{ctx.ticker}261124C00099000"
+    def chain(source):
+        secondary = source == "Schwab"
+        narrow = (case != "both rejected" and secondary) or (case == "eligible primary" and not secondary)
+        bid, ask = (1.00, 1.02) if narrow else (.95, 1.07)
+        market = NOW - timedelta(seconds=40) if secondary and case == "stale secondary" else NOW
+        receipt = NOW + timedelta(seconds=1) if secondary and case == "secondary arrived late" else NOW
+        row = dict(contract=code, symbol=ctx.ticker, type="call", strike=99., expiry=expiry,
+                   multiplier=100, standard=True, bid=bid, ask=ask, bid_size=3, ask_size=2, iv=.24,
+                   updated_at=market.isoformat(), delay_minutes=0)
+        return Feed(Snapshot([row], {"symbol":ctx.ticker, "expiry":expiry, "source":source, "delay_minutes":0}, receipt))
+    monkeypatch.setattr(engine, "contract_chain", lambda *args, **kwargs: (chain("Webull"), "Webull"))
+    ctx.schwab_store = SimpleNamespace(get=lambda *args, **kwargs: chain("Schwab"))
+    result = engine.recommend(ctx, plan, {}, remaining_loss=1000.)
+    item, = result["candidates"]
+    assert item["contract"] == code
+    assert (result["selected"] or {}).get("source") == expected
+    assert not result["alternatives"]
+    if expected:
+        assert item["risk_reward"] == pytest.approx(1.587, abs=.001)
+        assert item["ask"] == 1.02 and item["fee_per_side"] == .65
+        assert item["quantity"] <= item["ask_size"] == 2
+        primary, secondary = result["diagnostics"]["listings"]
+        if expected == "Schwab":
+            assert primary["rejected"] == {"Target reward is below 1.35 times stressed stop loss after costs.":1}
+            assert secondary["eligible"] == 1 and not result["diagnostics"]["rejected"]
+        else:
+            assert primary["eligible"] == 1 and secondary["returned"] == 0
+    else:
+        assert item["risk_reward"] == pytest.approx(1.283, abs=.001)
+        assert result["reason"] == "Target reward is below 1.35 times stressed stop loss after costs."

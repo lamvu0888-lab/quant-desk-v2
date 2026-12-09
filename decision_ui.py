@@ -310,7 +310,7 @@ def record_browser_transition(ctx, plan):
 
 def journal_panel(ctx, plan, read=None, *, include_scenarios=True):
     if include_scenarios:
-        scenario_panel(ctx, plan, read)
+        scenario_panel(ctx, plan, read, live=True)
     events = record_browser_transition(ctx, plan)
     with st.expander("Setup transitions and paper outcomes", expanded=True, on_change="rerun", key="qd25_history_exp") as detail:
         if not detail.open:

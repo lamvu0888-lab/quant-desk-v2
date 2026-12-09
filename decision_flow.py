@@ -377,10 +377,10 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         plan["movement_v3"] = sig
         try:
             if v3_enabled("RECORD") and ctx.expiry and research_feed.snapshot and not quote_issues:
-                from option_quotes import fresh_option_rows
-                rows = fresh_option_rows(research_feed,ctx.ticker,ctx.expiry,ctx.now,max_age=ctx.option_max_age,paused=ctx.paused)
-                fields = ("contract","strike","type","expiry","updated_at","bid","ask","iv","delta","gamma","theta","vega")
-                plan["v3_quote_samples"] = [{k:r.get(k) for k in fields} for r in rows[:100]]
+                from option_quotes import observed_option_samples
+                plan["v3_quote_samples"] = observed_option_samples(
+                    research_feed, (review or {}).get("source"), ctx.ticker, ctx.expiry, ctx.now,
+                    max_age=ctx.option_max_age, paused=ctx.paused)
             if (not defer_contract and v3_enabled("SELECTION",True) and sig["side"] and sig["price"] and ctx.expiry and research_feed.snapshot
                     and not quote_issues and (v3_enabled("RECORD") or "IGNITION" in sig["state"])):
                 from v3_contract_track import comparison

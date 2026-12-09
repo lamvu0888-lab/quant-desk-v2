@@ -1,5 +1,5 @@
 """Point-in-time comparisons for long, standard listed options. No order or journal writes."""
-from instrument_universe import is_security
+from instrument_universe import DEFAULT_MONITORED, is_security
 from collections import Counter
 from datetime import timedelta
 from math import floor
@@ -373,6 +373,13 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
         return _unavailable(result,"Invalid configured interest rate or dividend yield.")
     right = "call" if side==1 else "put"
     probability_cache = {}
+    # The standalone Original, Early and KLI paper books can use either broker.
+    # A/B/C scenario plans and other consumers keep their existing route.
+    compare_rejected_quotes = (
+        status == "qualified" and remaining_loss is not None and ctx.ticker in DEFAULT_MONITORED
+        and not ctx.preview and "gemini" not in plan and callable(getattr(ctx, "paper_risk_clock", None))
+        and {"paper", "monitor"}.issubset(getattr(ctx, "monitor_features", ()) or ())
+    )
     for dte in dtes:
         expiry = (ctx.session+timedelta(days=dte)).isoformat()
         assessed = set()
@@ -397,6 +404,7 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
                 summary["issue"]="Mismatched chain identity."
                 continue
             codes=Counter(str(r.get("contract","")).replace(" ","").upper() for r in rows)
+            first_candidate = len(result["candidates"])
             carry = numeric(meta.get("risk_free_rate")) if source=="Schwab" else None
             carry = carry if carry is not None and -.10<=carry<=1 else rate
             for raw in rows:
@@ -433,7 +441,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
                 except ArithmeticError:
                     item["reason"]="Option repricing could not produce a finite result."
                     continue
-                assessed.add(spec.code)
+                if item["eligible"] or not compare_rejected_quotes:
+                    assessed.add(spec.code)
                 if mode=="probability" and item["eligible"]:
                     if dte not in probability_cache:
                         from rank_research import probability
@@ -445,11 +454,20 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
                     else:
                         item["probability"]=p
                 summary["eligible"]+=int(item["eligible"])
+            if compare_rejected_quotes:
+                summary["rejected"] = dict(Counter(row["reason"] for row in result["candidates"][first_candidate:]
+                                                    if not row["eligible"]))
+    # Keep a single quote for an exact series, preferring a qualified book,
+    # then one we could price. At equal quality retain the primary broker.
+    preferred = {}
+    for row in result["candidates"]:
+        if "expected_net" not in row and not compare_rejected_quotes:
+            continue
+        prior = preferred.get(row["contract"])
+        if prior is None or (row["eligible"], "expected_net" in row) > (prior["eligible"], "expected_net" in prior):
+            preferred[row["contract"]] = row
+    result["candidates"] = [row for row in result["candidates"] if preferred.get(row["contract"], row) is row]
     eligible=sorted((r for r in result["candidates"] if r["eligible"]),key=lambda row:_rank_key(row,mode))
-    # If a secondary quote priced a series skipped by the first broker, keep one
-    # economically comparable candidate and retain rejected venue counts in coverage.
-    chosen = {row["contract"] for row in result["candidates"] if "expected_net" in row}
-    result["candidates"] = [row for row in result["candidates"] if row["contract"] not in chosen or "expected_net" in row]
     diag["rejected"] = dict(Counter(r["reason"] for r in result["candidates"] if not r["eligible"]))
     if not eligible:
         top=Counter(diag["rejected"]).most_common(1)

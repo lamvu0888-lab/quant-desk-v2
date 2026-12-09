@@ -22,6 +22,16 @@ OPENING_FALLBACK = "Opening · broker confirmation"
 
 def opening_fallback_window(now, bounds):
     return bool(bounds and bounds[0] <= now < min(bounds[1], bounds[0] + timedelta(minutes=30)))
+
+
+def _flow_direction(value, side):
+    if value is None:
+        return "missing"
+    if value == 0:
+        return "flat"
+    return "aligned" if value * side > 0 else "opposing"
+
+
 WEIGHTS = {"level": 20, "structure": 20, "cvd": 15, "netflow": 15, "dealer": 10,
            "momentum": 10, "volume": 5, "location": 5}
 MODES = ("1m", "2x1m", "3x1m", "3m", "5m")
@@ -184,12 +194,17 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                 entry_bar=closed.isoformat() if closed else None, quote_at=original.get("quote_at"),
                 demo=bool(display_plan(original) or simulated_context(ctx,read)), rank_contracts=True)
     plan.update(footprint_enabled=use_footprint,rule_version="KLI.1" if use_footprint else "KLI.1-no-footprint")
+    opening = opening_fallback_window(ctx.now, bounds)
+    if opening:
+        plan["opening_diagnostics"] = {"version": 1, "stage": "cash_inputs"}
     if not use_footprint:
         plan["cvd"] = FOOTPRINT_DISABLED
     plan["data_reasons"] = _live_input_issues(ctx, read, original, closed, spot, bounds)
     if plan["data_reasons"]:
         return _return(plan,"WAITING FOR KEY LEVEL",*plan["data_reasons"])
     plan["data_quality"] = {"price":"Current regular-session cash quote", "bar":"Completed 1m", "bar_at":closed.isoformat()}
+    if opening:
+        plan["opening_diagnostics"]["stage"] = "looking_for_reaction"
     if not zones or not atr:
         return _return(plan,"WAITING FOR KEY LEVEL","Verified key levels and a positive ticker ATR required.")
     major = [z for z in zones if z["strength"] >= 45]
@@ -234,6 +249,8 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     plan.update(zone=zone,direction=side,setup=setup,reaction=setup,trigger=boundary,entry=spot,
                 reaction_at=tail[i]["time"].isoformat(),price_context_ready=True,
                 entry_minimum=max(60,MIN_ENTRY_SCORE),regime=original.get("regime"))
+    if opening:
+        plan["opening_diagnostics"]["stage"] = "reaction_matched"
     if minute_flow is None:
         minute_flow = read["flow_1m"] if "flow_1m" in read else ctx.timeline(interval="1m")
     flow1 = _flow_values(minute_flow,ctx,closed,1,3)
@@ -320,22 +337,38 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     # Only the KLI paper path has an opening exception. Check the latest *completed*
     # five-minute flow bin on its own clock, so valid contrary flow cannot be hidden
     # simply because the cash decision happens at a one-minute boundary.
-    latest_five_close = bounds[0] + ((closed-bounds[0]) // (5*MINUTE)) * 5*MINUTE
-    latest_five = (_flow_values(read.get("flow"),ctx,latest_five_close,5,1)[0]
-                   if latest_five_close > bounds[0] else None)
-    opening_no_flow = (opening_fallback_window(ctx.now,bounds) and ctx.price_provider in ("Webull","Schwab")
-                       and all(value is None for value in (*flow1,latest_five))
-                       and not simulated_feed(minute_flow) and not simulated_feed(read.get("flow")))
-    opening_holds = (tail[-2]["time"] >= tail[i]["time"] and
-                     all(side*(bar["close"]-boundary)>0 for bar in tail[-2:]) and
-                     side*(tail[-1]["close"]-tail[-2]["close"])>0)
-    # SPX has no cash share volume. Its exact cash candle range can confirm
-    # expansion, while ES/MES footprint contributes only observed pressure.
-    index_expansion = ctx.ticker == "SPX" and vol_change is not None and vol_change >= 1.25
-    opening_pressure = (directional_cvd and side*cvd >= .5) if use_footprint else True
-    opening_broker_confirmed = (opening_no_flow and opening_holds and opening_pressure
-                                and momentum is not None and momentum*side>0 and
-                                (not breaking or index_expansion or relative is not None and relative>=1.25))
+    momentum_ok = momentum is not None and momentum*side>0
+    opening_no_flow = opening_broker_confirmed = False
+    if opening:
+        latest_five_close = bounds[0] + ((closed-bounds[0]) // (5*MINUTE)) * 5*MINUTE
+        latest_five = (_flow_values(read.get("flow"),ctx,latest_five_close,5,1)[0]
+                       if latest_five_close > bounds[0] else None)
+        all_flow_missing = all(value is None for value in (*flow1,latest_five))
+        opening_no_flow = (ctx.price_provider in ("Webull","Schwab") and all_flow_missing
+                           and not simulated_feed(minute_flow) and not simulated_feed(read.get("flow")))
+        opening_holds = (tail[-2]["time"] >= tail[i]["time"] and
+                         all(side*(bar["close"]-boundary)>0 for bar in tail[-2:]) and
+                         side*(tail[-1]["close"]-tail[-2]["close"])>0)
+        # SPX has no cash share volume. Its exact cash candle range can confirm
+        # expansion, while ES/MES footprint contributes only observed pressure.
+        index_expansion = ctx.ticker == "SPX" and vol_change is not None and vol_change >= 1.25
+        opening_pressure = (directional_cvd and side*cvd >= .5) if use_footprint else True
+        participation_ok = not breaking or index_expansion or relative is not None and relative>=1.25
+        opening_price_confirmed = opening_holds and momentum_ok and participation_ok
+        opening_broker_confirmed = opening_no_flow and opening_price_confirmed and opening_pressure
+        # These are observations before geometry, score, exact-contract and risk gates.
+        # A null confirmation (e.g. missing calibration) differs from signed opposing flow.
+        plan["opening_diagnostics"].update(
+            stage="confirmation_evaluated", net_1m=flow1, net_5m=latest_five,
+            flow_1m=[_flow_direction(value, side) for value in flow1],
+            flow_5m=_flow_direction(latest_five, side), flow_floor=floor,
+            standard_mode=chosen, standard_confirmed=confirm[chosen],
+            all_flow_missing=all_flow_missing, no_flow_exception_available=opening_no_flow,
+            two_closes_held=opening_holds, directional_momentum=momentum_ok,
+            breakout_participation=participation_ok if breaking else None,
+            price_only_confirmed=opening_price_confirmed,
+            footprint_confirmed=opening_pressure if use_footprint else None,
+            fallback_confirmed=opening_broker_confirmed)
     if opening_no_flow:
         plan["data_quality"]["netflow"]="Unavailable in opening window"
     if opening_broker_confirmed:
@@ -343,7 +376,6 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
                     opening_fallback=True,rule_version="KLI.1-opening-broker" if use_footprint else "KLI.1-opening-price")
         confirm["opening_broker"] = True
     aligned = current_flow is not None and current_flow*side>0
-    momentum_ok = momentum is not None and momentum*side>0
     same_dealer = any("dealer" in x.lower() or "gex" in x.lower() for x in zone.get("families",[]))
     evidence = dict(level=round(.2*zone["strength"],1), structure=20,
                     cvd=15 if directional_cvd else 0, netflow=15 if aligned and floor and abs(current_flow)>=floor/5 else 0,

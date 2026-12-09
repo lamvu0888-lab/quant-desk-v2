@@ -1564,7 +1564,7 @@ def trade_plan(ctx):
                 trade_movement_review(ctx)
             elif view == ABC:
                 from gemini_views import scenario_panel
-                scenario_panel(ctx, decision, read)
+                scenario_panel(ctx, decision, read, live=True)
             else:
                 journal_panel(ctx, decision, read=read, include_scenarios=False)
                 discord_history(ctx)

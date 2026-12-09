@@ -32,7 +32,8 @@ def feed(data, now, **meta):
     return Feed(Snapshot(data, meta, now))
 
 
-def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None, footprint=True):
+def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None, footprint=True,
+           fill_quotes=None, finish_window=False):
     monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true" if footprint else "false")
     args = synthetic_inputs()
     candles = deepcopy(args["candles"])
@@ -102,7 +103,11 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
                    standard=True,updated_at=now.isoformat(),delay_minutes=0,bid_size=2,ask_size=2,iv=.24)
         spec = contract_spec(row,symbol)
         fair = float(value(spec,spot,(spec.expires-now).total_seconds()/YEAR,.24,.04,0))
-        row.update(bid=max(.005,round(fair,3)-.005),ask=round(fair,3)+.005)
+        if symbol in ("SPY", "QQQ"):
+            bid = max(.01, round(fair - .005, 2))
+            row.update(bid=bid, ask=round(bid + .01, 2))
+        else:
+            row.update(bid=max(.005,round(fair,3)-.005),ask=round(fair,3)+.005)
         rows[code] = row
         return feed([row],now,symbol=symbol,expiry=exp,delay_minutes=0,source="Webull")
 
@@ -117,12 +122,24 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
             return feed({"contract":contract, "footprint_received_at":now.isoformat(),
                          "points":[{**p, "close":6000+i} for i,p in enumerate(points)]},
                         now,symbol=contract,delay_minutes=0)
-        def get(self, *a, **kw):
+        def get(self, name, **kwargs):
+            if name == "paper_option_quotes" and fill_quotes:
+                quotes = []
+                for code in kwargs["symbol"].split(","):
+                    book_quote = fill_quotes("Schwab", code, rows[code], now)
+                    quotes.append({**book_quote, "contract":code})
+                return feed(quotes, now + timedelta(seconds=2), source="Schwab", delay_minutes=0)
             return Feed()
         def _client(self):
             return SimpleNamespace(data=SimpleNamespace(option_market_data=SimpleNamespace(get_option_snapshot=None)))
         def _option_request(self, *a, symbols, **kw):
             requested.extend(symbols.split(","))
+            if fill_quotes:
+                quotes = []
+                for code in symbols.split(","):
+                    book_quote = fill_quotes("Webull", code, rows[code], now)
+                    quotes.append({**book_quote, "symbol":code, "quote_time":book_quote["at"], "delay_minutes":0})
+                return quotes
             return [{"symbol":code,"bid":.01 if fault=="wide_quote" else rows[code]["bid"],
                      "ask":rows[code]["ask"], "quote_time":(now+timedelta(seconds=2)).isoformat(),
                      "ask_size":2,"bid_size":2,"delay_minutes":0} for code in symbols.split(",")]
@@ -181,13 +198,17 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         "version":"controlled", "p_tp1":.55,"baseline_p_tp1":.51,"stress_p_tp1":.50,
         "ev_ci":(-.1,.3),"baseline_ev_ci":(-.1,.2)})
     monkeypatch.setattr("kli_levels.discover_levels",lambda *a,**kw:deepcopy([ZONE,*TARGETS]) if family==KLI else [])
-    worker = PaperWorker(book,broker,None,lambda:now,schwab=broker if source=="Schwab" else None)
+    worker = PaperWorker(book, broker, None, lambda: now, permission_check=watch.allows,
+                         schwab=broker if source=="Schwab" or fill_quotes else None)
     with book.lock() as held:
         worker.poll(held)
         scheduler.scan_plans(None,broker if native_reads is not None else None,broker,broker if source=="Schwab" else None,preference=source,
                              now_fn=lambda:now,review_journal=journal,watchlist=watch)
         worker.get_now = lambda: now+timedelta(seconds=2)
         worker.poll(held)
+        if finish_window:
+            worker.get_now = lambda: now+timedelta(seconds=paper_engine.ENTRY_WINDOW)
+            worker.poll(held)
     with journal.connection() as db:
         positions = book.rows(db)
     return positions,requested,journal
@@ -258,3 +279,91 @@ def test_selected_but_gapped_pair_never_creates_a_paper_candidate(tmp_path, monk
     assert not requested and not positions
     for kind in ("candidate", "early_paper_entry", "kli_paper_entry"):
         assert not journal.records(symbol, kind)
+
+
+@pytest.mark.parametrize("primary_fault", ["pre-alert", "wide", "over limit", "zero size", "bid only"])
+def test_eligible_alternate_fills_the_same_queued_contract(tmp_path, monkeypatch, primary_fault):
+    receipts = {}
+
+    def fill_quotes(source, code, selected, now):
+        quote = dict(at=(now + timedelta(seconds=2)).isoformat(), bid=selected["bid"], ask=selected["ask"],
+                     bid_size=2, ask_size=1)
+        if source == "Webull":
+            if primary_fault == "pre-alert":
+                quote["at"] = (now - timedelta(seconds=1)).isoformat()
+            elif primary_fault == "wide":
+                quote["bid"] = .01
+            elif primary_fault == "over limit":
+                quote["ask"] += .01
+            elif primary_fault == "zero size":
+                quote["ask_size"] = 0
+            else:
+                quote["ask"] = None
+        receipts[source] = (code, quote)
+        return quote
+
+    positions, requested, journal = replay(tmp_path, monkeypatch, "SPY", BASELINE, fill_quotes=fill_quotes)
+    candidate, = journal.records("SPY", "candidate")
+    position, = positions
+    assert position["state"] == "OPEN", position["reason"]
+    assert position["id"] == candidate["payload"]["entry_alert_id"]
+    code, quote = receipts["Schwab"]
+    assert code == receipts["Webull"][0] == position["contract"]
+    assert requested == [code]
+    assert position["entry_quote_source"] == "Schwab"
+    assert position["entry_bid"] == quote["bid"]
+    assert position["entry_ask"] == quote["ask"]
+    assert position["qty"] == position["entry_ask_size"] == quote["ask_size"] == 1
+    assert position["entry_bid_size"] == quote["bid_size"] == 2
+    assert time_or_none(position["entry_quote_at"]) == time_or_none(quote["at"])
+    assert position["spread"] == pytest.approx(paper_engine.spread_fraction(quote))
+    assert position["cost"] == round(100 * quote["ask"] + paper_engine.FEE, 2)
+    assert 0 < position["estimated_risk"] <= position["risk_limit"]
+    scan, = journal.records("SPY", "paper_scan_event")
+    status = worker_status(journal, "SPY", time_or_none(position["opened"]))
+    assert scan["payload"]["families"]["original"] == "candidate queued"
+    assert scan["payload"]["refs"]["original"] == position["id"]
+    assert status["families"]["original"]["phase"] == "filled"
+
+
+def test_stale_alternate_never_fills_post_alert_candidate(tmp_path, monkeypatch):
+    sources = []
+
+    def fill_quotes(source, code, selected, now):
+        sources.append((source, code))
+        return dict(at=(now + timedelta(seconds=2 if source == "Webull" else -45)).isoformat(),
+                    bid=.01 if source == "Webull" else selected["bid"], ask=selected["ask"],
+                    bid_size=2, ask_size=2)
+
+    positions, _, journal = replay(tmp_path, monkeypatch, "QQQ", BASELINE,
+                                   fill_quotes=fill_quotes, finish_window=True)
+    candidate, = journal.records("QQQ", "candidate")
+    position, = positions
+    assert position["id"] == candidate["payload"]["entry_alert_id"]
+    assert sources == [(source, candidate["payload"]["plan"]["contract_recommendation"]["selected"]["contract"])
+                       for source in ("Webull", "Schwab")]
+    assert position["state"] == "SKIPPED" and not position.get("opened")
+    assert position["reason"] == "Fill window elapsed · Executable spread exceeds the 20% maximum"
+    assert not position["fills"]
+
+
+@pytest.mark.parametrize("usable_primary", [False, True])
+def test_other_tickers_keep_first_available_exact_quote(tmp_path, monkeypatch, usable_primary):
+    sources = []
+
+    def fill_quotes(source, code, selected, now):
+        sources.append((source, code))
+        return dict(at=(now + timedelta(seconds=2)).isoformat(), ask=selected["ask"],
+                    bid=selected["bid"] if usable_primary else .01, ask_size=2, bid_size=2)
+
+    positions, _, journal = replay(tmp_path, monkeypatch, "AAPL", BASELINE, fill_quotes=fill_quotes)
+    candidate, = journal.records("AAPL", "candidate")
+    position, = positions
+    selected = candidate["payload"]["plan"]["contract_recommendation"]["selected"]
+    assert position["id"] == candidate["payload"]["entry_alert_id"]
+    assert sources == [("Webull", selected["contract"])]
+    if usable_primary:
+        assert position["state"] == "OPEN" and position["entry_quote_source"] == "Webull"
+    else:
+        assert position["state"] == "PENDING"
+        assert position["reason"] == "Executable spread exceeds the 20% maximum"
