@@ -1,25 +1,26 @@
 """Read-only Streamlit views for the shared paper experiment."""
 import hashlib
 import json
+from datetime import datetime, timezone
 
 import streamlit as st
 
-from gemini_advisor import AdvisorQueue, BASELINE, SHADOW
+from gemini_advisor import BASELINE, SHADOW
 from market_session import ET, session_state
+from paper_plan_history import PRICE_SOURCES, display_plans, display_versions, historical_plan, observations_at
 from terminal_data import eastern_display, et_time, time_or_none
 
 
 @st.cache_data(ttl=10, max_entries=80, show_spinner=False)
-def session_view(symbol, day, identity, _journal):
-    jobs = AdvisorQueue(_journal)
+def session_view(symbol, day, identity, _journal, now):
     with _journal.connection() as db:
-        daily = jobs.session_plan(db, symbol, day)
-        versions = jobs.run(db,"SELECT id,state,input,result FROM qd_gemini_job WHERE kind='plan' AND symbol=? AND session=? ORDER BY created DESC",symbol,day).fetchall()
-    scans = _journal.records(symbol, "gemini_scan", scope=day, limit=60)
-    gates = _journal.records(symbol, "abc_plan_gate", scope=day, limit=2)
-    kind = "abc_futures_reference" if symbol == "SPX" else "abc_etf_reference"
-    refs = _journal.records(symbol,kind,scope=day,limit=4)
-    return daily, scans, versions, gates, [r["payload"] for r in refs]
+        attempt, published = display_plans(db, _journal.sql, symbol, day, now)
+        versions = display_versions(db, _journal.sql, symbol, day, now)
+        scans = observations_at(db, _journal.sql, symbol, "gemini_scan", day, now, 60)
+        gates = observations_at(db, _journal.sql, symbol, "abc_plan_gate", day, now, 2)
+        kind = "abc_futures_reference" if symbol == "SPX" else "abc_etf_reference"
+        refs = observations_at(db, _journal.sql, symbol, kind, day, now, 4)
+    return attempt, published, scans, versions, gates, [r["payload"] for r in refs]
 
 
 def _frame_summary(data, frame):
@@ -95,21 +96,28 @@ def _gate_panel(gates, symbol):
                        "C: wait inside the range or after a failed break. Not a published plan or paper entry.")
 
 
-def scenario_panel(ctx, plan=None, read=None):
+def view_cutoff(at, live):
+    # Live reruns in the same ten-second window share a snapshot. Historical callers use their exact instant.
+    return at.replace(second=at.second - at.second % 10, microsecond=0) if live else at
+
+
+def scenario_panel(ctx, plan=None, read=None, *, live=False):
     with st.expander("A/B/C paper plan", expanded=True):
         if ctx.preview or ctx.journal is None:
             st.caption("Live scenarios appear here when Quant Desk can read the workers’ shared journal.")
             return
         try:
             identity = hashlib.sha256(f"{ctx.journal.dsn}\0{ctx.journal.path}".encode()).hexdigest()
-            at = getattr(ctx,"now",None)
-            day = at.astimezone(ET).date() if at and session_state(at)["status"] == "PREMARKET" else ctx.session
-            daily, scans, versions, gates, references = session_view(ctx.ticker, str(day), identity, ctx.journal)
+            observed = getattr(ctx, "now", None)
+            at = observed or datetime.now(timezone.utc)
+            day = observed.astimezone(ET).date() if observed and session_state(observed)["status"] == "PREMARKET" else ctx.session
+            cutoff = view_cutoff(at, live)
+            attempt, daily, scans, versions, gates, references = session_view(ctx.ticker, str(day), identity, ctx.journal, cutoff)
         except Exception:
             st.caption("AI planning journal unavailable. Check the workers’ setup and the dashboard’s read access.")
             return
         if (getattr(ctx, "ai_plans_enabled", False) and plan and read and plan.get("price_context_ready") and plan.get("symbol") == ctx.ticker
-                and not plan.get("demo") and at and session_state(at)["status"]=="OPEN"):
+                and not plan.get("demo") and observed and session_state(observed)["status"]=="OPEN"):
             if st.button(f"Request A/B/C plan for {ctx.ticker}", key="request_abc_"+ctx.ticker):
                 from gemini_strategy import ScenarioMonitor
                 monitor = None
@@ -124,7 +132,25 @@ def scenario_panel(ctx, plan=None, read=None):
                 finally:
                     if monitor:
                         monitor.close()
-        if daily and daily["state"] == "ready":
+        if attempt:
+            revision = f" · v{attempt['revision']}" if attempt["revision"] is not None else ""
+            when = "created " if attempt["state"] == "unknown at cutoff" else ""
+            st.write(f"**Latest attempt**{revision} · {attempt['state']} · {when}{et_time(attempt['at'])}")
+            if attempt["state"] != "ready" and attempt["issue"]:
+                st.info(attempt["issue"])
+        else:
+            st.caption("WAIT · No published plan or attempt recorded for this ticker and session.")
+        if daily:
+            source = (plan or {}).get("source")
+            if (source not in PRICE_SOURCES or plan.get("symbol") != ctx.ticker or str(plan.get("session")) != str(day)
+                    or not plan.get("price_context_ready")):
+                source = None
+            historical = historical_plan(attempt, daily, at, source)
+            st.write("**Historical A/B/C plan**" if historical else "**Published A/B/C plan**")
+            if not source:
+                st.caption("Current cash source unverified.")
+            elif daily["input"]["source"] != source:
+                st.caption(f"The current cash scan uses {source}.")
             sample = daily["input"]
             st.caption(f"{sample['symbol']} · {sample['session']} · {sample['source']} snapshot "
                        f"{et_time(sample['as_of'])} · published {et_time(daily['at'])} · {daily['model']}")
@@ -142,17 +168,11 @@ def scenario_panel(ctx, plan=None, read=None):
                 st.caption(f"This plan received {len(reviews)} earlier paper reviews for {ctx.ticker}.")
                 st.dataframe([{"Previous experiment": r["change"], "Evidence": r["finding"],
                                "Measurement": r["measure"]} for r in reviews], hide_index=True, width="stretch")
-        elif daily:
-            st.info(f"Session plan {daily['state']}. {daily['issue'] or 'Waiting for a validated advisor response.'}")
-            if gates:
-                with st.expander("Last recorded worker input checks (not the current job status)"):
-                    _gate_panel(gates, ctx.ticker)
-        else:
-            st.caption("WAIT · No published plan for this ticker and session.")
-            if gates:
+        if gates and (not attempt or attempt["state"] != "ready"):
+            with st.expander("Last recorded worker input checks"):
                 _gate_panel(gates, ctx.ticker)
-            else:
-                st.caption("No worker diagnostic recorded for this session. The exact reason is unknown.")
+        elif not daily and not attempt:
+            st.caption("No worker diagnostic recorded for this session. The exact reason is unknown.")
         if ctx.ticker == "SPX" and references:
             latest = references[0]
             verified = next((r for r in references if r.get("coverage")=="complete"),latest)
@@ -161,7 +181,7 @@ def scenario_panel(ctx, plan=None, read=None):
                 st.caption("The latest futures check was incomplete. The earlier verified window is shown.")
         elif ctx.ticker in ("SPY","QQQ"):
             _etf_reference(ctx.ticker, references[0] if references else None,
-                           (daily or {}).get("input",{}).get("sessions",{}))
+                           daily["input"].get("sessions",{}) if daily and daily["input"]["session"] == str(day) else {})
         if scans:
             items = []
             for row in scans:
@@ -176,10 +196,20 @@ def scenario_panel(ctx, plan=None, read=None):
         if versions:
             with st.expander("Plan versions and session data"):
                 for ident,state,raw,result in versions:
-                    request = json.loads(raw)
+                    if state in ("unknown at cutoff", "deadline elapsed"):
+                        st.write(f"{ident} · {state}")
+                        continue
+                    try:
+                        request = json.loads(raw)
+                        answer = json.loads(result) if state == "ready" and result else {}
+                        if not isinstance(request, dict):
+                            raise ValueError
+                    except (TypeError, ValueError):
+                        st.caption(f"{ident} · Unreadable saved revision")
+                        continue
                     st.write(f"{ident} · {state} · {request.get('reason','Daily plan')}")
                     st.json(eastern_display({"snapshot":request.get("as_of"),"sessions":request.get("sessions",{}),
-                             "scenarios":json.loads(result) if state=="ready" and result else {}}))
+                             "scenarios":answer}))
 
 
 def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted, *, scoped=False):

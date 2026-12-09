@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from instrument_universe import is_security
 from cash_pair import cash_quote_feed, cash_structure_issue, feed_issue
+from contract_sources import native_webull_chain
 from datetime import datetime, timedelta
 
 from adaptive_exits import propose as propose_exits
@@ -120,8 +121,16 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             cash_issues.append(issue)
     quality = list(dict.fromkeys([*read["reasons"], *cash_issues]))
     gamma = usable_exposure(ctx, "gamma", read["gamma_feed"])
+    def decision_chain(provider):
+        feed, label = ctx.option_chain(ctx.expiry, provider=provider)
+        if hasattr(ctx, "paper_rank_attempts"):
+            ctx.paper_display_chain_reads.append((feed, label, str(ctx.expiry), "decision read", "display input"))
+        return feed, label
+
+    if hasattr(ctx, "paper_rank_attempts"):
+        ctx.paper_display_chain_reads = []
     use_webull_chain = bool(ctx.expiry and ctx.has_webull_options)
-    webull_chain = ctx.option_chain(ctx.expiry, provider="Webull")[0] if use_webull_chain and warm_options else Feed()
+    webull_chain = decision_chain("Webull")[0] if use_webull_chain and warm_options else Feed()
     iv = read_iv(ctx, read["vol"], read["regime"], spot, ctx.expiry, webull_chain=webull_chain)
     gamma_levels = dealer_levels(gamma, spot, 0)
     session = session_state(ctx.now)
@@ -259,10 +268,15 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             levels += dark_levels(same_ticker(dark.rows, ctx.ticker), dark.snapshot.received_at.isoformat(), 3)
             plan = assemble(levels)
     if use_webull_chain and not warm_options and (needs_market_checks() or ignition):
-        webull_chain, _ = ctx.option_chain(ctx.expiry, provider="Webull")
+        webull_chain, _ = decision_chain("Webull")
         iv = read_iv(ctx, read["vol"], read["regime"], spot, ctx.expiry, webull_chain=webull_chain)
         if iv["atm_sample"]:
             plan = assemble(levels)
+    if (callable(getattr(ctx, "paper_risk_clock", None)) and native_webull_chain(webull_chain, ctx.ticker, str(ctx.expiry))
+            and webull_chain.snapshot.received_at <= ctx.now):
+        # Ranking runs later on the same frozen scan. A background refresh can
+        # replace this book between the display read and the ranking read.
+        ctx.paper_option_chain_at_cutoff = (ctx.ticker, str(ctx.expiry), ctx.now, webull_chain)
     plan["symbol"] = ctx.ticker
     plan["rank_contracts"] = bool(is_security(ctx.ticker) and v3_enabled("SELECTION", True))
     if box:
@@ -299,14 +313,14 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         review = option_review(webull_chain, "Webull", ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                max_age=ctx.option_max_age, paused=ctx.paused)
         if not review["ready"] and (needs_market_checks() or ignition) and ctx.store:
-            alternate_chain, source = ctx.option_chain(ctx.expiry, provider="Tradytics")
+            alternate_chain, source = decision_chain("Tradytics")
             alternate = option_review(alternate_chain, source, ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                       max_age=ctx.option_max_age, paused=ctx.paused)
             if alternate["ready"]:
                 research_feed = alternate_chain
                 review = alternate
     elif needs_market_checks() or ignition:
-        chain, source = ctx.option_chain(ctx.expiry, provider="Tradytics") if ctx.expiry and ctx.store else (Feed(), "Tradytics")
+        chain, source = decision_chain("Tradytics") if ctx.expiry and ctx.store else (Feed(), "Tradytics")
         research_feed = chain
         review = option_review(chain, source, ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                max_age=ctx.option_max_age, paused=ctx.paused)
@@ -377,10 +391,10 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         plan["movement_v3"] = sig
         try:
             if v3_enabled("RECORD") and ctx.expiry and research_feed.snapshot and not quote_issues:
-                from option_quotes import fresh_option_rows
-                rows = fresh_option_rows(research_feed,ctx.ticker,ctx.expiry,ctx.now,max_age=ctx.option_max_age,paused=ctx.paused)
-                fields = ("contract","strike","type","expiry","updated_at","bid","ask","iv","delta","gamma","theta","vega")
-                plan["v3_quote_samples"] = [{k:r.get(k) for k in fields} for r in rows[:100]]
+                from option_quotes import observed_option_samples
+                plan["v3_quote_samples"] = observed_option_samples(
+                    research_feed, (review or {}).get("source"), ctx.ticker, ctx.expiry, ctx.now,
+                    max_age=ctx.option_max_age, paused=ctx.paused)
             if (not defer_contract and v3_enabled("SELECTION",True) and sig["side"] and sig["price"] and ctx.expiry and research_feed.snapshot
                     and not quote_issues and (v3_enabled("RECORD") or "IGNITION" in sig["state"])):
                 from v3_contract_track import comparison
@@ -392,19 +406,30 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
 
 def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     """An exact verified contract is required before an underlying setup can authorize a paper entry."""
+    from paper_engine import ACTIVE_BOOKS, BASELINE, ranking_capacity
+    track = track or BASELINE
+    attempts = getattr(ctx, "paper_rank_attempts", None)
+    trace = None
+    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and plan["status"] in ENTRY_STATES
+            and not ctx.preview and "gemini" not in plan):
+        from paper_rank_audit import RankAttempt
+        trace = RankAttempt(plan, plan.get("option_quote") or getattr(ctx, "paper_display_quote", None), ctx)
+        attempts[track] = trace
     if not plan.get("rank_contracts"):
+        if trace is not None:
+            trace.result.update(status="not ranked", gate="Contract ranking disabled")
         if is_security(ctx.ticker) and plan.get("structural_risk") and plan["status"] in ENTRY_STATES:
             return {**plan, "status":"WAIT","missing":["Enable contract comparison for stressed paper risk sizing."]}
         return plan
     from contract_recommendation import recommend
 
-    from paper_engine import BASELINE, ranking_capacity
-    track = track or BASELINE
     risk_clock = getattr(ctx, "paper_risk_clock", None)
     capacity, issue = (None, "Preview scenario") if ctx.preview else ranking_capacity(
         getattr(ctx, "journal", None), risk_clock or ctx.now, track)
     capacity_checked = risk_clock() if risk_clock else ctx.now
-    ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity)
+    if trace is not None:
+        trace.start(capacity_checked)
+    ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, **({"trace": trace} if trace is not None else {}))
     ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
                    capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())
     if capacity == 0 and ranking.get("status") in ("qualified", "developing"):
@@ -413,6 +438,8 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
         ranking.update(status="developing", reason=f"{issue}. Position size is provisional.")
     elif capacity == 0 and issue and ranking.get("reason") == "No verified remaining daily paper loss capacity.":
         ranking["reason"] = issue
+    if trace is not None:
+        trace.finish(ranking)
     plan = {**plan, "contract_recommendation": ranking}
     selected = ranking.get("selected")
     if selected:

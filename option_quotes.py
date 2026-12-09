@@ -68,6 +68,25 @@ def fresh_option_rows(feed, symbol, expiry, now, *, max_age=MAX_QUOTE_AGE, pause
             if quote_status(row, feed, now, max_age=max_age, paused=paused) == "Fresh quote"]
 
 
+def observed_option_samples(feed, source, symbol, expiry, now, *, max_age, paused):
+    """Journal only books that had arrived by this decision, with their original sizes."""
+    receipt = time_or_none(feed.snapshot.received_at) if feed.snapshot else None
+    if not receipt or receipt > now:
+        return []
+    rows = fresh_option_rows(feed, symbol, expiry, now, max_age=max_age, paused=paused)
+    fields = ("contract", "strike", "type", "expiry", "updated_at", "bid", "ask",
+              "bid_size", "ask_size", "multiplier", "delay_minutes", "iv", "delta", "gamma", "theta", "vega")
+    samples = []
+    for row in rows:
+        if time_or_none(row["updated_at"]) > receipt:
+            continue
+        samples.append({**{key: row.get(key) for key in fields}, "source": source,
+                        "received_at": receipt.isoformat(), "feed_delay_minutes": numeric(feed.snapshot.meta.get("delay_minutes"))})
+        if len(samples) == 100:
+            break
+    return samples
+
+
 def option_review(feed, source, symbol, expiry, spot, direction, now, *, max_age=MAX_QUOTE_AGE, paused=False):
     right = "call" if direction > 0 else "put"
     base = {"source": source, "expiry": expiry, "right": right if direction else None, "ready": False}
@@ -90,6 +109,11 @@ def option_review(feed, source, symbol, expiry, spot, direction, now, *, max_age
             status = "Waiting for contract IV or settlement details"
     return {**base, "contract": row["contract"], "strike": positive(row["strike"]),
             "bid": positive(row.get("bid")), "ask": positive(row.get("ask")), "spread": spread_fraction(row),
+            "bid_size": numeric(row.get("bid_size")), "ask_size": numeric(row.get("ask_size")),
+            "multiplier": numeric(row.get("multiplier")),
+            "received_at": feed.snapshot.received_at.isoformat() if feed.snapshot else None,
+            "delay_minutes": numeric(row.get("delay_minutes")),
+            "feed_delay_minutes": numeric(feed.snapshot.meta.get("delay_minutes")) if feed.snapshot else None,
             "iv": iv_value(row.get("iv")), "delta": numeric(row.get("delta")), "gamma": numeric(row.get("gamma")),
             "quote_at": row.get("updated_at"), "status": status, "ready": leg is not None}
 

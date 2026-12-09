@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from market_session import ET
+from paper_plan_history import PRICE_SOURCES, display_plans, historical_plan, observations_at
 from cash_pair import CASH_STATES
 from instrument_universe import FEATURES, OCC, is_security, root_matches
 from live_chain import occ_info
@@ -33,7 +34,7 @@ FLOW = {
     "Waiting for flow": "No completed Tradytics options-flow window yet.",
     "Paused": "Options-flow polling was paused.",
 }
-SOURCES = ("Schwab", "Webull", "Tradytics")
+SOURCES = PRICE_SOURCES
 STATUSES = {"WAIT", "AVOID", "GET READY", "ENTER LONG", "ENTER SHORT",
             "WAITING FOR KEY LEVEL", "APPROACHING KEY LEVEL", "REACTION DEVELOPING",
             "REVERSAL WATCH", "BREAKOUT WATCH", "LIQUIDITY TRAP WATCH", "PAPER CANDIDATE",
@@ -107,6 +108,7 @@ REASONS = {
     "extended from the level": "Entry extended from zone or stop",
     "lost the trigger": "Trigger or structural stop invalidated",
     "synchronized completed directional": "Selected price/flow confirmation window not satisfied",
+    "directional momentum and breakout participation": "Opening fallback needs two closes, momentum and breakout participation when applicable",
     "opening exception": "Opening fallback requires two closes, observed footprint and momentum",
     "opposes the reaction": "Observed footprint opposes the setup",
     "breakout needs participation": "Breakout participation missing",
@@ -114,6 +116,7 @@ REASONS = {
     "exact-expiry": "Executable exact-expiry quote required",
     "contract": "Contract selection, liquidity or executable quantity gate",
     "reward/risk": "Insufficient reward/risk or premium review required",
+    "both price-path models estimate negative expectancy": "Both price-path models have negative upper expectancy bounds",
     "price-path": "Price-path forecast gate",
     "negative realized": "Historical net expectancy gate",
     "differ materially": "Probability models disagree",
@@ -200,6 +203,41 @@ def _diagnostics(plan):
             state=_choice(row.get("status"), {"fresh","late","stale","missing","delayed","disabled","quota_blocked","error","mismatched"}),
             confirmation=_choice(row.get("confirmation"), {"confirmed","contrary","mixed","below_floor","missing_bins","not_evaluated","no_direction","floor_unavailable"}))
     return feeds
+
+
+def _opening_diagnostics(kli, plan, source, now):
+    from kli_engine import MODES, opening_fallback_window
+    from market_session import rth_bounds
+    from v3_provenance import display_plan
+
+    raw = kli.get("opening_diagnostics")
+    if (not isinstance(raw, dict) or type(raw.get("version")) is not int or raw["version"] != 1
+            or not now or time_or_none(kli.get("scan_at")) != now
+            or kli.get("symbol") not in ("SPX", "SPY", "QQQ") or kli["symbol"] != plan.get("symbol")
+            or source not in SOURCES or source != kli.get("source") or source != plan.get("source")
+            or display_plan(kli) or display_plan(plan)):
+        return None
+    day = now.astimezone(ET).date()
+    if kli.get("session") != str(day) or not opening_fallback_window(now, rth_bounds(day)):
+        return None
+    stage = _choice(raw.get("stage"), {"cash_inputs", "looking_for_reaction", "reaction_matched", "confirmation_evaluated"})
+    if not stage:
+        return None
+    evidence = {"version": 1, "stage": stage}
+    if stage == "confirmation_evaluated":
+        direction = ("missing", "flat", "aligned", "opposing")
+        evidence.update(flow_5m=_choice(raw.get("flow_5m"), direction),
+                        net_5m=numeric(raw.get("net_5m")), flow_floor=numeric(raw.get("flow_floor")),
+                        standard_mode=_choice(raw.get("standard_mode"), MODES))
+        for key, parse in (("net_1m", numeric), ("flow_1m", lambda value: _choice(value, direction))):
+            values = raw.get(key)
+            if isinstance(values, list) and len(values) == 3:
+                evidence[key] = [parse(v) for v in values]
+        for key in ("standard_confirmed", "all_flow_missing", "no_flow_exception_available", "two_closes_held",
+                    "directional_momentum", "breakout_participation", "price_only_confirmed", "footprint_confirmed",
+                    "fallback_confirmed"):
+            evidence[key] = raw.get(key) if type(raw.get(key)) is bool else None
+    return evidence
 
 
 FUTURE_PRICE = {"Aligned completed candles", "Waiting for two matching completed futures candles",
@@ -292,7 +330,7 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
         if root in ("ES", "MES"):
             independent[root] = {"state": record["status"], "confirmed_minutes": record["confirmed_minutes"],
                                  "received_at": _stamp(record["received_at"]), "latest_close": _stamp(record["latest_close"])}
-    return {"target_room_review": (plan or {}).get("target_room_review"), "stages": stage_data, "independent_footprints": independent, "phase": phase if phase in WAITING else "scan_error",
+    result = {"target_room_review": (plan or {}).get("target_room_review"), "stages": stage_data, "independent_footprints": independent, "phase": phase if phase in WAITING else "scan_error",
             "queued_at": {f: _stamp((kli or {}).get("observed_at") if f == "kli" else now) for f in refs},
             "bar_at": _stamp((kli or {}).get("bar_at")),
             "observed_bar": {k: numeric(v) for k,v in ((kli or {}).get("ohlcv") or {}).items()
@@ -311,6 +349,11 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
             "early_reasons": _reasons(modes, ("reasons",)) if evaluated else [],
             "kli_reasons": _reasons(kli, ("paper_suppression","reasons", "missing")),
             "original_early_error": early_error, "kli_error": kli_error}
+    if phase == "evaluated" and not kli_error and kli and kli.get("opening_diagnostics"):
+        opening = _opening_diagnostics(kli, plan, source, now)
+        if opening:
+            result["kli_opening_diagnostics"] = opening
+    return result
 
 
 def save(journal, rows):
@@ -323,11 +366,21 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            attempts = payload.get("_paper_rank_attempts")
+            if attempts:
+                payload = {k: v for k, v in payload.items() if k != "_paper_rank_attempts"}
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":
                 from paper_evidence import EVENT
-                journal._insert(db, f"{EVENT}:{symbol}:{ts}", symbol, EVENT, str(at.astimezone(ET).date()), at, payload)
+                from paper_rank_audit import KIND as RANK_ATTEMPT
+                session = str(at.astimezone(ET).date())
+                ident = f"{EVENT}:{symbol}:{ts}"
+                audit_id = f"{RANK_ATTEMPT}:{symbol}:{ts}"
+                event = {**payload, "rank_attempt_id": audit_id} if attempts else payload
+                if journal._insert(db, ident, symbol, EVENT, session, at, event) and attempts:
+                    journal._insert(db, audit_id, symbol, RANK_ATTEMPT, session, at,
+                                    {"scan_id": ident, "attempts": attempts})
             for family, ident in (payload.get("refs") or {}).items():
                 if family in TRACKS:
                     reserved = time_or_none((payload.get("queued_at") or {}).get(family)) or at
@@ -418,68 +471,36 @@ def _permissions(journal, symbol, now):
             **{k:_stamp(row.get(k)) for k in ("last_success_at","checked_at","valid_until","next_attempt_at")}}
 
 
-def _published(row, symbol, session):
-    """Check the stored, validated leg representation against its point-in-time input."""
-    from gemini_advisor import FLOW_CHOICES, LEGS, leg_setups
-
-    state, updated, raw, answer = row
-    if state != "ready" or not answer:
-        return None
-    try:
-        data = json.loads(raw)
-        result = json.loads(answer)
-        legs = result.get("legs", result)
-        anchor = time_or_none(data.get("as_of"))
-        if (data.get("symbol") != symbol or data.get("session") != session
-                or data.get("source") not in SOURCES
-                or not anchor or anchor.timestamp() > updated or anchor.astimezone(ET).date().isoformat() != session
-                or not isinstance(legs, dict) or set(legs) != set(LEGS)):
-            return None
-        for name, side in LEGS.items():
-            leg = legs[name]
-            if (not isinstance(leg, dict) or leg.get("flow") not in FLOW_CHOICES
-                    or not isinstance(leg.get("reason"),str) or not leg["reason"].strip()
-                    or "hold_minutes" in leg and leg["hold_minutes"] not in (5,10,15)):
-                return None
-            keys = ("invalidation","trigger","target")
-            if leg.get("setup") == "Wait" and all(key not in leg and key+"_label" not in leg for key in keys):
-                continue
-            if leg.get("setup") not in leg_setups(name) or leg.get("setup") == "Wait":
-                return None
-            prices = [numeric(leg.get(key)) for key in keys]
-            if (any(p is None or p <= 0 or p != numeric(data["levels"].get(leg.get(k+"_label"))) for p,k in zip(prices,keys))
-                    or (prices[1]-prices[0])*side <= 0 or (prices[2]-prices[1])*side <= 0):
-                return None
-        return data["source"]
-    except (AttributeError, TypeError, KeyError, ValueError):
-        return None
-
-
 def _publication(journal, symbol, now, source):
     session = str(now.astimezone(ET).date())
-    result = {"state":"no job observed","updated_at":None,"last_published_at":None,"gate":None,"gate_at":None,
-              "published_source":None,"matches_current_cash_source":None}
-    gates = journal.records(symbol, "abc_plan_gate", scope=session, limit=1)
+    result = {"state":"no job observed","updated_at":None,"attempt_created_at":None,"attempt_deadline":None,"last_published_at":None,"gate":None,"gate_at":None,
+              "published_source":None,"matches_current_cash_source":None, "attempt_revision": None,
+              "published_revision": None, "published_session": None, "historical": None, "legs": {}}
+    with journal.connection() as db:
+        gates = observations_at(db, journal.sql, symbol, "abc_plan_gate", session, now, 1)
     if gates and (at := time_or_none(gates[0]["origin"])) and at <= now:
         result["gate_at"] = _stamp(at)
         result["gate"] = next(iter(_reasons(gates[0]["payload"],("reason",))),"Plan gate unclassified")
     try:
         with journal.connection() as db:
-            stmt = "SELECT state,updated,input,result FROM qd_gemini_job WHERE kind='plan' AND symbol=? AND session=? AND updated<=?"
-            args = (symbol,session,now.timestamp())
-            recent = db.execute(journal.sql(stmt+" ORDER BY created DESC,id DESC LIMIT 1"),args).fetchone()
-            published = db.execute(journal.sql(stmt+" AND state='ready' AND result IS NOT NULL ORDER BY updated DESC LIMIT 1"),args).fetchone()
+            attempt, published = display_plans(db, journal.sql, symbol, session, now)
     except DB_ERRORS:
         return {**result,"state":"job table unavailable"}
-    if recent:
-        result["state"] = {"ready":"published" if _published(recent,symbol,session) else "unverified",
-                           "working":"processing","queued":"queued","retry":"retry pending","failed":"failed",
-                           "expired":"expired","superseded":"superseded"}.get(recent[0],"unverified")
-        result["updated_at"] = _stamp(datetime.fromtimestamp(recent[1],timezone.utc))
-    if published and (published_source := _published(published,symbol,session)):
-        result["published_source"] = published_source
-        result["matches_current_cash_source"] = source == published_source if source else None
-        result["last_published_at"] = _stamp(datetime.fromtimestamp(published[1],timezone.utc))
+    if attempt:
+        result["state"] = {"ready":"published", "working":"processing", "queued":"queued", "retry":"retry pending",
+                           "unknown at cutoff":"unknown at cutoff", "deadline elapsed":"deadline elapsed", "failed":"failed", "expired":"expired", "superseded":"superseded"}.get(attempt["state"],"unverified")
+        stamp_key = {"unknown at cutoff": "attempt_created_at", "deadline elapsed": "attempt_deadline"}.get(attempt["state"], "updated_at")
+        result[stamp_key] = _stamp(attempt["at"])
+        result["attempt_revision"] = attempt["revision"]
+    if published:
+        data = published["input"]
+        result.update(published_source=data["source"], published_session=data["session"],
+                      published_revision=data.get("revision", 1), last_published_at=_stamp(published["at"]),
+                      matches_current_cash_source=source == data["source"] if source else None,
+                      historical=historical_plan(attempt, published, now, source))
+        # Keep the public worker evidence limited to validated setups and numeric levels.
+        result["legs"] = {name: {key: leg[key] for key in ("setup", "invalidation", "trigger", "target") if key in leg}
+                          for name, leg in published["legs"].items()}
     return result
 
 
@@ -524,7 +545,7 @@ def worker_status(journal, symbol, now):
                                       "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints")},
             "target_room_review": public_review(p.get("target_room_review"), now, permission),
             "at":_stamp(at), "recent":recent, "families":families, "permissions":permission,
-            "abc":_publication(journal,symbol,now,p.get("source"))}
+            "abc":_publication(journal, symbol, now, p.get("source") if recent and at.astimezone(ET).date() == now.astimezone(ET).date() else None)}
 
 
 def panel(ctx):
@@ -605,8 +626,20 @@ def render_status(data):
             st.caption(f"Latest reservation {et_time(last['queued_at'])} · {last['phase']}" + (f" · {last['blocker']}" if last.get("blocker") else "")
                        + (f" · {last['contract']} at {last['entry_ask']:.2f} · {et_time(last['opened_at'])}" if last.get("contract") else ""))
     abc = data["abc"]
-    st.write(f"**A/B/C publication** · {abc['state']} · {et_time(abc['updated_at'])}")
-    matches = abc["matches_current_cash_source"]
-    routing = (" · current cash source matches" if matches else " · current cash source differs") if matches is not None else ""
-    st.caption(f"Last published {et_time(abc['last_published_at'])} · {abc['published_source'] or 'unverified source'}{routing}." + (f" Latest gate {et_time(abc['gate_at'])} · {abc['gate']}." if abc["gate"] else ""))
+    rev = f" · v{abc['attempt_revision']}" if abc["attempt_revision"] is not None else ""
+    when = f"created {et_time(abc['attempt_created_at'])}" if abc["attempt_created_at"] else et_time(abc["attempt_deadline"] or abc["updated_at"])
+    st.write(f"**Latest A/B/C attempt**{rev} · {abc['state']} · {when}")
+    if abc["last_published_at"]:
+        label = "Historical A/B/C plan" if abc["historical"] else "Published A/B/C plan"
+        st.write(f"**{label}** · {abc['published_session']} · v{abc['published_revision']} · "
+                 f"{et_time(abc['last_published_at'])} · {abc['published_source']}")
+        if abc["matches_current_cash_source"] is False:
+            st.caption("The current cash scan uses a different source.")
+        elif abc["matches_current_cash_source"] is None:
+            st.caption("Current cash source unverified.")
+        st.dataframe([{"Scenario": name, "Setup": leg["setup"], "Trigger": leg.get("trigger"),
+                       "Invalidation": leg.get("invalidation"), "Target": leg.get("target")}
+                      for name, leg in abc["legs"].items()], hide_index=True, width="stretch")
+    if abc["gate"]:
+        st.caption(f"Latest planning check · {et_time(abc['gate_at'])} · {abc['gate']}")
     st.caption("Plan publication and qualified candidates are not fills. Fill status comes from the matching paper ledger entry.")

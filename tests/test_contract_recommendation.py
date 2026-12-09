@@ -40,7 +40,7 @@ def inputs(monkeypatch):
     dates=[{"symbol":"SPY","expiry":(ctx.session+timedelta(days=d)).isoformat()} for d in dtes]
     listing=Feed(Snapshot(dates,{"symbol":"SPY"},NOW))
     monkeypatch.setattr(engine,"contract_expirations",lambda ctx:listing)
-    def get_chain(c,exp,right,*,broker_only=False):
+    def get_chain(c,exp,right,*,broker_only=False,observe=None):
         assert broker_only
         return quote_feed((datetime.fromisoformat(exp).date()-ctx.session).days,c,right),"Webull"
     monkeypatch.setattr(engine,"contract_chain",get_chain)
@@ -199,3 +199,110 @@ def test_complete_primary_with_invalid_receipts_uses_secondary(inputs, monkeypat
     assert result["selected"]["source"] == "Schwab"
     assert all(r["reason"] == "Quote timestamp follows its receipt."
                for r in result["candidates"] if r["source"] == "Webull")
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("eligible secondary", "Schwab"), ("eligible primary", "Webull"),
+    ("stale secondary", None), ("secondary arrived late", None), ("both rejected", None),
+    ("other ticker", None), ("dashboard", None), ("A/B/C", None), ("history only", None),
+])
+def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch, case, expected):
+    ctx, _ = inputs
+    ctx.paper_risk_clock = None if case == "dashboard" else lambda: NOW
+    ctx.monitor_features = ("monitor", "history") if case == "history only" else ("monitor", "paper")
+    ctx.ticker = "AAPL" if case == "other ticker" else "SPY"
+    plan = {**PLAN, "tp1":101.4, "structural_risk":True}
+    if case == "A/B/C":
+        plan["gemini"] = {"plan_id":"comparison"}
+    expiry = NOW.date().isoformat()
+    listing = Feed(Snapshot([{"symbol":ctx.ticker, "expiry":expiry}], {"symbol":ctx.ticker}, NOW))
+    monkeypatch.setattr(engine, "contract_expirations", lambda _: listing)
+    code = f"{ctx.ticker}261124C00099000"
+    def chain(source):
+        secondary = source == "Schwab"
+        narrow = (case != "both rejected" and secondary) or (case == "eligible primary" and not secondary)
+        bid, ask = (1.00, 1.02) if narrow else (.95, 1.07)
+        market = NOW - timedelta(seconds=40) if secondary and case == "stale secondary" else NOW
+        receipt = NOW + timedelta(seconds=1) if secondary and case == "secondary arrived late" else NOW
+        row = dict(contract=code, symbol=ctx.ticker, type="call", strike=99., expiry=expiry,
+                   multiplier=100, standard=True, bid=bid, ask=ask, bid_size=3, ask_size=2, iv=.24,
+                   updated_at=market.isoformat(), delay_minutes=0)
+        return Feed(Snapshot([row], {"symbol":ctx.ticker, "expiry":expiry, "source":source, "delay_minutes":0}, receipt))
+    monkeypatch.setattr(engine, "contract_chain", lambda *args, **kwargs: (chain("Webull"), "Webull"))
+    ctx.schwab_store = SimpleNamespace(get=lambda *args, **kwargs: chain("Schwab"))
+    result = engine.recommend(ctx, plan, {}, remaining_loss=1000.)
+    item, = result["candidates"]
+    assert item["contract"] == code
+    assert (result["selected"] or {}).get("source") == expected
+    assert not result["alternatives"]
+    if expected:
+        assert item["risk_reward"] == pytest.approx(1.587, abs=.001)
+        assert item["ask"] == 1.02 and item["fee_per_side"] == .65
+        assert item["quantity"] <= item["ask_size"] == 2
+        primary, secondary = result["diagnostics"]["listings"]
+        if expected == "Schwab":
+            assert primary["rejected"] == {"Target reward is below 1.35 times stressed stop loss after costs.":1}
+            assert secondary["eligible"] == 1 and not result["diagnostics"]["rejected"]
+        else:
+            assert primary["eligible"] == 1 and secondary["returned"] == 0
+    else:
+        assert item["risk_reward"] == pytest.approx(1.283, abs=.001)
+        assert result["reason"] == "Target reward is below 1.35 times stressed stop loss after costs."
+
+
+@pytest.mark.parametrize("clock_case", ["repricing elapsed", "time before ranking", "cash expires", "all options expire"])
+def test_paper_ranks_only_books_still_live_at_completion(inputs, monkeypatch, clock_case):
+    ctx, chain = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW + timedelta(seconds=2 if clock_case != "repricing elapsed" else 0)
+    initial = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    winner = initial["selected"]["contract"]
+    assert initial["alternatives"]
+    if clock_case == "cash expires":
+        ctx.chart_quote["at"] = NOW - timedelta(seconds=28)
+
+    def aging_chain(c, expiry, right, **kwargs):
+        feed, venue = chain(c, expiry, right, **kwargs)
+        for row in feed.rows:
+            if row["contract"] == winner or clock_case == "all options expire":
+                row["updated_at"] = (NOW-timedelta(seconds=28)).isoformat()
+        return feed, venue
+
+    elapsed = iter([100, 102 if clock_case == "repricing elapsed" else 100])
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: next(elapsed)))
+    monkeypatch.setattr(engine, "contract_chain", aging_chain)
+    ranked = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    if clock_case in ("cash expires", "all options expire"):
+        expected = engine.CASH_EXPIRED_DURING_RANK if clock_case == "cash expires" else engine.EXPIRED_DURING_RANK
+        assert ranked["selected"] is None and ranked["reason"] == expected
+        assert all(not row["eligible"] for row in ranked["candidates"])
+    else:
+        assert ranked["status"] == "qualified"
+        assert ranked["selected"]["contract"] == initial["alternatives"][0]["contract"] != winner
+        assert ranked["selected"]["quote_at"] == NOW.isoformat()
+        assert all(row["quote_at"] == NOW.isoformat() for row in ranked["alternatives"])
+        skipped = next(row for row in ranked["candidates"] if row["contract"] == winner)
+        assert not skipped["eligible"] and skipped["reason"] == engine.EXPIRED_DURING_RANK
+
+
+@pytest.mark.parametrize("secondary_age, elapsed, expected", [(0, 1, "Schwab"), (0, 0, "Webull"), (29, 1, None)])
+def test_same_series_primary_ageout_preserves_venue_priority(inputs, monkeypatch, secondary_age, elapsed, expected):
+    ctx, _ = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW + timedelta(seconds=elapsed)
+    expiry = NOW.date().isoformat()
+    listing = Feed(Snapshot([{"symbol":"SPY", "expiry":expiry}], {"symbol":"SPY"}, NOW))
+    monkeypatch.setattr(engine, "contract_expirations", lambda _: listing)
+    def book(source, age):
+        base = quote_feed(0, ctx, "call", source=source)
+        row = dict(base.rows[0], updated_at=(NOW-timedelta(seconds=age)).isoformat())
+        return Feed(Snapshot([row], base.snapshot.meta, NOW))
+    monkeypatch.setattr(engine, "contract_chain", lambda *a, **kw: (book("Webull", 29), "Webull"))
+    ctx.schwab_store = SimpleNamespace(get=lambda *a, **kw: book("Schwab", secondary_age))
+    rated = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    row, = rated["candidates"]
+    assert row["contract"] == "SPY261124C00099000"
+    assert (rated["selected"] or {}).get("source") == expected
+    assert not rated["alternatives"]
+    if expected == "Schwab":
+        assert rated["diagnostics"]["listings"][0]["rejected"] == {engine.EXPIRED_DURING_RANK:1}

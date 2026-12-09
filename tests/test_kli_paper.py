@@ -127,7 +127,7 @@ def test_pause_blocks_new_kli_intents_while_open_stop_still_executes(tmp_path, m
     mark=2.30
     monkeypatch.setattr(pe,"Desk",lambda *a,**k:SimpleNamespace(now=now,chart_quote={"at":now,"price":spot}))
     monkeypatch.setattr(pe,"read_price",lambda _:{"bars_usable":False,"candles":[]})
-    monkeypatch.setattr(pe,"executable_quotes",lambda w,s,codes,clock:{
+    monkeypatch.setattr(pe,"snapshot_quotes",lambda w,codes,clock:{
         c:dict(bid=mark,ask=2.40,at=now,ask_size=2,bid_size=2) for c in codes})
     worker=pe.PaperWorker(book,None,None,lambda:now)
     worker.poll()

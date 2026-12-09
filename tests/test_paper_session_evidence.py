@@ -19,6 +19,63 @@ from tradytics_feed import Feed, FeedError, Snapshot
 MINUTE = timedelta(minutes=1)
 
 
+def test_scan_keeps_exact_displayed_quote_depth_without_implying_selection():
+    from option_quotes import option_review
+    from paper_evidence import stages
+
+    receipt = QUOTE_TIME + timedelta(seconds=2)
+    sample = dict(chain_feed().rows[0], bid_size=6, ask_size=2, delay_minutes=None)
+    feed = Feed(Snapshot([sample], {"symbol":"SPX", "delay_minutes":0}, receipt))
+    quote = option_review(feed, "Schwab", "SPX", EXP, 7000., 1, receipt)
+    plan = {"option_quote":quote}
+    stage = stages(plan, "SPX", receipt)
+    assert stage["contract"] == "SPXW261127C07000000" and stage["selected"] is False
+    assert stage["quote_within_window"] and stage["quote_book"] == {
+        "bid":12.1, "ask":12.25, "bid_size":6, "ask_size":2, "multiplier":100,
+        "received_at":receipt.isoformat(), "delay_minutes":None, "feed_delay_minutes":0}
+    assert not stages(plan, "SPX", receipt+MINUTE)["quote_within_window"]
+    assert stages(plan, "SPY", receipt)["quote_book"] is None
+
+    # Never repair a sparse selected quote using the unrelated displayed book.
+    plan["contract_recommendation"] = {"selected":{
+        "contract":"SPXW261127C07005000", "source":"Webull", "bid":1.5, "ask":1.6, "quote_at":QUOTE_TIME.isoformat()}}
+    ranked = stages(plan, "SPX", receipt)
+    assert ranked["quote_book"]["ask"] == 1.6
+    assert ranked["quote_book"]["ask_size"] is None and ranked["quote_book"]["received_at"] is None
+
+    for observation in (quote, plan["contract_recommendation"]["selected"]):
+        for received in (QUOTE_TIME-MINUTE, receipt+MINUTE):
+            observation["received_at"] = received.isoformat()
+            audited = stages({"option_quote":quote} if observation is quote else plan, "SPX", receipt)
+            assert audited["quote_book"] is None and audited["quote_received_at"] == received.isoformat()
+
+
+def test_scan_explains_model_veto_and_opening_fallback_without_footprint():
+    result = summary("evaluated", evaluated=True, early={
+        "blocks":["Both price-path models estimate negative expectancy after the modeled cost."]},
+        kli={"reasons":["Tradytics flow unavailable. Opening exception needs two completed closes holding the level, "
+                        "directional momentum and breakout participation."]})
+    assert result["original_reasons"] == ["Both price-path models have negative upper expectancy bounds"]
+    assert "footprint" not in result["kli_reasons"][0].lower()
+    assert "two closes" in result["kli_reasons"][0]
+
+
+def test_research_quote_samples_keep_missing_depth_and_enforce_receipt_clock():
+    from option_quotes import observed_option_samples
+
+    sample = dict(chain_feed().rows[0], bid_size=None, ask_size=4)
+    now = QUOTE_TIME + timedelta(seconds=2)
+    def samples(received, market):
+        feed = Feed(Snapshot([dict(sample, updated_at=market.isoformat())],
+                             {"symbol":"SPX", "delay_minutes":0}, received))
+        return observed_option_samples(feed, "Schwab", "SPX", EXP, now, max_age=30, paused=False)
+    book, = samples(now, QUOTE_TIME)
+    assert (book["source"], book["bid_size"], book["ask_size"]) == ("Schwab", None, 4)
+    assert book["received_at"] == now.isoformat() and book["updated_at"] == QUOTE_TIME.isoformat()
+    assert samples(now+MINUTE, QUOTE_TIME) == []
+    assert samples(QUOTE_TIME, now) == []
+
+
 @pytest.mark.parametrize("age,receipt", [(65, 0), (30, 0), (1, 1)])
 def test_stale_or_future_primary_falls_through_to_verified_broker(age, receipt):
     secondary = chain_feed()

@@ -1,5 +1,5 @@
 """Paper execution over confirmed Quant Desk journal entries."""
-from instrument_universe import FEATURES, is_security
+from instrument_universe import DEFAULT_MONITORED, FEATURES, is_security
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -10,6 +10,7 @@ import sqlite3
 import psycopg
 
 from adaptive_exits import POLICY
+from cash_pair import CASH_SOURCES, CASH_STATES, error_code, feed_issue
 from data_utils import DataError, reported_delay
 from target_room_ai import required_room
 from entry_score import MIN_ENTRY_SCORE
@@ -22,7 +23,7 @@ from option_quotes import fresh_option_rows, spread_fraction
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
 from structural_risk import BUDGETS, discretionary, paper_budget, pivots
 from terminal_data import chart_buckets
-from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none
+from terminal_data import first_listed_dte, listed_dtes, numeric, positive, quote_row, time_or_none
 from terminal_views import Desk, read_price
 
 UTC = timezone.utc
@@ -348,7 +349,7 @@ def snapshot_quotes(webull, codes, get_now=clock):
             bid_size = numeric(row.get("bid_size"))
             ask = positive(row.get("ask"))
             if bid and (bid_size is None or bid_size >= 1) and (ask is None or ask >= bid):
-                result[code] = {"at": at, "bid": bid, "ask": ask,
+                result[code] = {"at": at, "received_at": now, "bid": bid, "ask": ask,
                                 "bid_size": bid_size, "ask_size": numeric(row.get("ask_size"))}
         for code in duplicates:
             result.pop(code, None)
@@ -376,7 +377,8 @@ def executable_quotes(webull, schwab, codes, get_now, *, accept=None):
                 size = numeric(row.get("bid_size"))
                 if (code in group and at and 0 <= (get_now()-at).total_seconds() <= QUOTE_AGE
                         and bid and (ask is None or ask >= bid) and (size is None or size >= 1)):
-                    quote = {**row, "at":at, "source":"Schwab"}
+                    quote = {**row, "at":at, "source":"Schwab",
+                             "received_at":time_or_none(getattr(feed.snapshot, "received_at", None))}
                     if accept is None or accept(quote):
                         found[code] = quote
     return found
@@ -384,6 +386,56 @@ def executable_quotes(webull, schwab, codes, get_now, *, accept=None):
 
 def skip(trade, reason):
     trade.update(state="SKIPPED", reason=reason)
+
+
+def fill_cash_evidence(ctx, symbol, source, quote, earliest, gate):
+    """Summarize the snapshot already consumed by chart_quote. Never poll a feed here."""
+    cached = getattr(ctx, "__dict__", {})
+    route = getattr(ctx, "price_provider", source)
+    feed = None
+    raw_at = None
+    max_age = None
+    source_issue = None
+    if route == "Schwab":
+        feed = cached.get("schwab_quote")
+        raw_at = feed.obj.get("price_at") if feed else None
+        state = cached.get("schwab_quote_state")
+        if state in CASH_STATES and state != "FRESH QUOTE":
+            source_issue = "STALE" if state == "AGED" else state
+    elif route == "Webull":
+        feed = (cached.get("webull_prices") or {}).get("quote")
+        raw_at = (cached.get("webull_quality") or {}).get("price_time_utc")
+        settings = getattr(cached.get("webull_store"), "settings", None)
+        max_age = numeric(getattr(settings, "quote_max_age", None))
+    elif route == "Tradytics":
+        feed = cached.get("_quote_feed")
+        row = quote_row(feed, symbol) if feed else {}
+        raw_at = row.get("price_at") or row.get("time")
+        max_age = 120  # Current regular-session cash quote limit in price_quote_issues.
+        if (numeric(row.get("delay_minutes")) or 0) > 0:
+            source_issue = "DELAYED"
+        elif row.get("stale") is True:
+            source_issue = "STALE"
+    market_at = time_or_none((quote or {}).get("at") or raw_at)
+    received = time_or_none(feed.snapshot.received_at) if feed and feed.snapshot else None
+    issue = None
+    if feed is not None:
+        issue = error_code(feed) or feed_issue(feed, symbol, ctx.now, route, market_at)
+    if not issue and not quote and feed is not None:
+        if source_issue:
+            issue = source_issue
+        elif market_at is None:
+            issue = "NO QUOTE"
+        elif max_age is not None and (ctx.now - market_at).total_seconds() > max_age:
+            issue = "STALE"
+        else:
+            issue = "UNVERIFIED"
+    return {"checked_at": stamp(ctx.now), "required_from": stamp(earliest), "gate": gate,
+            "expected_source": source if source in CASH_SOURCES else None,
+            "cash_route": route if route in CASH_SOURCES else None,
+            "market_at": stamp(market_at) if market_at else None, "received_at": stamp(received) if received else None,
+            "chart_price": positive((quote or {}).get("price")) if gate != "source_mismatch" else None,
+            "feed_issue": issue}
 
 
 def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=MAX_DEBIT, available_contracts=2):
@@ -407,13 +459,23 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             return skip(trade, "Opening broker-confirmation entry window elapsed")
     quote = ctx.chart_quote
     source = plan.get("source") or "Tradytics"
+    earliest_cash = max(alert, time_or_none(plan.get("quote_at")) or alert)
+    scoped = symbol in DEFAULT_MONITORED and trade.get("track", BASELINE) in ACTIVE_BOOKS
+    cash_gate = "passed"
     if (getattr(ctx,"ticker",symbol) != symbol or getattr(ctx,"price_provider",source) != source
             or quote and quote.get("source",source) != source):
-        trade["reason"] = "Waiting for the originating ticker and cash price provider"
-        return
-    if (not quote or not 0 <= (now - quote["at"]).total_seconds() <= 45
-            or quote["at"] < max(alert, time_or_none(plan.get("quote_at")) or alert)):
-        trade["reason"] = "Waiting for current underlying price"
+        cash_gate = "source_mismatch"
+    elif not quote:
+        cash_gate = "no_verified_quote"
+    elif not 0 <= (now - quote["at"]).total_seconds() <= 45:
+        cash_gate = "outside_age_window"
+    elif quote["at"] < earliest_cash:
+        cash_gate = "before_required_time"
+    if scoped:
+        trade["last_fill_cash"] = fill_cash_evidence(ctx, symbol, source, quote, earliest_cash, cash_gate)
+    if cash_gate != "passed":
+        trade["reason"] = ("Waiting for the originating ticker and cash price provider" if cash_gate == "source_mismatch"
+                           else "Waiting for current underlying price")
         return
     side, spot = plan["direction"], quote["price"]
     if (side * (spot - plan["trigger"]) <= 0 or side * (spot - plan["stop"]) <= 0
@@ -431,7 +493,40 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return skip(trade, issue)
     expiry = selected["expiry"]
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
-    row = executable_quotes(webull, getattr(ctx,"schwab_store",None), [spec.code], get_now).get(spec.code)
+    earliest = max(alert, time_or_none(ranking["origin"]))
+    capacity = abs(DAILY_STOP) if remaining_risk is None else remaining_risk
+    limit = paper_budget()
+    try_alternate = scoped
+    fill_terms = None
+
+    def entry_quote_fits(row):
+        nonlocal fill_terms
+        if not row.get("ask") or row["at"] < earliest:
+            return False
+        if try_alternate and row.get("source") == "Schwab":
+            received = row.get("received_at")
+            if received is None or not row["at"] <= received <= get_now():
+                return False
+        if row["ask"] > selected["ask"]:
+            trade["reason"] = "Executable ask exceeds the ranked entry limit"
+            return False
+        spread = spread_fraction(row)
+        if spread is None or spread > .20:
+            trade["reason"] = "Executable spread exceeds the 20% maximum"
+            return False
+        # Widening since selection reduces the stressed exit bid at this broker.
+        extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
+        per = selected["risk_per_contract"] + extra*.75*spec.multiplier
+        qty = min(available_contracts, new_fill_quantity({**selected, "risk_per_contract":per}, row,
+                  min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
+        if qty < 1:
+            trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
+            return False
+        fill_terms = (qty, spread, per)
+        return True
+
+    row = executable_quotes(webull, getattr(ctx, "schwab_store", None), [spec.code], get_now,
+                            accept=entry_quote_fits if try_alternate else None).get(spec.code)
     filled_at = get_now()
     if plan.get("opening_fallback") and not opening_fallback_window(filled_at, bounds):
         return skip(trade, "Opening broker-confirmation entry window elapsed during lookup")
@@ -441,32 +536,20 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return skip(trade, "Ranked contract expired during executable quote verification")
     if not quote["at"] <= filled_at < min(alert + timedelta(seconds=ENTRY_WINDOW), deadline):
         return skip(trade, "Entry window elapsed during lookup")
-    if ((filled_at-quote["at"]).total_seconds() > 45 or not row or not row.get("ask")
-            or row["at"] < max(alert, time_or_none(ranking["origin"]))
+    if ((filled_at-quote["at"]).total_seconds() > 45 or not row
             or not 0 <= (filled_at-row["at"]).total_seconds() <= QUOTE_AGE):
         return
-    if row["ask"] > selected["ask"]:
-        trade["reason"] = "Executable ask exceeds the ranked entry limit"
+    if not try_alternate and not entry_quote_fits(row):
         return
-    spread = spread_fraction(row)
-    if spread is None or spread > .20:
-        trade["reason"] = "Executable spread exceeds the 20% maximum"
-        return
-    capacity = abs(DAILY_STOP) if remaining_risk is None else remaining_risk
-    limit = paper_budget()
-    # A wider post-alert spread reduces the executable stressed exit bid.
-    extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
-    per = selected["risk_per_contract"] + extra*.75*spec.multiplier
-    qty = min(available_contracts, new_fill_quantity({**selected,"risk_per_contract":per}, row,
-                                                     min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
-    if qty < 1:
-        trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
-        return
+    qty, spread, per = fill_terms
     trade.update(state="OPEN", reason="Tracking Trade Plan", qty=qty, remaining=qty,
                  fast=fast, dte=(datetime.fromisoformat(expiry).date() - day).days,
                  contract=spec.code, expiry=expiry, strike=spec.strike, spot=spot, spread=spread,
                  multiplier=spec.multiplier, cost=round((row["ask"]*spec.multiplier+FEE)*qty, 2), entry_ask=row["ask"], opened=stamp(filled_at),
-                 entry_quote_at=stamp(row["at"]), next_bar=stamp(ceil_minute(filled_at)),
+                 entry_quote_at=stamp(row["at"]), entry_quote_source=row.get("source", "Webull"),
+                 entry_quote_received_at=stamp(row["received_at"]) if row.get("received_at") else None,
+                 entry_bid=row["bid"], entry_bid_size=row.get("bid_size"), entry_ask_size=row.get("ask_size"),
+                 next_bar=stamp(ceil_minute(filled_at)),
                  mark_bid=row["bid"], mark_at=stamp(row["at"]), deadline=stamp(deadline),
                  last_trade_at=stamp(min(spec.last_trade, spec.expires)), current_stop=plan["stop"],
                  risk_limit=limit, exit_status="HOLD", stop_history=[], estimated_risk=qty*per,

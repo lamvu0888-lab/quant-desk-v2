@@ -1,5 +1,5 @@
 """Point-in-time comparisons for long, standard listed options. No order or journal writes."""
-from instrument_universe import is_security
+from instrument_universe import DEFAULT_MONITORED, is_security
 from collections import Counter
 from datetime import timedelta
 from math import floor
@@ -8,13 +8,14 @@ import time
 
 import numpy as np
 
-from contract_sources import contract_chain, contract_expirations, live_feed, reported_realtime
+from contract_sources import (broker_attribution_issue, contract_chain, contract_expirations,
+                              live_feed, reported_quote_source, reported_realtime)
 from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
 from structural_risk import BUDGETS, paper_budget
-from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none
+from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none, valid_date
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
 from v3_provenance import display_plan, simulated_context, simulated_feed
@@ -30,6 +31,8 @@ ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 MAX_SYNC_GAP = 30
 MAX_RELATIVE_SPREAD = .20
 SIM_PATHS = 256
+CASH_EXPIRED_DURING_RANK = "Underlying cash quote expired during contract ranking."
+EXPIRED_DURING_RANK = "Selected contract quote expired while evaluating this snapshot."
 
 
 def _dtes(listing, ctx):
@@ -291,8 +294,11 @@ def _rank_key(row, mode):
     return -value, -row["score"], row["spread"],row["contract"]
 
 
-def _chain_sources(ctx, expiry, right):
-    feed, source = contract_chain(ctx, expiry, right, broker_only=True)
+def _chain_sources(ctx, expiry, right, *, prior_webull=None, observe=None):
+    kwargs = {"prior_webull": prior_webull} if prior_webull else {}
+    if observe:
+        kwargs["observe"] = observe
+    feed, source = contract_chain(ctx, expiry, right, broker_only=True, **kwargs)
     yield feed, source
     if ctx.preview or source != "Webull" or not feed.snapshot or not getattr(ctx, "schwab_store", None):
         return
@@ -300,10 +306,13 @@ def _chain_sources(ctx, expiry, right):
     # The warmed secondary cache may price those series. The caller deduplicates
     # contracts already evaluated successfully by the primary broker.
     other = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry, right=right, paused=ctx.paused)
-    yield live_feed(other), "Schwab"
+    other = live_feed(other)
+    if observe:
+        observe(other, "Schwab", expiry, "secondary broker read", "sent to ranker")
+    yield other, "Schwab"
 
 
-def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
+def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
     """Compare the accessible listings against one as-of, target, stop, hold and common set of price paths.
 
     An unavailable result never chooses a substitute. The paper worker must
@@ -331,6 +340,9 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
     if not bounds or not bounds[0]<=ctx.now<bounds[1] or not quote:
         return _unavailable(result,"Waiting for an open regular session and a verified underlying quote.")
     at = time_or_none(quote.get("at"))
+    if trace is not None:
+        trace.result.update(cash_quote_at=at.isoformat() if at else None,
+                            cash_expires_at=(at + timedelta(seconds=QUOTE_SECONDS)).isoformat() if at else None)
     spot = positive(quote.get("price"))
     if not at or not spot or not 0<=(ctx.now-at).total_seconds()<QUOTE_SECONDS:
         return _unavailable(result,"Waiting for a current underlying quote.")
@@ -366,6 +378,9 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
         "target_before_stop":p_target,"dtes":dtes,"listings":[],"rejected":{}, "fees_per_side":FEE,
         "assumptions":"Conditioned RTH price paths, constant base IV, ask entry, modeled bid exits and fees. "
                       "Estimates use one-minute monitoring and are not a calibrated contract win rate."}
+    if trace is not None:
+        # Keep the original venue rows even if deduplication replaces the candidates list.
+        trace.rows, trace.listings = result["candidates"], diag["listings"]
     settings = getattr(getattr(ctx,"webull_store",None),"settings",None) or Settings()
     rate = numeric(os.getenv("RISK_FREE_RATE")) if os.getenv("RISK_FREE_RATE") else numeric(getattr(settings, "risk_free_rate", .04))
     div = numeric(os.getenv("DIVIDEND_YIELD")) if os.getenv("DIVIDEND_YIELD") else numeric(getattr(settings, "dividend_yield", 0.))
@@ -373,15 +388,41 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
         return _unavailable(result,"Invalid configured interest rate or dividend yield.")
     right = "call" if side==1 else "put"
     probability_cache = {}
+    # The standalone Original, Early and KLI paper books can use either broker.
+    # A/B/C scenario plans and other consumers keep their existing route.
+    standalone_paper = (
+        ctx.ticker in DEFAULT_MONITORED
+        and not ctx.preview and "gemini" not in plan and callable(getattr(ctx, "paper_risk_clock", None))
+        and {"paper", "monitor"}.issubset(getattr(ctx, "monitor_features", ()) or ())
+    )
+    compare_rejected_quotes = standalone_paper and status == "qualified" and remaining_loss is not None
+    quote_lifetime = timedelta(seconds=min(ctx.option_max_age, QUOTE_SECONDS))
+    if trace is not None:
+        trace.result["option_lifetime_seconds"] = quote_lifetime.total_seconds()
+    cash_expires = at + timedelta(seconds=QUOTE_SECONDS)
+    latest_expiry = min(cash_expires, ctx.now + quote_lifetime)
+    pinned = getattr(ctx, "paper_option_chain_at_cutoff", None) if compare_rejected_quotes else None
     for dte in dtes:
         expiry = (ctx.session+timedelta(days=dte)).isoformat()
         assessed = set()
-        for feed,source in _chain_sources(ctx,expiry,right):
+        prior = pinned[3] if pinned and pinned[:3] == (ctx.ticker, expiry, ctx.now) else None
+        for feed,source in _chain_sources(ctx,expiry,right,prior_webull=prior, observe=trace.observe if trace else None):
             meta = feed.snapshot.meta if feed.snapshot else {}
-            rows = [r for r in feed.rows if r.get("type")==right
+            feed_provenance = broker_attribution_issue(meta, source) if standalone_paper else None
+            returned = feed.rows
+            rows = [r for r in returned if r.get("type")==right
                     and str(r.get("contract","")).replace(" ","").upper() not in assessed]
             summary = {"expiry":expiry,"source":source,"returned":len(rows),"eligible":0,
                        "series_discovered":meta.get("discovered"),"series_requested":meta.get("requested")}
+            if trace is not None:
+                trace.link_listing(feed, source, expiry, summary)
+                matching = sum(row.get("type") == right for row in returned)
+                summary.update(normalized_returned=len(returned), matching_side=matching, duplicate_skips=matching-len(rows),
+                               assessed=0, reported_source=reported_quote_source(meta), provenance_gate=feed_provenance)
+            if trace is not None and feed.snapshot:
+                received = time_or_none(feed.snapshot.received_at)
+                summary["receipt_at"] = received.isoformat() if received else None
+                summary["feed_delay_minutes"] = numeric(meta.get("delay_minutes"))
             diag["listings"].append(summary)
             if not ctx.preview and (simulated_feed(feed) or source not in ("Webull","Schwab")):
                 summary["issue"]="Broker quote coverage unavailable."
@@ -396,18 +437,36 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
             if meta.get("symbol") not in (None,ctx.ticker) or meta.get("expiry") not in (None,expiry):
                 summary["issue"]="Mismatched chain identity."
                 continue
+            if trace is not None:
+                summary["assessed"] = len(rows)
             codes=Counter(str(r.get("contract","")).replace(" ","").upper() for r in rows)
+            first_candidate = len(result["candidates"])
             carry = numeric(meta.get("risk_free_rate")) if source=="Schwab" else None
             carry = carry if carry is not None and -.10<=carry<=1 else rate
             for raw in rows:
                 try:
                     spec,item = _quote_record(raw,ctx,expiry,source,feed)
                 except (ValueError,TypeError):
+                    spec = None
                     item=dict(contract=str(raw.get("contract","")),source=source,symbol=ctx.ticker,expiry=expiry,
                               reason="Unsupported or mismatched contract specification.",eligible=False)
-                    result["candidates"].append(item)
-                    continue
+                    if trace is not None:
+                        item.update(quote_at=raw.get("updated_at"), received_at=summary.get("receipt_at"),
+                                    **{k:numeric(raw.get(k)) for k in ("bid", "ask", "bid_size", "ask_size", "multiplier")})
+                if trace is not None:
+                    observed_expiry = valid_date(raw.get("expiry"))
+                    item.update(observed_expiry=observed_expiry.isoformat() if observed_expiry else None,
+                                raw_delay_minutes=numeric(raw.get("delay_minutes")),
+                                feed_delay_minutes=summary.get("feed_delay_minutes"),
+                                reported_source=reported_quote_source(raw))
                 result["candidates"].append(item)
+                if standalone_paper:
+                    provenance = feed_provenance or broker_attribution_issue(raw, source)
+                    if provenance:
+                        item["reason"] = provenance
+                        continue
+                if spec is None:
+                    continue
                 if codes[spec.code]>1 or raw.get("expiry")!=expiry:
                     item["reason"]="Duplicate or mismatched series."
                 elif min(spec.last_trade,spec.expires)<=arrival:
@@ -433,7 +492,10 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
                 except ArithmeticError:
                     item["reason"]="Option repricing could not produce a finite result."
                     continue
-                assessed.add(spec.code)
+                # A primary book older than the cash quote can age out first.
+                # Price a secondary observation of that series if it exists.
+                if not compare_rejected_quotes or item["eligible"] and stamp + quote_lifetime >= latest_expiry:
+                    assessed.add(spec.code)
                 if mode=="probability" and item["eligible"]:
                     if dte not in probability_cache:
                         from rank_research import probability
@@ -445,19 +507,49 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None):
                     else:
                         item["probability"]=p
                 summary["eligible"]+=int(item["eligible"])
+            if compare_rejected_quotes:
+                summary["rejected"] = dict(Counter(row["reason"] for row in result["candidates"][first_candidate:]
+                                                    if not row["eligible"]))
+    completed = ctx.now + timedelta(seconds=time.monotonic() - started)
+    expired_qualified = False
+    if compare_rejected_quotes:
+        wall = time_or_none(ctx.paper_risk_clock())
+        if not wall:
+            return _unavailable(result, "Unable to verify the paper worker clock at ranking completion.")
+        completed = max(completed, wall)
+        if trace is not None:
+            trace.result["quote_check_at"] = completed.isoformat()
+        venues = {(s["expiry"], s["source"]): s for s in diag["listings"]}
+        for row in result["candidates"]:
+            if row["eligible"] and completed >= min(cash_expires, time_or_none(row["quote_at"]) + quote_lifetime):
+                reason = CASH_EXPIRED_DURING_RANK if completed >= cash_expires else EXPIRED_DURING_RANK
+                row.update(eligible=False, reason=reason)
+                venue = venues[row["expiry"], row["source"]]
+                venue["eligible"] -= 1
+                venue["rejected"][reason] = venue["rejected"].get(reason, 0) + 1
+                expired_qualified = True
+    # Keep a single quote for an exact series, preferring a qualified book,
+    # then one we could price. At equal quality retain the primary broker.
+    preferred = {}
+    for row in result["candidates"]:
+        if "expected_net" not in row and not compare_rejected_quotes:
+            continue
+        prior = preferred.get(row["contract"])
+        if prior is None or (row["eligible"], "expected_net" in row) > (prior["eligible"], "expected_net" in prior):
+            preferred[row["contract"]] = row
+    result["candidates"] = [row for row in result["candidates"] if preferred.get(row["contract"], row) is row]
     eligible=sorted((r for r in result["candidates"] if r["eligible"]),key=lambda row:_rank_key(row,mode))
-    # If a secondary quote priced a series skipped by the first broker, keep one
-    # economically comparable candidate and retain rejected venue counts in coverage.
-    chosen = {row["contract"] for row in result["candidates"] if "expected_net" in row}
-    result["candidates"] = [row for row in result["candidates"] if row["contract"] not in chosen or "expected_net" in row]
     diag["rejected"] = dict(Counter(r["reason"] for r in result["candidates"] if not r["eligible"]))
     if not eligible:
+        if expired_qualified:
+            return _unavailable(result, CASH_EXPIRED_DURING_RANK if completed >= cash_expires else EXPIRED_DURING_RANK)
         top=Counter(diag["rejected"]).most_common(1)
         return _unavailable(result,top[0][0] if top else "No usable broker option chain for the listed expirations.")
     best=eligible[0]
-    expires = min(at,time_or_none(best["quote_at"]))+timedelta(seconds=QUOTE_SECONDS)
-    if expires<=ctx.now+timedelta(seconds=time.monotonic()-started):
-        return _unavailable(result,"Selected contract quote expired while evaluating this snapshot.")
+    lifetime = quote_lifetime if compare_rejected_quotes else timedelta(seconds=QUOTE_SECONDS)
+    expires = min(cash_expires, time_or_none(best["quote_at"]) + lifetime)
+    if expires <= completed:
+        return _unavailable(result, EXPIRED_DURING_RANK)
     if len(eligible)>1:
         median_spread = float(np.median([row["spread"] for row in eligible]))
         best["reason"] += f" The median eligible spread is {median_spread:.1%}; this series ranks first by {MODES[mode].lower()}."

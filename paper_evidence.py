@@ -6,6 +6,7 @@ import time
 from data_utils import DataError
 from kli_review import MINUTE, target_before_stop, valid_bar
 
+from contract_sources import BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE
 from ema_trend import EMA_PULLBACK
 from instrument_universe import OCC, root_matches
 from live_chain import occ_info
@@ -23,8 +24,10 @@ SETUPS = {EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch
 CAPACITY = FILL_REASONS | {"Waiting for a current paper worker heartbeat", "Paper risk ledger unavailable",
                            "Paper risk ledger unreadable"}
 RANK_REASONS = CAPACITY | {"Stale quote", "No quote timestamp", "Delayed quote", "Wide spread",
+    BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE,
     "Waiting for an aligned directional plan with no active block.",
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",
+    "Underlying cash quote expired during contract ranking.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
     "Insufficient completed price history for the shared path model."}
@@ -41,7 +44,17 @@ def stages(plan, symbol, at):
             code = None
     except (DataError, ValueError):
         code = None
-    quote_at = time_or_none((selected or quote).get("quote_at"))
+    # A displayed ATM contract and a ranked contract can come from different
+    # venues and strikes. Keep each side and its size on the same observation.
+    observation = selected or quote
+    quote_at = time_or_none(observation.get("quote_at"))
+    received_at = time_or_none(observation.get("received_at"))
+    book = None
+    if (code and observation.get("contract") == code and observation.get("source") in ("Webull", "Schwab", "Tradytics")
+            and quote_at and quote_at <= at and (received_at is None or quote_at <= received_at <= at)):
+        book = {k: numeric(observation.get(k)) for k in (
+            "bid", "ask", "bid_size", "ask_size", "multiplier", "delay_minutes", "feed_delay_minutes")}
+        book["received_at"] = _stamp(received_at)
     age = (at - quote_at).total_seconds() if quote_at else None
     reason = rank.get("reason") or plan.get("contract_reason")
     status = rank.get("status") or plan.get("contract_status")
@@ -57,6 +70,7 @@ def stages(plan, symbol, at):
             "contract": code, "selected": bool(code and (selected or plan.get("contract_status") == "qualified")),
             "quote_source": (selected or quote).get("source") if (selected or quote).get("source") in ("Webull", "Schwab", "Tradytics") else None,
             "quote_at": _stamp(quote_at), "quote_age_s": age,
+            "quote_book": book, "quote_received_at": _stamp(received_at),
             "quote_within_window": 0 <= age < EXECUTION_QUOTE_SECONDS if age is not None else None,
             "rank": status if status in ("qualified", "developing", "unavailable") else None,
             "rank_gate": reason if reason in RANK_REASONS else (

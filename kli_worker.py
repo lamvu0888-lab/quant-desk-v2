@@ -46,6 +46,8 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
             "entry", "trigger", "stop", "tp1", "tp2", "hold", "version", "reaction_at", "confirmation_mode",
             "opening_fallback", "rule_version", "footprint_enabled")
     summary = {k: plan.get(k) for k in keys}
+    if plan.get("opening_diagnostics"):
+        summary["opening_diagnostics"] = plan["opening_diagnostics"]
     # Store a compact zone description; historical reaction paths can be reconstructed from closed bars.
     zone_fields = ("id", "price", "low", "high", "as_of", "strength", "families", "sources", "explanation",
                    "distance_points", "distance_pct", "distance_atr")
@@ -80,7 +82,8 @@ def record_scan(journal, ctx, read, original, flags, *, allow_ai=False, get_now=
         summary["contract_recommendation"] = {k: ranking.get(k) for k in (
             "status", "reason", "capacity_checked_at", "daily_capacity_verified", "daily_capacity", "capacity_issue")}
         summary["contract_recommendation"]["selected"] = {k: selected.get(k) for k in (
-            "contract", "source", "quote_at")} if selected else None
+            "contract", "source", "quote_at", "received_at", "bid", "ask", "bid_size", "ask_size",
+            "delay_minutes", "multiplier")} if selected else None
     eligible = ("paper" in flags and plan.get("status") in ENTRY and selected and ranking.get("status") == "qualified"
                 and session_state(captured)["status"] == "OPEN" and captured-ctx.now < timedelta(seconds=90)
                 and (not plan.get("opening_fallback") or opening_fallback_window(captured,rth_bounds(ctx.session))))

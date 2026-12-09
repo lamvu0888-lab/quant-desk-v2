@@ -285,6 +285,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
         report = not closeout and scan_kli and "paper" in flags
         phase = "evaluated"
         attempts, source, plan, original, kli = (), None, None, None, None
+        rank_attempts = {}
         read = None
         original_error = kli_error = False
         try:
@@ -320,6 +321,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 ctx.paper_risk_clock = now_fn
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
                 ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai", "ml"))
+                if report and symbol in SYMBOLS:
+                    ctx.paper_rank_attempts = rank_attempts
             ctx.target_room_revision = grant.revision if target_room_enabled and {"paper", "ai"}.issubset(flags) else None
             now = ctx.now
             source = ctx.price_provider
@@ -349,6 +352,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     phase = "invalid_plan"
                 plan = None
                 continue
+            if hasattr(ctx, "paper_rank_attempts"):
+                ctx.paper_display_quote = plan.get("option_quote")
             if ctx.target_room_revision and still_allowed() and not closeout:
                 try:
                     from target_room_ai import observe
@@ -427,6 +432,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             print(f"Paper profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
+                        if rank_attempts:
+                            payload["_paper_rank_attempts"] = {track: trace.record() for track, trace in rank_attempts.items()}
                     else:
                         payload = {**scan_health("stale_watchlist"), **{k: v for k, v in payload.items()
                                    if k.startswith("scan_")}}

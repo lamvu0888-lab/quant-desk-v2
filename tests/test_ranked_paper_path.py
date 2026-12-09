@@ -243,3 +243,44 @@ def test_capacity_propagates_to_sizing_and_withholds_unverified_alerts(monkeypat
     assert unknown["selected"] and unknown["status"] == "developing" and decisions[2]["status"] == "GET READY"
     assert unknown["daily_capacity_verified"] is False and "provisional" in unknown["reason"]
     assert approved_series({**trade(), "plan":decisions[2]}, START)[0] is None
+
+
+@pytest.mark.parametrize("alternate_fault", [None, "wrong contract", "future", "pre-alert", "delayed", "zero ask size",
+                                          "receipt before quote", "future receipt", "missing receipt"])
+def test_alternate_rechecks_contract_time_depth_and_stressed_risk(monkeypatch, alternate_fault):
+    now = START + timedelta(seconds=3)
+    order = trade()
+    ctx = desk(now)
+    checked = []
+
+    def primary(_webull, codes, _clock):
+        # A wider executable spread raises the modeled stop loss above $75.01.
+        return snap(now, bid=2.22)
+
+    class Alternate:
+        def get(self, endpoint, *, symbol):
+            checked.append((endpoint, symbol))
+            row = dict(contract=CODE, bid=2.30, ask=2.40, bid_size=2, ask_size=1, at=now)
+            if alternate_fault == "wrong contract":
+                row["contract"] = CODE.replace("675", "676")
+            elif alternate_fault == "future":
+                row["at"] = now + timedelta(seconds=1)
+            elif alternate_fault == "pre-alert":
+                row["at"] = START - timedelta(seconds=1)
+            elif alternate_fault == "zero ask size":
+                row["ask_size"] = 0
+            delay = 15 if alternate_fault == "delayed" else 0
+            receipt = {"receipt before quote": START-timedelta(seconds=1),
+                       "future receipt": now+timedelta(seconds=1), "missing receipt":None}.get(alternate_fault, now)
+            return SimpleNamespace(error=None, rows=[row],
+                                   snapshot=SimpleNamespace(meta={"delay_minutes":delay}, received_at=receipt))
+
+    monkeypatch.setattr(paper_engine, "snapshot_quotes", primary)
+    ctx.schwab_store = Alternate()
+    attempt_entry(order, ctx, None, False, lambda:now, remaining_risk=75.01)
+    assert checked == [("paper_option_quotes", CODE)]
+    if alternate_fault is None:
+        assert order["state"] == "OPEN" and order["qty"] == 1
+        assert order["estimated_risk"] == 75 and order["entry_quote_source"] == "Schwab"
+    else:
+        assert order["state"] == "PENDING" and not order.get("opened")

@@ -1,11 +1,11 @@
 """Read-only contract workspace routing. Worker execution uses its own established route."""
 from datetime import datetime, timezone
 
-from option_quotes import EXECUTION_QUOTE_SECONDS, fresh_option_rows, quote_age
+from option_quotes import EXECUTION_QUOTE_SECONDS, fresh_option_rows, quote_age, quote_status
 from terminal_data import first_listed_dte, numeric, positive, time_or_none, valid_date
 from tradytics_feed import Feed, FeedError, Snapshot
 from v3_options import contract_spec
-from v3_provenance import simulated_feed
+from v3_provenance import DISPLAY_SOURCES, display_only, simulated_feed
 
 from instrument_universe import INDEX_SYMBOLS, is_security
 from webull_feed import DEFAULT_WORKSPACE_STRIKES
@@ -101,6 +101,36 @@ def live_feed(feed):
     return feed
 
 
+BROKER_SOURCE_MISMATCH = "Reported quote source conflicts with the broker route."
+SIMULATED_BROKER_QUOTE = "Simulated broker observation excluded."
+
+
+def broker_attribution_issue(fields, source):
+    if display_only(fields) or fields.get("simulated"):
+        return SIMULATED_BROKER_QUOTE
+    if fields.get("source") not in (None, source):
+        return BROKER_SOURCE_MISMATCH
+    return None
+
+
+def reported_quote_source(fields):
+    source = fields.get("source")
+    if source in (None, "Webull", "Schwab", "Tradytics"):
+        return source
+    if isinstance(source, str) and source.strip().lower() in DISPLAY_SOURCES:
+        return source.strip().lower()
+    return "unrecognized"
+
+
+def native_webull_chain(feed, symbol, expiry):
+    if not feed or not feed.snapshot or feed.error:
+        return False
+    meta = feed.snapshot.meta
+    return (meta.get("source") == "Webull" and meta.get("symbol") == symbol and meta.get("expiry") == expiry
+            and not broker_attribution_issue(meta, "Webull")
+            and all(not broker_attribution_issue(row, "Webull") for row in feed.rows))
+
+
 def contract_expirations(ctx):
     feed = ctx.get("expirations", symbol=ctx.ticker)
     if ctx.preview:
@@ -118,17 +148,41 @@ def reported_realtime(row, feed):
     return bool(values) and all(v == 0 for v in values)
 
 
+def broker_route_gate(feed, row, symbol, expiry, right, now, max_age, paused):
+    """Same route gates for selecting a broker and explaining discarded books."""
+    if not feed.snapshot:
+        return "No broker snapshot"
+    if feed.snapshot.received_at > now:
+        return "Chain was not available at the decision timestamp."
+    meta = feed.snapshot.meta
+    if (meta.get("symbol") not in (None, symbol) or meta.get("expiry") not in (None, expiry)
+            or row.get("symbol") not in (None, symbol) or row.get("expiry") != expiry or row.get("type") != right):
+        return "Outside requested symbol, expiry or side."
+    quality = quote_status(row, feed, now, max_age=max_age, paused=paused)
+    if quality != "Fresh quote":
+        return quality
+    if not reported_realtime(row, feed):
+        return "Option quote delay is unverified or nonzero."
+    if quote_age(row.get("updated_at"), now) >= max_age:
+        return "Stale quote"
+    try:
+        spec = contract_spec(row, symbol)
+    except (ValueError, TypeError):
+        return "Unsupported or mismatched contract specification."
+    return "Expired contract" if min(spec.expires, spec.last_trade) <= now else None
+
+
 def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
     max_age = ctx.option_max_age
     if broker_only:
         if not feed.snapshot or feed.snapshot.received_at > ctx.now:
             return False
         max_age = min(max_age, EXECUTION_QUOTE_SECONDS)
+        return any(broker_route_gate(feed, row, ctx.ticker, expiry, right, ctx.now, max_age, ctx.paused) is None
+                   for row in feed.rows)
     rows = fresh_option_rows(feed, ctx.ticker, expiry, ctx.now, paused=ctx.paused, max_age=max_age)
     for row in rows:
         if row.get("type") != right:
-            continue
-        if broker_only and (not reported_realtime(row, feed) or quote_age(row.get("updated_at"), ctx.now) >= max_age):
             continue
         try:
             spec = contract_spec(row, ctx.ticker)
@@ -140,7 +194,7 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
 
 
 def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False,
-                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES):
+                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES, prior_webull=None, observe=None):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
@@ -158,13 +212,28 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
             feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,
                                            **({"browse": True} if can_browse else {}))
         feed = live_feed(feed)
-        if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
-            return feed, label
+        if (broker_only and label == "Webull" and prior_webull and native_webull_chain(feed, ctx.ticker, expiry)
+                and feed.snapshot.received_at > ctx.now and native_webull_chain(prior_webull, ctx.ticker, expiry)):
+            pinned_ok = usable_chain(prior_webull, ctx, expiry, right, broker_only=True)
+            if observe:
+                observe(feed, label, expiry, "broker read", "unusable")
+                observe(prior_webull, label, expiry, "retained decision snapshot", "routed" if pinned_ok else "unusable")
+            if pinned_ok:
+                return prior_webull, label
+        else:
+            usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only)
+            if observe:
+                observe(feed, label, expiry, "broker read", "routed" if usable else "unusable")
+            if usable:
+                return feed, label
         candidates.append((feed, label))
     if ctx.schwab_store and is_security(ctx.ticker):
         feed = live_feed(ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry,
                                               right=right, paused=ctx.paused))
-        if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
+        usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only)
+        if observe:
+            observe(feed, "Schwab", expiry, "broker read", "routed" if usable else "unusable")
+        if usable:
             return feed, "Schwab"
         candidates.append((feed, "Schwab"))
     if broker_only:
