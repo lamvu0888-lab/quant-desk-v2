@@ -87,3 +87,45 @@ def test_wrong_contract_or_synthetic_primary_cannot_mask_valid_secondary():
         assert contract_chain(ctx, EXP, "call") == (good, "Schwab")
     ctx.schwab_store.get.return_value = Feed()
     assert not contract_chain(ctx, EXP, "call")[0].rows
+
+
+@pytest.mark.parametrize("fault", [None, "wrong symbol", "wrong expiry", "future receipt", "stale book",
+                                  "unverified delay", "preview", "wrong venue", "missing venue",
+                                  "conflicting row venue", "unverified replacement venue"])
+def test_cutoff_fallback_validates_original_book_and_keeps_single_provider_read(fault):
+    row = dict(chain_feed().rows[0], delay_minutes=0)
+    meta = {"symbol":"SPX", "expiry":EXP, "delay_minutes":0, "source":"Webull"}
+    replaced = Feed(Snapshot([row], meta, NOW+timedelta(seconds=1)))
+    if fault == "wrong symbol":
+        meta = {**meta, "symbol":"QQQ"}
+    elif fault == "wrong expiry":
+        meta = {**meta, "expiry":"2026-12-04"}
+    elif fault == "stale book":
+        row["updated_at"] = (NOW-timedelta(seconds=30)).isoformat()
+    elif fault == "unverified delay":
+        row["delay_minutes"] = None
+        meta = {**meta, "delay_minutes":None}
+    elif fault == "preview":
+        meta = {**meta, "synthetic":True}
+    elif fault == "wrong venue":
+        meta = {**meta, "source":"Tradytics"}
+    elif fault == "missing venue":
+        meta = {k:v for k,v in meta.items() if k != "source"}
+    elif fault == "conflicting row venue":
+        row = {**row, "source":"Schwab"}
+    elif fault == "unverified replacement venue":
+        replaced = Feed(Snapshot([row], {**meta, "source":None}, NOW+timedelta(seconds=1)))
+    receipt = NOW+timedelta(seconds=1) if fault == "future receipt" else NOW
+    frozen = Feed(Snapshot([row], meta, receipt))
+    ctx = SimpleNamespace(ticker="SPX", now=NOW, option_max_age=120, preview=False, paused=False,
+                          has_webull_options=True, option_chain=Mock(return_value=(replaced, "Webull")),
+                          schwab_store=Mock())
+    ctx.schwab_store.get.return_value = Feed(Snapshot(chain_feed().rows, {"symbol":"SPX", "delay_minutes":0}, NOW))
+    chosen, source = contract_chain(ctx, EXP, "call", broker_only=True, prior_webull=frozen)
+    ctx.option_chain.assert_called_once()
+    if fault is None:
+        assert chosen is frozen and source == "Webull"
+        ctx.schwab_store.get.assert_not_called()
+    else:
+        assert source == "Schwab" and chosen is not frozen
+        ctx.schwab_store.get.assert_called_once()

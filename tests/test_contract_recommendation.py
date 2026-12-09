@@ -40,7 +40,7 @@ def inputs(monkeypatch):
     dates=[{"symbol":"SPY","expiry":(ctx.session+timedelta(days=d)).isoformat()} for d in dtes]
     listing=Feed(Snapshot(dates,{"symbol":"SPY"},NOW))
     monkeypatch.setattr(engine,"contract_expirations",lambda ctx:listing)
-    def get_chain(c,exp,right,*,broker_only=False):
+    def get_chain(c,exp,right,*,broker_only=False,observe=None):
         assert broker_only
         return quote_feed((datetime.fromisoformat(exp).date()-ctx.session).days,c,right),"Webull"
     monkeypatch.setattr(engine,"contract_chain",get_chain)
@@ -248,3 +248,61 @@ def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch,
     else:
         assert item["risk_reward"] == pytest.approx(1.283, abs=.001)
         assert result["reason"] == "Target reward is below 1.35 times stressed stop loss after costs."
+
+
+@pytest.mark.parametrize("clock_case", ["repricing elapsed", "time before ranking", "cash expires", "all options expire"])
+def test_paper_ranks_only_books_still_live_at_completion(inputs, monkeypatch, clock_case):
+    ctx, chain = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW + timedelta(seconds=2 if clock_case != "repricing elapsed" else 0)
+    initial = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    winner = initial["selected"]["contract"]
+    assert initial["alternatives"]
+    if clock_case == "cash expires":
+        ctx.chart_quote["at"] = NOW - timedelta(seconds=28)
+
+    def aging_chain(c, expiry, right, **kwargs):
+        feed, venue = chain(c, expiry, right, **kwargs)
+        for row in feed.rows:
+            if row["contract"] == winner or clock_case == "all options expire":
+                row["updated_at"] = (NOW-timedelta(seconds=28)).isoformat()
+        return feed, venue
+
+    elapsed = iter([100, 102 if clock_case == "repricing elapsed" else 100])
+    monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: next(elapsed)))
+    monkeypatch.setattr(engine, "contract_chain", aging_chain)
+    ranked = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    if clock_case in ("cash expires", "all options expire"):
+        expected = engine.CASH_EXPIRED_DURING_RANK if clock_case == "cash expires" else engine.EXPIRED_DURING_RANK
+        assert ranked["selected"] is None and ranked["reason"] == expected
+        assert all(not row["eligible"] for row in ranked["candidates"])
+    else:
+        assert ranked["status"] == "qualified"
+        assert ranked["selected"]["contract"] == initial["alternatives"][0]["contract"] != winner
+        assert ranked["selected"]["quote_at"] == NOW.isoformat()
+        assert all(row["quote_at"] == NOW.isoformat() for row in ranked["alternatives"])
+        skipped = next(row for row in ranked["candidates"] if row["contract"] == winner)
+        assert not skipped["eligible"] and skipped["reason"] == engine.EXPIRED_DURING_RANK
+
+
+@pytest.mark.parametrize("secondary_age, elapsed, expected", [(0, 1, "Schwab"), (0, 0, "Webull"), (29, 1, None)])
+def test_same_series_primary_ageout_preserves_venue_priority(inputs, monkeypatch, secondary_age, elapsed, expected):
+    ctx, _ = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW + timedelta(seconds=elapsed)
+    expiry = NOW.date().isoformat()
+    listing = Feed(Snapshot([{"symbol":"SPY", "expiry":expiry}], {"symbol":"SPY"}, NOW))
+    monkeypatch.setattr(engine, "contract_expirations", lambda _: listing)
+    def book(source, age):
+        base = quote_feed(0, ctx, "call", source=source)
+        row = dict(base.rows[0], updated_at=(NOW-timedelta(seconds=age)).isoformat())
+        return Feed(Snapshot([row], base.snapshot.meta, NOW))
+    monkeypatch.setattr(engine, "contract_chain", lambda *a, **kw: (book("Webull", 29), "Webull"))
+    ctx.schwab_store = SimpleNamespace(get=lambda *a, **kw: book("Schwab", secondary_age))
+    rated = engine.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    row, = rated["candidates"]
+    assert row["contract"] == "SPY261124C00099000"
+    assert (rated["selected"] or {}).get("source") == expected
+    assert not rated["alternatives"]
+    if expected == "Schwab":
+        assert rated["diagnostics"]["listings"][0]["rejected"] == {engine.EXPIRED_DURING_RANK:1}

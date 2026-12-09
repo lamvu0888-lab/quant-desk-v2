@@ -366,11 +366,21 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            attempts = payload.get("_paper_rank_attempts")
+            if attempts:
+                payload = {k: v for k, v in payload.items() if k != "_paper_rank_attempts"}
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":
                 from paper_evidence import EVENT
-                journal._insert(db, f"{EVENT}:{symbol}:{ts}", symbol, EVENT, str(at.astimezone(ET).date()), at, payload)
+                from paper_rank_audit import KIND as RANK_ATTEMPT
+                session = str(at.astimezone(ET).date())
+                ident = f"{EVENT}:{symbol}:{ts}"
+                audit_id = f"{RANK_ATTEMPT}:{symbol}:{ts}"
+                event = {**payload, "rank_attempt_id": audit_id} if attempts else payload
+                if journal._insert(db, ident, symbol, EVENT, session, at, event) and attempts:
+                    journal._insert(db, audit_id, symbol, RANK_ATTEMPT, session, at,
+                                    {"scan_id": ident, "attempts": attempts})
             for family, ident in (payload.get("refs") or {}).items():
                 if family in TRACKS:
                     reserved = time_or_none((payload.get("queued_at") or {}).get(family)) or at

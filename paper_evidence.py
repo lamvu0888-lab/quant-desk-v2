@@ -6,6 +6,7 @@ import time
 from data_utils import DataError
 from kli_review import MINUTE, target_before_stop, valid_bar
 
+from contract_sources import BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE
 from ema_trend import EMA_PULLBACK
 from instrument_universe import OCC, root_matches
 from live_chain import occ_info
@@ -23,8 +24,10 @@ SETUPS = {EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch
 CAPACITY = FILL_REASONS | {"Waiting for a current paper worker heartbeat", "Paper risk ledger unavailable",
                            "Paper risk ledger unreadable"}
 RANK_REASONS = CAPACITY | {"Stale quote", "No quote timestamp", "Delayed quote", "Wide spread",
+    BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE,
     "Waiting for an aligned directional plan with no active block.",
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",
+    "Underlying cash quote expired during contract ranking.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
     "Insufficient completed price history for the shared path model."}

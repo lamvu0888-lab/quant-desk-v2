@@ -20,6 +20,7 @@ from paper_engine import BASELINE, KLI, PaperLedger, PaperWorker
 from paper_watchlist import PaperWatchlist
 from research_journal import Journal
 from paper_scan_health import worker_status
+from desk_analytics import price_levels
 from terminal_data import chart_buckets, time_or_none
 from terminal_views import Desk
 from tests.test_kli_engine import ZONE, TARGETS, inputs as bounce_inputs
@@ -38,6 +39,16 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
     args = synthetic_inputs()
     candles = deepcopy(args["candles"])
     now = args["now"]
+    cache_replaced = fault in ("cache_replaced", "cache_replaced_stale_prior")
+    spx_cache = symbol == "SPX" and cache_replaced
+    atr = 1. if family == KLI else .5
+    if spx_cache:
+        # Keep the synthetic trend and pullbacks, in index points, ending at 7,050.
+        for candle in candles:
+            for field in ("open", "high", "low", "close", "vwap"):
+                candle[field] = round(7050 + 25 * (candle[field] - args["spot"]), 3)
+        args["levels"] = price_levels(chart_buckets(candles, 5), args["session"])
+        atr *= 25
     if family == KLI:
         kli_ctx, workspace, _, _ = bounce_inputs()
         now = kli_ctx.now
@@ -97,13 +108,16 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
 
     def chain(ctx, exp, right):
         root = "SPXW" if symbol=="SPX" else symbol
-        strike = round(spot)
+        strike = 7100 if spx_cache else round(spot)
         code = f"{root}{now:%y%m%d}{'C' if right=='call' else 'P'}{strike*1000:08d}"
         row = dict(contract=code,type=right,strike=strike,expiry=exp,symbol=symbol,multiplier=100,
                    standard=True,updated_at=now.isoformat(),delay_minutes=0,bid_size=2,ask_size=2,iv=.24)
         spec = contract_spec(row,symbol)
         fair = float(value(spec,spot,(spec.expires-now).total_seconds()/YEAR,.24,.04,0))
-        if symbol in ("SPY", "QQQ"):
+        if spx_cache:
+            # Two displayed contracts on each side of a nickel-wide SPXW book.
+            row.update(bid=1.75, ask=1.80)
+        elif symbol in ("SPY", "QQQ"):
             bid = max(.01, round(fair - .005, 2))
             row.update(bid=bid, ask=round(bid + .01, 2))
         else:
@@ -115,7 +129,7 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         settings = SimpleNamespace(option_max_age=30, quote_max_age=30)
         def prices(self, symbols):
             return {s:{"quote":feed({"last_price":spot, "price_time_utc":quoted_at.isoformat()}, now, symbol=s, source=source)} for s in symbols}
-        def stock_footprint(self, s):
+        def stock_footprint(self, s, *, paused=False):
             return feed({"points":points},now,symbol=s,delay_minutes=0)
         def futures_activity(self, root, *a, **kw):
             contract = root+"Z6"
@@ -165,7 +179,16 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
                 native_reads.append((interval, self.paused))
             return one if interval=="1m" else five
         def option_chain(self,exp,*,right=None,**kw):
-            return chain(self,exp,right or "call"),"Webull"
+            observed = chain(self, exp, right or "call")
+            if cache_replaced:
+                # The display read already returned an as-of snapshot when a
+                # background refresh replaced it before the ranker's read.
+                after_cutoff = kw.get("near") is False
+                age = -1 if after_cutoff else 45 if fault == "cache_replaced_stale_prior" else 0
+                received = now + timedelta(seconds=int(after_cutoff))
+                observed = Feed(Snapshot([dict(row, updated_at=(now-timedelta(seconds=age)).isoformat())
+                                          for row in observed.rows], observed.snapshot.meta, received))
+            return observed, "Webull"
 
     def read(ctx,*,prices,**kw):
         # Join already-normalized observations. Production quote/candle freshness,
@@ -173,7 +196,7 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         return {**prices,"buckets":chart_buckets(prices["candles"],5),"flow":five,
                 "flow_stamp":now-(5*minute if fault=="late_flow" else timedelta()),
                 "flow_state":"Flow late" if fault=="late_flow" else "Aligned",
-                "gamma_feed":Feed(),"vol":Feed(),"regime":dict(atr=1. if family==KLI else .5,label="Expanding"),
+                "gamma_feed":Feed(),"vol":Feed(),"regime":dict(atr=atr,label="Expanding"),
                 "gex":None,"levels":[] if family==KLI else args["levels"],
                 "reasons":[] if prices["bars_ready"] else ["Cash candles unavailable."]}
 
@@ -185,7 +208,8 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
     monkeypatch.setattr(scheduler,"_pick_pair",lambda ctx,pref,clock:pick(ctx,pref,clock,pause=lambda _:None))
     monkeypatch.setattr(scheduler,"read_workspace",read)
     monkeypatch.setattr(ranking,"contract_expirations",lambda ctx:feed([{"symbol":symbol,"expiry":expiry}],now,symbol=symbol))
-    monkeypatch.setattr(ranking,"contract_chain",lambda ctx,exp,right,**kw:(chain(ctx,exp,right),"Webull"))
+    if not cache_replaced:
+        monkeypatch.setattr(ranking,"contract_chain",lambda ctx,exp,right,**kw:(chain(ctx,exp,right),"Webull"))
     # Deterministic forecast paths isolate scan -> ranking -> fill mechanics.
     def paths(candles,now,plan,start,horizon,opened):
         steps = np.tile(np.linspace(0, max(.8, abs(plan["tp1"]-start)*1.5),horizon+1),(100,1))
@@ -367,3 +391,23 @@ def test_other_tickers_keep_first_available_exact_quote(tmp_path, monkeypatch, u
     else:
         assert position["state"] == "PENDING"
         assert position["reason"] == "Executable spread exceeds the 20% maximum"
+
+
+@pytest.mark.parametrize("symbol", ["SPY", "SPX"])
+@pytest.mark.parametrize("fault, fills", [("cache_replaced", 1), ("cache_replaced_stale_prior", 0)])
+def test_display_and_rank_use_only_the_current_scans_timely_book(tmp_path, monkeypatch, symbol, fault, fills):
+    positions, requested, journal = replay(tmp_path, monkeypatch, symbol, BASELINE, fault=fault)
+    assert len([t for t in positions if t["state"] == "OPEN"]) == fills
+    assert len(journal.records(symbol, "candidate")) == fills
+    for position in positions:
+        ranked = position["plan"]["contract_recommendation"]
+        selected = ranked["selected"]
+        assert time_or_none(selected["quote_at"]) <= time_or_none(selected["received_at"]) <= time_or_none(ranked["origin"])
+        assert position["contract"] == selected["contract"]
+        if symbol == "SPX":
+            assert position["contract"] == "SPXW261106C07100000"
+            assert requested == [position["contract"]]
+            assert (position["entry_bid"], position["entry_ask"]) == (1.75, 1.80)
+            assert (position["entry_bid_size"], position["entry_ask_size"]) == (2, 2)
+            assert position["spread"] == pytest.approx(.05 / 1.775)
+            assert 0 < position["estimated_risk"] <= position["risk_limit"]
