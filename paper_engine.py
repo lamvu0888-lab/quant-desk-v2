@@ -461,6 +461,15 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     source = plan.get("source") or "Tradytics"
     earliest_cash = max(alert, time_or_none(plan.get("quote_at")) or alert)
     scoped = symbol in DEFAULT_MONITORED and trade.get("track", BASELINE) in ACTIVE_BOOKS
+    retained = False
+    if (not quote and scoped and symbol == "SPX" and source == "Schwab"
+            and getattr(ctx, "ticker", None) == symbol and getattr(ctx, "price_provider", None) == source
+            and not getattr(ctx, "paused", False)):
+        from schwab_feed import verified_spx_quote_view
+        feed = vars(ctx).get("schwab_quote")
+        if feed and feed.error and (view := verified_spx_quote_view(feed, now)):
+            quote = {"at": time_or_none(view.obj["price_at"]), "price": positive(view.obj["price"]), "source": source}
+            retained = True
     cash_gate = "passed"
     if (getattr(ctx,"ticker",symbol) != symbol or getattr(ctx,"price_provider",source) != source
             or quote and quote.get("source",source) != source):
@@ -473,6 +482,8 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         cash_gate = "before_required_time"
     if scoped:
         trade["last_fill_cash"] = fill_cash_evidence(ctx, symbol, source, quote, earliest_cash, cash_gate)
+        if retained:
+            trade["last_fill_cash"]["cooldown_cache_used"] = True
     if cash_gate != "passed":
         trade["reason"] = ("Waiting for the originating ticker and cash price provider" if cash_gate == "source_mismatch"
                            else "Waiting for current underlying price")

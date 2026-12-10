@@ -73,6 +73,7 @@ class Feed:
     snapshot: Snapshot | None = None
     error: FeedError | None = None
     loading: bool = False
+    cooldown_after_success: bool = False
 
     @property
     def rows(self):
@@ -380,7 +381,12 @@ class FeedStore:
             try:
                 snapshot, head_at, day = future.result()
             except FeedError as exc:
-                entry.feed = Feed(entry.feed.snapshot, exc)
+                previous = entry.feed
+                # A later 429 cannot restore a snapshot invalidated by an intervening failure.
+                retained = (name in {"quote", "history"} and exc.status == "COOLDOWN"
+                            and previous.snapshot is not None and previous.snapshot.meta.get("source") == "Schwab"
+                            and (previous.error is None or previous.cooldown_after_success))
+                entry.feed = Feed(previous.snapshot, exc, cooldown_after_success=retained)
                 entry.next_due = time.monotonic() + max(1, exc.retry_seconds)
             except Exception:
                 entry.feed = Feed(entry.feed.snapshot, FeedError("READ ERROR", "This feed could not be decoded. Retrying shortly."))

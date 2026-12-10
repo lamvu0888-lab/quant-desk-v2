@@ -1,5 +1,6 @@
 """Identity-checked underlying quotes and candles from Schwab Market Data Production."""
 from collections import OrderedDict
+from dataclasses import replace
 from threading import Lock
 from instrument_universe import INDEX_SYMBOLS, is_security
 from datetime import datetime, timedelta, timezone
@@ -7,11 +8,12 @@ import time
 
 import requests
 
-from cash_pair import first_cash_gap
+from cash_pair import feed_issue, first_cash_gap
 from market_session import ET, active_session, rth_bounds, session_state
 from schwab_auth import SchwabTokens
 from terminal_data import numeric, positive, price_bars, time_or_none
 from tradytics_feed import Feed, FeedError, FeedStore, Snapshot
+from v3_provenance import simulated_feed
 
 UTC = timezone.utc
 BASE = "https://api.schwabapi.com/marketdata/v1"
@@ -42,6 +44,44 @@ def quote_status(feed, now, paused=False):
     if opened <= now < closed:
         return "FRESH QUOTE" if (now - at).total_seconds() <= QUOTE_AGE else "AGED"
     return "SESSION CLOSE" if at >= closed - 2 * MINUTE else "AGED"
+
+
+def verified_spx_quote_view(quote, now):
+    """Read the original Schwab snapshot only while its broker and receipt clocks are valid."""
+    if (not quote or not quote.snapshot or simulated_feed(quote)
+            or quote.snapshot.meta.get("source") != "Schwab" or quote.snapshot.meta.get("symbol") != "SPX"
+            or (quote.error and (quote.error.status != "COOLDOWN" or not quote.cooldown_after_success))):
+        return None
+    view = replace(quote, error=None)
+    row = view.obj
+    if (row.get("asset_type") == "INDEX" and row.get("provider_symbol") == "$SPX" and row.get("symbol") == "SPX"
+            and quote_status(view, now) == "FRESH QUOTE"
+            and not feed_issue(view, "SPX", now, "Schwab", time_or_none(row.get("price_at")))):
+        return view
+    return None
+
+
+def current_spx_pair_during_cooldown(quote, history, now):
+    """Return decision-local views of verified cash data at its original broker and receipt clocks."""
+    feeds = (quote, history)
+    if not any(feed.error for feed in feeds):
+        return None
+    quote_view = verified_spx_quote_view(quote, now)
+    if (not quote_view or not history.snapshot or simulated_feed(history)
+            or history.snapshot.meta.get("source") != "Schwab" or history.snapshot.meta.get("symbol") != "SPX"
+            or (history.error and (history.error.status != "COOLDOWN" or not history.cooldown_after_success))):
+        return None
+    quote_at = time_or_none(quote_view.obj.get("price_at"))
+    candles = history.obj.get("candles") or []
+    if not candles or history.snapshot.meta.get("session") is not None:
+        return None
+    latest = candles[-1]
+    current_close = now.replace(second=0, microsecond=0)
+    if (latest.get("closed") is not True or time_or_none(latest.get("time_utc")) != current_close - MINUTE
+            or quote_at < current_close
+            or feed_issue(history, "SPX", now, "Schwab", current_close)):
+        return None
+    return quote_view, replace(history, error=None)
 
 
 def broker_symbol(symbol):

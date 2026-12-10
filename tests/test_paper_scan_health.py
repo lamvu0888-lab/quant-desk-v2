@@ -5,11 +5,25 @@ from unittest.mock import Mock
 from streamlit.testing.v1 import AppTest
 
 import paper_abc_scheduler as scheduler
+from decision_flow import apply_model_gate
 from paper_scan_health import KIND, SCOPE, latest, save, summary
 from research_journal import Journal
 
 
 NOW = datetime(2026, 12, 4, 16, 10, tzinfo=timezone.utc)
+
+
+def test_premium_review_and_missing_exact_quote_have_distinct_worker_status():
+    plan = {"status": "ENTER SHORT", "premium_review_required": True, "blocks": [], "missing": []}
+    model = {"p_tp1": .002, "ev_ci": [-.05, -.005], "baseline_ev_ci": [-.02, .009],
+             "baseline_p_tp1": 0., "stress_p_tp1": .002}
+    held = apply_model_gate(plan, model)
+    assert held["status"] == "GET READY"
+    assert summary("evaluated", evaluated=True, early=held)["original_reasons"] == [
+        "Executable option premium requires review"]
+    missing_quote = {"missing": ["Awaiting a current exact-expiry option quote."]}
+    assert summary("evaluated", evaluated=True, early=missing_quote)["original_reasons"] == [
+        "Executable exact-expiry quote required"]
 
 
 def test_latest_only_cannot_be_overwritten_by_older_or_marked_recent_later(tmp_path):

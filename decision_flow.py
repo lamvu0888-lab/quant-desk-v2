@@ -410,7 +410,9 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     track = track or BASELINE
     attempts = getattr(ctx, "paper_rank_attempts", None)
     trace = None
-    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and plan["status"] in ENTRY_STATES
+    model_hold = (plan["status"] == "GET READY" and plan.get("rank_contracts")
+                  and (plan.get("model") or {}).get("p_tp1") is not None)
+    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and (plan["status"] in ENTRY_STATES or model_hold)
             and not ctx.preview and "gemini" not in plan):
         from paper_rank_audit import RankAttempt
         trace = RankAttempt(plan, plan.get("option_quote") or getattr(ctx, "paper_display_quote", None), ctx)
