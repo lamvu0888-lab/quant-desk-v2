@@ -14,7 +14,7 @@ from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
-from structural_risk import BUDGETS, paper_budget
+from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS, paper_budget
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none, valid_date
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
@@ -146,15 +146,26 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     target2_bid = max(0., float(value(spec, plan.get("tp2") or target, remaining, iv, rate, dividend)) - half)
     size = numeric(row.get("ask_size"))
     size_cap = 1 if size is None else max(0,floor(size))
-    cap = min(2, size_cap, floor(budget/debit), floor(remaining_loss/benchmark_loss))
-    qty = min(cap, floor(paper_budget()/benchmark_loss))
+    trade_budget = paper_budget()
+    quantity_caps = dict(ask_size=size_cap, debit_budget=floor(budget/debit),
+                         remaining_daily_risk=floor(remaining_loss/benchmark_loss))
+    cap = min(2, *quantity_caps.values())
+    quantity_caps["per_trade_risk"] = floor(trade_budget/benchmark_loss)
+    qty = min(cap, quantity_caps["per_trade_risk"])
     if qty < 1:
-        raise ValueError("Ask size, buying budget or remaining modeled loss capacity cannot cover one contract.")
+        blocked = [key for key, limit in quantity_caps.items() if limit < 1]
+        reason = SIZE_REASONS[blocked[0]] if len(blocked) == 1 else MULTIPLE_SIZE_LIMITS
+        limits = dict(ask_size=size, debit_budget=budget, remaining_daily_risk=remaining_loss,
+                      per_trade_risk=trade_budget)
+        rejection = dict(blocked_by=blocked, quantity_caps=quantity_caps, limits=limits,
+                         debit_per_contract=debit, modeled_risk_per_contract=benchmark_loss)
+        return dict(eligible=False, quantity=0, reason=reason, risk_per_contract=benchmark_loss,
+                    fee_per_side=fee, size_rejection=rejection)
     g = greeks(spec, spot, years, iv, rate, dividend)
     delta, gamma, theta, vega = [float(g[key]) for key in ("delta","gamma","theta","vega")]
     paths, end_idx, end_spot, p_target = shared
     net, mae, exit_spot, exit_minute = _path_marks(spec, (paths,end_idx,end_spot,years,spot,target,stop),
-                           iv,rate,dividend,half,ask,fee,paper_budget()/qty)
+                           iv,rate,dividend,half,ask,fee,trade_budget/qty)
     avg = float(np.mean(net))
     # Monte Carlo numerical precision only. It excludes uncertainty in historical fit, execution and IV.
     mc_se = float(np.std(net, ddof=1) / np.sqrt(len(net)))
@@ -477,17 +488,30 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
                 if abs((stamp-at).total_seconds())>MAX_SYNC_GAP:
                     item["reason"]="Option and underlying timestamps are too far apart."
                     continue
-                if spread_fraction(raw)>MAX_RELATIVE_SPREAD or item["ask"]*spec.multiplier+FEE>MAX_DEBIT:
-                    item["reason"]="Spread or single-contract debit exceeds the paper limit."
+                width = spread_fraction(raw)
+                debit = item["ask"] * spec.multiplier + FEE
+                wide, over_budget = width > MAX_RELATIVE_SPREAD, debit > MAX_DEBIT
+                if wide or over_budget:
+                    item["reason"] = "Spread or single-contract debit exceeds the paper limit."
+                    if standalone_paper:
+                        item.update(reason=PRICE_REASONS[wide, over_budget], fee_per_side=FEE,
+                                    price_check=dict(spread=width, spread_limit=MAX_RELATIVE_SPREAD,
+                                                     debit_per_contract=debit, debit_budget=MAX_DEBIT))
                     continue
                 try:
                     calibrated=calibrate_quote(spec,raw,spot,at,ctx.now,carry,div,max_quote_age=QUOTE_SECONDS)
                     if not calibrated.iv or not calibrated.midpoint_iv:
                         item["reason"]="No valid midpoint IV from synchronized option and underlying observations."
                         continue
-                    item.update(_estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div,MAX_DEBIT,capacity),calibrated))
+                    estimate = _estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div,MAX_DEBIT,capacity),calibrated)
+                    if "size_rejection" in estimate and not standalone_paper:
+                        item["reason"] = "Ask size, buying budget or remaining modeled loss capacity cannot cover one contract."
+                        continue
+                    item.update(estimate)
+                    if "size_rejection" in estimate:
+                        continue
                 except ValueError as exc:
-                    item["reason"] = str(exc) if str(exc) in ("Ask size, buying budget or remaining modeled loss capacity cannot cover one contract.", "CRR grid unstable at this carry and IV", "Invalid scenario inputs") else "Option repricing could not produce a valid scenario."
+                    item["reason"] = str(exc) if str(exc) in ("CRR grid unstable at this carry and IV", "Invalid scenario inputs") else "Option repricing could not produce a valid scenario."
                     continue
                 except ArithmeticError:
                     item["reason"]="Option repricing could not produce a finite result."

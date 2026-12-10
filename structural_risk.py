@@ -6,6 +6,18 @@ import os
 from terminal_data import positive, time_or_none
 
 BUDGETS = (100, 150, 200)
+SIZE_REASONS = {
+    "ask_size": "Quoted ask size cannot cover one contract.",
+    "debit_budget": "Single-contract debit exceeds the paper buying budget.",
+    "remaining_daily_risk": "Remaining daily modeled loss capacity cannot cover one contract.",
+    "per_trade_risk": "Per-trade modeled loss limit cannot cover one contract.",
+}
+MULTIPLE_SIZE_LIMITS = "Multiple sizing limits cannot cover one contract."
+PRICE_REASONS = {
+    (True, False): "Quoted spread exceeds the paper ranking limit.",
+    (False, True): SIZE_REASONS["debit_budget"],
+    (True, True): "Both quoted spread and single-contract debit exceed the paper limits.",
+}
 
 
 def paper_budget():

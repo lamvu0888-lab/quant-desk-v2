@@ -82,11 +82,12 @@ class RankAttempt:
         self.max_age = min(ctx.option_max_age, EXECUTION_QUOTE_SECONDS)
         self.paused = ctx.paused
         self.routes = list(getattr(ctx, "paper_display_chain_reads", ()))
-        self.broad = "history" in (getattr(ctx, "monitor_features", ()) or ()) and enabled("RECORD")
+        self.broad = (plan["status"] != "GET READY" and "history" in (getattr(ctx, "monitor_features", ()) or ())
+                      and enabled("RECORD"))
         self.listing_routes = {}
         self.rows = []
         self.listings = []
-        self.result = {"version": 2, "decision_at": as_of.isoformat(), "entry_status": plan["status"],
+        self.result = {"version": 3, "decision_at": as_of.isoformat(), "entry_status": plan["status"],
                        "setup": plan.get("setup"), "score": numeric(plan.get("score")),
                        "displayed": _book(displayed, as_of) if displayed else None,
                        "status":"interrupted", "gate":None, "started_at":None, "finished_at":None}
@@ -202,6 +203,9 @@ class RankAttempt:
                         gate=None if row["eligible"] else row.get("reason"),
                         **{k:numeric(row.get(k)) for k in ("quantity", "risk_reward", "risk_per_contract",
                                                             "expected_net", "target_net", "fee_per_side")})
+            for checked in ("price_check", "size_rejection"):
+                if checked in row:
+                    book[checked] = row[checked]
             books.append(book)
         listings = []
         for row in self.listings:

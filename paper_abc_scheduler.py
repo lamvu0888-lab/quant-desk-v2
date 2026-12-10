@@ -12,6 +12,7 @@ from v3_provenance import display_plan, simulated_feed
 from terminal_data import time_or_none, chart_buckets, completed_boundary, first_listed_dte, listed_dtes
 from tradytics_feed import Feed
 from cash_pair import clocks, cash_structure_issue
+from schwab_feed import current_spx_pair_during_cooldown
 from data_utils import field
 from webull_feed import price_source
 from datetime import timedelta
@@ -101,8 +102,17 @@ def _pick_pair(base, preference, now_fn, *, pause=time.sleep):
                 if source == "Webull" and base.webull_store:
                     snap = base.webull_store.prices([base.ticker]).get(base.ticker)
                 candidate = replace(base, price_provider=source, webull_prices=snap, now=now_fn())
+                retained = ()
+                if (source == "Schwab" and base.ticker == "SPX" and getattr(base, "paper_cash_scan", False)
+                        and not candidate.preview and not candidate.paused):
+                    views = current_spx_pair_during_cooldown(candidate.schwab_quote, candidate.schwab_bars, candidate.now)
+                    if views:
+                        retained = [name for name, feed in zip(("quote", "history"), views) if feed.cooldown_after_success]
+                        candidate.schwab_quote, candidate.schwab_bars = views
                 pair = read_price(candidate)
                 gate = _cash_gate(candidate, pair)
+                if retained:
+                    gate["cooldown_cache_used"] = retained
                 attempts[source] = gate
                 # Before the first 5m close, a verified 1m pair can serve the KLI
                 # opening check. The A/B/C gate keeps its missing-5m reason.
@@ -294,6 +304,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             ctx = Desk(symbol, now, store, False, False, dte, True, source,
                        webull_store=webull, schwab_store=schwab)
             ctx.expiry_waiting = dte is None
+            ctx.paper_cash_scan = report
             if scan_kli:
                 ctx.journal = review_journal
             native_flow = None

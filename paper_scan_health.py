@@ -113,6 +113,7 @@ REASONS = {
     "opposes the reaction": "Observed footprint opposes the setup",
     "breakout needs participation": "Breakout participation missing",
     "reversal needs": "Opposing pressure or momentum has not turned",
+    "review the executable option premium": "Executable option premium requires review",
     "exact-expiry": "Executable exact-expiry quote required",
     "contract": "Contract selection, liquidity or executable quantity gate",
     "reward/risk": "Insufficient reward/risk or premium review required",
@@ -279,6 +280,9 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
                      "contiguous_1m": numeric(check.get("contiguous_1m")), "setup_lag_seconds":numeric(check.get("setup_lag_seconds")),
                      "quote_state": _choice(check.get("quote_state"), CASH_STATES),
                      "candle_state": _choice(check.get("candle_state"), CASH_STATES)})
+        retained = [name for name in ("quote", "history") if name in (check.get("cooldown_cache_used") or [])]
+        if retained:
+            cash[-1]["cooldown_cache_used"] = retained
     plan = plan or {}
     timing = plan.get("feed_timing") or {}
     modes = (early or {}).get("confirmation_modes") or {}
@@ -599,6 +603,11 @@ def render_status(data):
                    f"1m close {et_time(row['candle'])} received {et_time(row.get('bar_received_at'))} · "
                    f"latest 5m close {et_time(row.get('latest_5m_close'))} · quote {row.get('quote_state') or 'unverified'}, "
                    f"candles {row.get('candle_state') or 'unverified'} · contiguous minutes {row.get('contiguous_1m') if row.get('contiguous_1m') is not None else '—'}")
+        if row.get("cooldown_cache_used"):
+            labels = {"quote": "cash quote", "history": "completed candles"}
+            inputs = [labels[key] for key in row["cooldown_cache_used"] if key in labels]
+            if inputs:
+                st.caption(f"Schwab refresh rate limited · verified cached {' and '.join(inputs)} at the original timestamps.")
     st.caption(f"Evaluated setup close {et_time(data['setup_at'])} · entry bar {et_time(data['entry_bar_at'])}")
     if data["flow"] in FLOW and not data["feeds"]:
         st.caption(f"{FLOW[data['flow']]} Latest flow close {et_time(data['flow_at'])}.")

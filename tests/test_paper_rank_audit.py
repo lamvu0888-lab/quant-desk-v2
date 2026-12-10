@@ -204,8 +204,12 @@ def test_private_trace_distinguishes_cash_expiry_from_option_expiry(inputs, monk
     assert trace["evaluated"] and all(b["option_expired_at_completion"] is False for b in trace["evaluated"])
 
 
-@pytest.mark.parametrize("history,record,expected", [(False, False, False), (False,True,False), (True,False,False), (True,True,True)])
-def test_wide_books_are_bounded_and_essential_venues_survive(inputs, monkeypatch, history, record, expected):
+@pytest.mark.parametrize("status,history,record,expected", [
+    ("ENTER LONG", False, False, False), ("ENTER LONG", False, True, False),
+    ("ENTER LONG", True, False, False), ("ENTER LONG", True, True, True),
+    ("GET READY", True, True, False),
+])
+def test_wide_books_are_bounded_and_essential_venues_survive(inputs, monkeypatch, status, history, record, expected):
     from paper_rank_audit import MAX_EVALUATED_BOOKS, MAX_ROUTING_BOOKS, RankAttempt
     ctx, _ = inputs
     monkeypatch.setenv("QD_V3_RECORD", str(record))
@@ -218,7 +222,7 @@ def test_wide_books_are_bounded_and_essential_venues_survive(inputs, monkeypatch
             rows.append(dict(contract=code, source=venue, expiry=exp, type="call", eligible=False,
                              quote_at=NOW.isoformat(), received_at=NOW.isoformat(), reason="Stale quote"))
     selected, displayed = rows[-1]["contract"], rows[-3]["contract"]
-    trace = RankAttempt(PLAN, {"contract":displayed, "source":"Webull"}, ctx)
+    trace = RankAttempt({**PLAN, "status":status}, {"contract":displayed, "source":"Webull"}, ctx)
     trace.rows = rows
     trace.result.update(selected_contract=selected, selected_source="Schwab")
     for venue in ("Webull", "Schwab"):
@@ -234,3 +238,83 @@ def test_wide_books_are_bounded_and_essential_venues_survive(inputs, monkeypatch
     assert essential <= {(row["contract"],row["source"]) for row in routed}
     assert len(routed) == (MAX_ROUTING_BOOKS if expected else len(essential))
     assert sum(r["omitted_matching_books"] for r in report["routing"]) == len(rows)-len(routed)
+
+
+def test_premium_hold_persists_exact_size_rejection_without_reserving(tmp_path, monkeypatch):
+    import decision_flow
+    normal_iv = decision_flow.read_iv
+
+    def rich_premium(*args, **kwargs):
+        return {**normal_iv(*args, **kwargs), "ratio":1.524, "rank30":.85}
+
+    monkeypatch.setattr(decision_flow, "read_iv", rich_premium)
+    monkeypatch.setenv("QD_PAPER_TRADE_RISK", "0.50")
+    positions, requested, journal = replay(tmp_path, monkeypatch, "SPY", BASELINE)
+    candidate, = journal.records("SPY", "candidate")
+    plan = candidate["payload"]["plan"]
+    assert plan["status"] == "GET READY" and plan["premium_review_required"]
+    assert not positions and not requested and not candidate["payload"]["entry_alert_id"]
+    event, = journal.records("SPY", "paper_scan_event")
+    record, = journal.records("SPY", KIND)
+    assert event["payload"]["rank_attempt_id"] == record["id"]
+    trace = record["payload"]["attempts"][BASELINE]
+    assert trace["entry_status"] == "GET READY" and trace["status"] == "unavailable"
+    assert trace["detail_scope"] == "execution evidence" and trace["capacity"] == 1000
+    book, = trace["evaluated"]
+    assert book["contract"] == plan["option_quote"]["contract"] and book["source"] == "Webull"
+    assert book["ask_size"] == 2 and book["quantity"] == 0
+    sizing = book["size_rejection"]
+    assert sizing["blocked_by"] == ["per_trade_risk"]
+    assert sizing["limits"]["per_trade_risk"] == .5
+    assert sizing["quantity_caps"]["per_trade_risk"] == 0
+    assert sizing["quantity_caps"]["ask_size"] == 2
+    assert sizing["quantity_caps"]["remaining_daily_risk"] >= 1
+    assert sizing["debit_per_contract"] == pytest.approx(book["ask"] * 100 + .65)
+    assert sizing["modeled_risk_per_contract"] > .5
+    assert "per-trade" in event["payload"]["stages"]["original"]["rank_gate"].lower()
+
+
+def test_multiple_zero_caps_are_preserved_on_the_same_book(inputs, monkeypatch):
+    ctx, chain = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW
+    def empty_at_ask(*args, **kwargs):
+        feed, label = chain(*args, **kwargs)
+        for row in feed.rows:
+            row["ask_size"] = 0
+        return feed, label
+    monkeypatch.setattr(ranking, "contract_chain", empty_at_ask)
+    monkeypatch.setenv("QD_PAPER_TRADE_RISK", "0.25")
+    result = ranking.recommend(ctx, PLAN, {}, remaining_loss=.5)
+    assert result["selected"] is None
+    size_rejects = [row for row in result["candidates"] if row.get("size_rejection")]
+    assert size_rejects and all(row["reason"] == ranking.MULTIPLE_SIZE_LIMITS for row in size_rejects)
+    assert len(size_rejects) == result["diagnostics"]["rejected"][ranking.MULTIPLE_SIZE_LIMITS]
+    for row in size_rejects:
+        rejection = row["size_rejection"]
+        assert rejection["blocked_by"] == ["ask_size", "remaining_daily_risk", "per_trade_risk"]
+        assert rejection["quantity_caps"]["debit_budget"] >= 1
+
+
+def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, monkeypatch):
+    ctx, chain = inputs
+    ctx.monitor_features = ("monitor", "paper")
+    ctx.paper_risk_clock = lambda: NOW
+
+    def expensive_or_wide(*args, **kwargs):
+        feed, label = chain(*args, **kwargs)
+        for row, (bid, ask) in zip(feed.rows, ((1.00, 1.25), (51.00, 51.01), (45.00, 57.00))):
+            row.update(bid=bid, ask=ask)
+        return feed, label
+
+    monkeypatch.setattr(ranking, "contract_chain", expensive_or_wide)
+    result = ranking.recommend(ctx, PLAN, {}, remaining_loss=1000)
+    assert result["selected"] is None
+    assert set(result["diagnostics"]["rejected"]) == {
+        "Quoted spread exceeds the paper ranking limit.", "Single-contract debit exceeds the paper buying budget.",
+        "Both quoted spread and single-contract debit exceed the paper limits."}
+    assert all("risk_per_contract" not in row for row in result["candidates"])
+    for row in result["candidates"]:
+        checked = row["price_check"]
+        assert checked["debit_per_contract"] == pytest.approx(row["ask"] * 100 + .65)
+        assert checked["spread_limit"] == .20 and checked["debit_budget"] == 5000
