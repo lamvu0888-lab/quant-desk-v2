@@ -431,6 +431,9 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     capacity_checked = risk_clock() if risk_clock else ctx.now
     if trace is not None:
         trace.start(capacity_checked)
+    if (getattr(ctx, "paper_atm_selection", False) and track in ACTIVE_BOOKS and not ctx.preview
+            and "gemini" not in plan):
+        mode = "paper_atm"
     ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, **({"trace": trace} if trace is not None else {}))
     ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
                    capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())

@@ -306,3 +306,29 @@ def test_same_series_primary_ageout_preserves_venue_priority(inputs, monkeypatch
     assert not rated["alternatives"]
     if expected == "Schwab":
         assert rated["diagnostics"]["listings"][0]["rejected"] == {engine.EXPIRED_DURING_RANK:1}
+
+
+@pytest.mark.parametrize("atm_has_size, selected_strike", [(True, 100), (False, 101)])
+def test_paper_near_money_selects_despite_negative_path_expectancy(inputs, monkeypatch, atm_has_size, selected_strike):
+    ctx, get_chain = inputs
+    ctx.paper_atm_selection = True
+    ctx.paper_risk_clock = lambda: NOW
+    ctx.monitor_features = ("monitor", "paper")
+    def sized_chain(*args, **kwargs):
+        feed, source = get_chain(*args, **kwargs)
+        for row in feed.rows:
+            row["bid_size"] = 5 if row["strike"] != 100 or atm_has_size else 0
+        return feed, source
+    def flat(candles, now, plan, spot, minutes, opened):
+        paths = np.full((100, minutes + 1), spot)
+        return dict(close=paths, low=paths[:, 1:], high=paths[:, 1:]), 250, 2
+    monkeypatch.setattr(engine, "contract_chain", sized_chain)
+    monkeypatch.setattr(engine, "_market_paths", flat)
+    plan = {**PLAN, "structural_risk": True, "tp1": 102.}
+    old = engine.recommend(ctx, plan, {}, remaining_loss=1000)
+    assert old["selected"] is None
+    assert any(r.get("expected_net", 0) < 0 for r in old["candidates"])
+    new = engine.recommend(ctx, plan, {}, "paper_atm", remaining_loss=1000)
+    assert new["selected"]["strike"] == selected_strike
+    assert new["selected"]["dte"] == min(row["dte"] for row in new["candidates"] if row["eligible"])
+    assert new["selected"]["risk_reward"] >= 1.35

@@ -330,6 +330,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 continue
             if scan_kli:
                 ctx.paper_risk_clock = now_fn
+                ctx.paper_atm_selection = symbol in SYMBOLS
                 # _pick_pair clones Desk; attach non-dataclass flags to the selected instance.
                 ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai", "ml"))
                 if report and symbol in SYMBOLS:
