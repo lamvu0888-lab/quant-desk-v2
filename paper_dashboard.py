@@ -7,6 +7,7 @@ import os
 import signal
 from pathlib import Path
 import sqlite3
+import psycopg
 import sys
 from threading import Event
 import time
@@ -490,6 +491,38 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
                                    **{k:v for k,v in row.items() if k!="Standard UTC"}}
                                   for row in pairs], hide_index=True)
+        if not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
+            from contextlib import closing
+            try:
+                with closing(read_connection()) as db:
+                    trials = [json.loads(row[0]) for row in db.execute(
+                        "SELECT body FROM qd_hold_trial ORDER BY parent_id,minutes")]
+            except (sqlite3.Error, OSError, psycopg.Error):
+                st.info("Holding-period journal unavailable.")
+            else:
+                pairs = {}
+                for trial in trials:
+                    if not selected_symbol or trial["symbol"] == selected_symbol:
+                        pairs.setdefault(trial["id"], {})[trial["hold_minutes"]] = trial
+                comparison = []
+                for arms in pairs.values():
+                    first = next(iter(arms.values()))
+                    row = {"Entry (ET)": display_time(first["opened"]), "Ticker": first["symbol"],
+                           "Strategy": first["track"], "Contract": first["contract"]}
+                    for minutes in (15, 20, 30):
+                        arm = arms.get(minutes)
+                        result = "Missing" if not arm else arm["state"]
+                        if arm and (arm["coverage_gap"] or arm["shortened"]):
+                            result = "Incomplete coverage or shortened window"
+                        elif arm and arm["state"] == "CLOSED":
+                            result = realized(arm)
+                        row[f"{minutes} min"] = result
+                    comparison.append(row)
+                if comparison:
+                    st.caption("Matched entry asks and quantities. Net dollars include exit bids and commissions.")
+                    st.dataframe(comparison, hide_index=True)
+                else:
+                    st.info("Waiting for the first eligible breakout paper fill.")
         if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
             from contextlib import closing
             from exit_performance import replay_premium_baseline, summarize as exit_summary
