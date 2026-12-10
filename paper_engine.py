@@ -72,6 +72,10 @@ class PaperLedger:
             db.execute("""CREATE TABLE IF NOT EXISTS qd_exit_trial (
                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, session TEXT NOT NULL,
                 updated TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS qd_hold_trial (
+                parent_id TEXT NOT NULL, minutes INTEGER NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL,
+                PRIMARY KEY (parent_id, minutes))""")
+            db.execute("CREATE INDEX IF NOT EXISTS qd_hold_active ON qd_hold_trial(state)")
             db.execute("CREATE INDEX IF NOT EXISTS qd_exit_active ON qd_exit_trial(state,updated)")
             db.execute("CREATE INDEX IF NOT EXISTS qd_paper_active ON qd_paper_trade(state,updated)")
             db.execute("""CREATE TABLE IF NOT EXISTS qd_budget_trial (
@@ -246,6 +250,43 @@ def begin_exit_trial(book, db, trade, halted, now):
     book.execute(db, "INSERT INTO qd_exit_trial VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                  trial["id"], trial["origin"], trial["session"], stamp(now), trial["state"], dump(trial))
     return trial
+
+
+def start_hold_trials(book, db, trade):
+    plan = trade["plan"]
+    if (trade.get("track") not in ACTIVE_BOOKS or trade["symbol"] not in DEFAULT_MONITORED
+            or (plan.get("contract_recommendation") or {}).get("mode") != "paper_atm"
+            or not plan.get("structural_risk") or plan.get("hold") != 15
+            or plan.get("setup") not in ("Breakout close", "Breakout and retest", "Early confirmed breakout")):
+        return
+    start = ceil_minute(time_or_none(trade["origin"]))
+    cutoff = min(rth_bounds(trade["session"])[1] - timedelta(seconds=30), time_or_none(trade["last_trade_at"]))
+    for minutes in (15, 20, 30):
+        deadline = start + timedelta(minutes=minutes)
+        trial = {**trade, "hold_minutes": minutes, "deadline": stamp(min(deadline, cutoff)),
+                 "last_covered": trade["opened"], "coverage_gap": False, "shortened": cutoff < deadline}
+        book.execute(db, "INSERT INTO qd_hold_trial VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+                     trade["id"], minutes, trial["state"], dump(trial))
+
+
+def update_hold_trial(trial, ctx, quote, halted):
+    now = ctx.now
+    if now - time_or_none(trial["last_covered"]) > timedelta(seconds=90):
+        trial["coverage_gap"] = True
+    if now >= rth_bounds(trial["session"])[1] or now > time_or_none(trial["deadline"]) + timedelta(seconds=90):
+        trial.update(state="UNRESOLVED", reason="No verified exit within the observation window")
+        return
+    receipt = time_or_none(quote.get("received_at")) if quote else None
+    sized = (receipt and quote["at"] <= receipt <= now and positive(quote.get("bid_size"))
+             and 0 <= (now - quote["at"]).total_seconds() <= QUOTE_AGE)
+    cash = ctx.chart_quote if sized else None
+    if cash and abs((cash["at"] - quote["at"]).total_seconds()) <= 10:
+        trial["last_covered"] = stamp(now)
+    before = len(trial["fills"])
+    update_trade(trial, ctx, quote if sized else None, halted)
+    if len(trial["fills"]) > before:
+        trial["fills"][-1].update(source=quote.get("source", "Webull"), received_at=stamp(receipt),
+                                  bid_size=quote["bid_size"], ask=quote.get("ask"))
 
 
 def fast_setup(plan):
@@ -850,6 +891,7 @@ class PaperWorker:
             active = book.rows(db, "WHERE state IN ('OPEN','PENDING')")
             active.extend(book.rows(db, "WHERE state='OPEN'", trials=True))
             active.extend(book.rows(db, "WHERE state='OPEN'", budgets=True))
+            holds = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_hold_trial WHERE state='OPEN'")]
             recent_closed = book.rows(db, "WHERE session=? AND state='CLOSED' AND updated>=?", str(day),
                                       stamp(now-timedelta(minutes=19)))
             halted = {track: book.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
@@ -861,14 +903,15 @@ class PaperWorker:
         follow = [t for t in recent_closed if t["plan"].get("structural_risk") and
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
         observed = open_rows + follow
-        symbols = sorted({t["symbol"] for t in active+follow if t["plan"].get("source") == "Webull"})
+        current_holds = [t for t in holds if t["session"] == str(day)]
+        symbols = sorted({t["symbol"] for t in active+follow+current_holds if t["plan"].get("source") == "Webull"})
         try:
             snapshots = self.webull.prices(symbols) if self.webull and symbols else {}
         except DataError:
             snapshots = {}
         try:
-            quotes = (executable_quotes(self.webull, self.schwab, sorted({row["contract"] for row in observed}), self.get_now)
-                      if observed and session_state(now)["status"] == "OPEN" else {})
+            quotes = (executable_quotes(self.webull, self.schwab, sorted({row["contract"] for row in observed + current_holds}), self.get_now)
+                      if (observed or current_holds) and session_state(now)["status"] == "OPEN" else {})
         except DataError:
             quotes = {}
 
@@ -971,6 +1014,7 @@ class PaperWorker:
                 halt_account_if_needed(book, db, pnl, halted, day)
                 book.save(db, trade, self.get_now())
                 if trade["state"] == "OPEN":
+                    start_hold_trials(book, db, trade)
                     start_budget_trials(book, db, trade, risk, halted, self.get_now())
                 trial = begin_exit_trial(book, db, trade, halted[POLICY] or halted[BASELINE], self.get_now())
                 if trial and trial["state"] == "OPEN":
@@ -980,5 +1024,16 @@ class PaperWorker:
                         book.set_meta(db, LOSS_KEYS[POLICY], str(day))
                 if halted[track]:
                     book.set_meta(db, LOSS_KEYS[track], str(day))
+        for trial in holds:
+            track = trial["track"]
+            try:
+                update_hold_trial(trial, desk(trial), quotes.get(trial["contract"]),
+                                  halted[track] or halted[BASELINE])
+            except DataError:
+                trial["coverage_gap"] = True
+            assert_lock()
+            with book.journal.connection() as db:
+                book.execute(db, "UPDATE qd_hold_trial SET state=?,body=? WHERE parent_id=? AND minutes=?",
+                             trial["state"], dump(trial), trial["id"], trial["hold_minutes"])
         with book.journal.connection() as db:
             book.set_meta(db, "heartbeat", stamp(self.get_now()))
