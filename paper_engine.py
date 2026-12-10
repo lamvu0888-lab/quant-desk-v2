@@ -518,6 +518,9 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             received = row.get("received_at")
             if received is None or not row["at"] <= received <= get_now():
                 return False
+        if ranking.get("mode") == "paper_atm" and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
+            trade["reason"] = "Waiting for executable bid and ask size on the selected contract"
+            return False
         if row["ask"] > selected["ask"]:
             trade["reason"] = "Executable ask exceeds the ranked entry limit"
             return False

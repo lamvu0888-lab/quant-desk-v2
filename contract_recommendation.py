@@ -32,6 +32,7 @@ MAX_SYNC_GAP = 30
 MAX_RELATIVE_SPREAD = .20
 SIM_PATHS = 256
 CASH_EXPIRED_DURING_RANK = "Underlying cash quote expired during contract ranking."
+OUTSIDE_NEAR_MONEY = "Outside ATM and adjacent OTM strikes."
 EXPIRED_DURING_RANK = "Selected contract quote expired while evaluating this snapshot."
 
 
@@ -163,6 +164,16 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
                     fee_per_side=fee, size_rejection=rejection)
     g = greeks(spec, spot, years, iv, rate, dividend)
     delta, gamma, theta, vega = [float(g[key]) for key in ("delta","gamma","theta","vega")]
+    if base["mode"] == "paper_atm":
+        target_net = (target_bid - ask) * spec.multiplier - 2 * fee
+        rr = float(target_net / benchmark_loss)
+        allowed = rr >= 1.35 if plan.get("structural_risk") else rr > 0
+        return dict(eligible=allowed, quantity=qty, spread=spread_fraction(row),
+                    reason="Near-money paper contract" if allowed else "Insufficient target reward relative to stressed stop loss after costs.",
+                    cost=round(debit*qty, 2), risk_per_contract=benchmark_loss, risk_reward=rr,
+                    target_net=round(float(target_net)*qty, 2), fee_per_side=fee, rate=rate, dividend=dividend,
+                    iv=iv, delta=delta, gamma=gamma, theta=theta, vega=vega, target_premium=float(target_bid),
+                    target2_premium=target2_bid, stop_premium=float(stop_bid), stressed_stop_premium=stressed_stop)
     paths, end_idx, end_spot, p_target = shared
     net, mae, exit_spot, exit_minute = _path_marks(spec, (paths,end_idx,end_spot,years,spot,target,stop),
                            iv,rate,dividend,half,ask,fee,trade_budget/qty)
@@ -291,6 +302,14 @@ def _quote_record(raw, ctx, day, source, feed):
     return spec,out
 
 
+def _near_money_strike(symbol, spot, strike, side):
+    # Paper policy uses a one-point ETF grid and five-point SPX grid.
+    step = 5 if symbol == "SPX" else 1
+    lower = floor(spot / step) * step
+    atm = min((lower, lower + step), key=lambda k: (abs(k - spot), -side * k))
+    return strike == atm or strike == atm + side * step
+
+
 def _rank_key(row, mode):
     if mode == "net_profit":
         value = row["expected_net"]
@@ -339,7 +358,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
     if not ctx.preview and (display_plan(plan) or simulated_context(ctx,read)):
         result["simulated"] = True
         return _unavailable(result,"Synthetic decision context excluded.")
-    if mode not in MODES:
+    near_money = mode == "paper_atm" and getattr(ctx, "paper_atm_selection", False)
+    if mode not in MODES and not near_money:
         return _unavailable(result,"Unknown contract ranking mode.")
     status = _opportunity(plan)
     if not status:
@@ -378,17 +398,20 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
     dtes = _dtes(listing,ctx)
     if not dtes:
         return _unavailable(result,"Waiting for a verified listing of expirations.")
-    try:
-        paths, count, sessions = _market_paths(read.get("candles") or [],ctx.now,plan,spot,hold,bounds[0])
-    except (DataError,KeyError,ValueError,TypeError,OverflowError):
-        return _unavailable(result,"Insufficient completed price history for the shared path model.")
-    end_idx,end_spot,p_target = _terminal_market(paths,spot,side,target,stop)
-    shared = paths,end_idx,end_spot,p_target
-    result["diagnostics"] = diag = {"training_bars":count,"training_sessions":sessions,"paths":len(end_idx),
-        "probability_basis":"Validated prior outcomes for the ticker, DTE band, regime and setup. Each original timestamp contributes one representative to a cohort.",
-        "target_before_stop":p_target,"dtes":dtes,"listings":[],"rejected":{}, "fees_per_side":FEE,
-        "assumptions":"Conditioned RTH price paths, constant base IV, ask entry, modeled bid exits and fees. "
-                      "Estimates use one-minute monitoring and are not a calibrated contract win rate."}
+    shared = None
+    diag = result["diagnostics"] = {"dtes": dtes, "listings": [], "rejected": {}, "fees_per_side": FEE}
+    if not near_money:
+        try:
+            paths, count, sessions = _market_paths(read.get("candles") or [],ctx.now,plan,spot,hold,bounds[0])
+        except (DataError,KeyError,ValueError,TypeError,OverflowError):
+            return _unavailable(result,"Insufficient completed price history for the shared path model.")
+        end_idx,end_spot,p_target = _terminal_market(paths,spot,side,target,stop)
+        shared = paths,end_idx,end_spot,p_target
+        diag.update({"training_bars":count,"training_sessions":sessions,"paths":len(end_idx),
+            "probability_basis":"Validated prior outcomes for the ticker, DTE band, regime and setup. Each original timestamp contributes one representative to a cohort.",
+            "target_before_stop":p_target,
+            "assumptions":"Conditioned RTH price paths, constant base IV, ask entry, modeled bid exits and fees. "
+                          "Estimates use one-minute monitoring and are not a calibrated contract win rate."})
     if trace is not None:
         # Keep the original venue rows even if deduplication replaces the candidates list.
         trace.rows, trace.listings = result["candidates"], diag["listings"]
@@ -484,6 +507,13 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
                     item["reason"]="Exit window extends beyond tradable life."
                 if item["reason"]:
                     continue
+                if near_money:
+                    if not _near_money_strike(ctx.ticker, spot, spec.strike, side):
+                        item["reason"] = OUTSIDE_NEAR_MONEY
+                        continue
+                    if not positive(item["bid_size"]) or not positive(item["ask_size"]):
+                        item["reason"] = "Missing executable two-sided size."
+                        continue
                 stamp = time_or_none(item["quote_at"])
                 if abs((stamp-at).total_seconds())>MAX_SYNC_GAP:
                     item["reason"]="Option and underlying timestamps are too far apart."
@@ -562,21 +592,30 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
         if prior is None or (row["eligible"], "expected_net" in row) > (prior["eligible"], "expected_net" in prior):
             preferred[row["contract"]] = row
     result["candidates"] = [row for row in result["candidates"] if preferred.get(row["contract"], row) is row]
-    eligible=sorted((r for r in result["candidates"] if r["eligible"]),key=lambda row:_rank_key(row,mode))
+    eligible = [row for row in result["candidates"] if row["eligible"]]
+    if near_money:
+        eligible.sort(key=lambda r: (r["dte"] != getattr(ctx, "dte", None), r["dte"],
+                                     abs(r["strike"]-spot), -side*r["strike"], r["spread"], r["contract"]))
+    else:
+        eligible.sort(key=lambda row: _rank_key(row, mode))
     diag["rejected"] = dict(Counter(r["reason"] for r in result["candidates"] if not r["eligible"]))
     if not eligible:
         if expired_qualified:
             return _unavailable(result, CASH_EXPIRED_DURING_RANK if completed >= cash_expires else EXPIRED_DURING_RANK)
-        top=Counter(diag["rejected"]).most_common(1)
+        reasons = Counter(diag["rejected"])
+        if near_money and len(reasons) > 1:
+            reasons.pop(OUTSIDE_NEAR_MONEY, None)
+        top = reasons.most_common(1)
         return _unavailable(result,top[0][0] if top else "No usable broker option chain for the listed expirations.")
     best=eligible[0]
     lifetime = quote_lifetime if compare_rejected_quotes else timedelta(seconds=QUOTE_SECONDS)
     expires = min(cash_expires, time_or_none(best["quote_at"]) + lifetime)
     if expires <= completed:
         return _unavailable(result, EXPIRED_DURING_RANK)
+    objective = "near-money paper selection" if near_money else MODES[mode].lower()
     if len(eligible)>1:
         median_spread = float(np.median([row["spread"] for row in eligible]))
-        best["reason"] += f" The median eligible spread is {median_spread:.1%}; this series ranks first by {MODES[mode].lower()}."
-    result.update(status=status,reason=f"{best['label']} ranks first by {MODES[mode].lower()} among {len(eligible)} eligible series.",
+        best["reason"] += f" The median eligible spread is {median_spread:.1%}; this series ranks first by {objective}."
+    result.update(status=status,reason=f"{best['label']} ranks first by {objective} among {len(eligible)} eligible series.",
                   selected=best,alternatives=eligible[1:4],expires_at=expires.isoformat())
     return result

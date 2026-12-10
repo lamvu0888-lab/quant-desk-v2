@@ -149,6 +149,7 @@ FILL_REASONS = {
     "WAIT for a structural stop and stressed exact-contract valuation", "Opening broker-confirmation entry window elapsed during lookup",
     "Ranked contract expired during executable quote verification", "Entry window elapsed during lookup",
     "Waiting for current underlying price", "Waiting for a fresh post-alert executable quote on the ranked contract",
+    "Waiting for executable bid and ask size on the selected contract",
     "Executable ask exceeds the ranked entry limit", "Executable spread exceeds the 20% maximum",
     "Dollar-risk, executable size or debit budget cannot cover a contract", "New KLI paper entries are paused",
     "An active account strategy already holds this ticker", "Another Gemini paper position is open for this ticker",

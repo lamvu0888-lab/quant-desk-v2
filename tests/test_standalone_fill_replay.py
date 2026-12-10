@@ -108,7 +108,7 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
 
     def chain(ctx, exp, right):
         root = "SPXW" if symbol=="SPX" else symbol
-        strike = 7100 if spx_cache else round(spot)
+        strike = 7055 if spx_cache else round(spot)
         code = f"{root}{now:%y%m%d}{'C' if right=='call' else 'P'}{strike*1000:08d}"
         row = dict(contract=code,type=right,strike=strike,expiry=exp,symbol=symbol,multiplier=100,
                    standard=True,updated_at=now.isoformat(),delay_minutes=0,bid_size=2,ask_size=2,iv=.24)
@@ -212,6 +212,8 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         monkeypatch.setattr(ranking,"contract_chain",lambda ctx,exp,right,**kw:(chain(ctx,exp,right),"Webull"))
     # Deterministic forecast paths isolate scan -> ranking -> fill mechanics.
     def paths(candles,now,plan,start,horizon,opened):
+        if symbol in ("SPY", "SPX", "QQQ"):
+            pytest.fail("Standalone near-money selection requested a profit forecast")
         steps = np.tile(np.linspace(0, max(.8, abs(plan["tp1"]-start)*1.5),horizon+1),(100,1))
         steps[-10:] *= -1
         price = start + steps
@@ -247,6 +249,7 @@ def test_standalone_scan_opens_ranked_series(tmp_path,monkeypatch,symbol,family)
     assert len([r for r in positions if r["state"]=="OPEN"]) == 1
     family_key = {BASELINE: "original", EARLY: "early", KLI: "kli"}[family]
     health = journal.records(symbol, "paper_scan_health")[0]["payload"]
+    assert opens[0]["plan"]["contract_recommendation"]["mode"] == "paper_atm"
     assert health["families"][family_key] == "candidate queued"
     p=opens[0]
     status = worker_status(journal, symbol, time_or_none(p["opened"]) + timedelta(seconds=1))
@@ -405,9 +408,27 @@ def test_display_and_rank_use_only_the_current_scans_timely_book(tmp_path, monke
         assert time_or_none(selected["quote_at"]) <= time_or_none(selected["received_at"]) <= time_or_none(ranked["origin"])
         assert position["contract"] == selected["contract"]
         if symbol == "SPX":
-            assert position["contract"] == "SPXW261106C07100000"
+            assert position["contract"] == "SPXW261106C07055000"
             assert requested == [position["contract"]]
             assert (position["entry_bid"], position["entry_ask"]) == (1.75, 1.80)
             assert (position["entry_bid_size"], position["entry_ask_size"]) == (2, 2)
             assert position["spread"] == pytest.approx(.05 / 1.775)
             assert 0 < position["estimated_risk"] <= position["risk_limit"]
+
+@pytest.mark.parametrize("symbol,spot,side,expected", [
+    ("SPY", 709.65, -1, {709, 710}),
+    ("SPY", 709.35, -1, {708, 709}),
+    ("QQQ", 650.5, 1, {651, 652}),
+    ("SPX", 7061.98, -1, {7055, 7060}),
+])
+def test_near_money_strikes(symbol, spot, side, expected):
+    strikes = range(int(spot) - 20, int(spot) + 21)
+    assert {k for k in strikes if ranking._near_money_strike(symbol, spot, k, side)} == expected
+
+
+def test_near_money_fill_requires_two_sided_size(tmp_path, monkeypatch):
+    def fill_quotes(source, code, selected, now):
+        return dict(at=(now + timedelta(seconds=2)).isoformat(), bid=selected["bid"],
+                    ask=selected["ask"], ask_size=2, bid_size=None)
+    positions, _, _ = replay(tmp_path, monkeypatch, "SPY", BASELINE, fill_quotes=fill_quotes)
+    assert len(positions) == 1 and positions[0]["state"] == "PENDING"
