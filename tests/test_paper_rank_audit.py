@@ -318,3 +318,15 @@ def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, 
         checked = row["price_check"]
         assert checked["debit_per_contract"] == pytest.approx(row["ask"] * 100 + .65)
         assert checked["spread_limit"] == .20 and checked["debit_budget"] == 5000
+
+
+@pytest.mark.parametrize("track,key", [(BASELINE, "original"), (KLI, "kli"), (EARLY, "early")])
+def test_entry_rejected_by_ranker_is_not_reported_as_failed_setup(tmp_path, track, key):
+    journal = Journal(tmp_path / "paper.sqlite", dsn="")
+    trace = {"entry_status": "ENTER SHORT", "status": "unavailable", "selected_contract": None}
+    payload = {"phase": "evaluated", "scan_grants": ["paper"], "families": {key: "setup rejected"},
+               "_paper_rank_attempts": {track: trace}}
+    save(journal, [("SPY", NOW, payload)])
+    for kind in ("paper_scan_health", "paper_scan_event"):
+        saved, = journal.records("SPY", kind)
+        assert saved["payload"]["families"][key] == "option ranking rejected"

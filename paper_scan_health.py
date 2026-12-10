@@ -373,6 +373,14 @@ def save(journal, rows):
             attempts = payload.get("_paper_rank_attempts")
             if attempts:
                 payload = {k: v for k, v in payload.items() if k != "_paper_rank_attempts"}
+                families = dict(payload.get("families") or {})
+                for key, track in TRACKS.items():
+                    rank = attempts.get(track) or {}
+                    if (families.get(key) == "setup rejected" and rank.get("entry_status") in ("ENTER LONG", "ENTER SHORT")
+                            and rank.get("status") == "unavailable" and not rank.get("selected_contract")):
+                        families[key] = "option ranking rejected"
+                if families:
+                    payload["families"] = families
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":

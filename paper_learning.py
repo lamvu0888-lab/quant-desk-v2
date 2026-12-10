@@ -70,7 +70,7 @@ def _windows(rows, outcome):
     selected, until = [], {}
     for row in sorted(rows,key=lambda r:r["time_et"]):
         if (row["underlying_path"] != outcome or (numeric(row.get("score")) or 0) < 60
-                or row.get("phase") != "setup rejected"):
+                or row.get("phase") not in ("setup rejected", "option ranking rejected")):
             continue
         at = time_or_none(row["time_et"])
         key = row["family"], row["source"], row["direction"]
