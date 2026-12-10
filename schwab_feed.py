@@ -46,29 +46,39 @@ def quote_status(feed, now, paused=False):
     return "SESSION CLOSE" if at >= closed - 2 * MINUTE else "AGED"
 
 
+def verified_spx_quote_view(quote, now):
+    """Read the original Schwab snapshot only while its broker and receipt clocks are valid."""
+    if (not quote or not quote.snapshot or simulated_feed(quote)
+            or quote.snapshot.meta.get("source") != "Schwab" or quote.snapshot.meta.get("symbol") != "SPX"
+            or (quote.error and (quote.error.status != "COOLDOWN" or not quote.cooldown_after_success))):
+        return None
+    view = replace(quote, error=None)
+    row = view.obj
+    if (row.get("asset_type") == "INDEX" and row.get("provider_symbol") == "$SPX" and row.get("symbol") == "SPX"
+            and quote_status(view, now) == "FRESH QUOTE"
+            and not feed_issue(view, "SPX", now, "Schwab", time_or_none(row.get("price_at")))):
+        return view
+    return None
+
+
 def current_spx_pair_during_cooldown(quote, history, now):
     """Return decision-local views of verified cash data at its original broker and receipt clocks."""
     feeds = (quote, history)
     if not any(feed.error for feed in feeds):
         return None
-    for feed in feeds:
-        if (not feed.snapshot or simulated_feed(feed) or feed.snapshot.meta.get("source") != "Schwab"
-                or feed.snapshot.meta.get("symbol") != "SPX"
-                or (feed.error and (feed.error.status != "COOLDOWN" or not feed.cooldown_after_success))):
-            return None
-    quote_view = replace(quote, error=None)
-    observation = quote_view.obj
-    if (observation.get("asset_type") != "INDEX" or observation.get("provider_symbol") != "$SPX"
-            or observation.get("symbol") != "SPX" or quote_status(quote_view, now) != "FRESH QUOTE"):
+    quote_view = verified_spx_quote_view(quote, now)
+    if (not quote_view or not history.snapshot or simulated_feed(history)
+            or history.snapshot.meta.get("source") != "Schwab" or history.snapshot.meta.get("symbol") != "SPX"
+            or (history.error and (history.error.status != "COOLDOWN" or not history.cooldown_after_success))):
         return None
-    quote_at = time_or_none(observation.get("price_at"))
+    quote_at = time_or_none(quote_view.obj.get("price_at"))
     candles = history.obj.get("candles") or []
     if not candles or history.snapshot.meta.get("session") is not None:
         return None
     latest = candles[-1]
     current_close = now.replace(second=0, microsecond=0)
     if (latest.get("closed") is not True or time_or_none(latest.get("time_utc")) != current_close - MINUTE
-            or quote_at < current_close or feed_issue(quote_view, "SPX", now, "Schwab", quote_at)
+            or quote_at < current_close
             or feed_issue(history, "SPX", now, "Schwab", current_close)):
         return None
     return quote_view, replace(history, error=None)

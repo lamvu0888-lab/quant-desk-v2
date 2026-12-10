@@ -111,3 +111,37 @@ def test_provider_cash_rejections_use_market_time(source, age, delay, price, exp
     assert order["state"] == "PENDING"
     if source == "Tradytics":
         store.get.assert_called_once_with("quotes", paused=False, symbol="SPY", limit=10)
+
+
+@pytest.mark.parametrize("case,expected", [("fresh", "OPEN"), ("before alert", "PENDING"),
+                                          ("invalidated cache", "PENDING"), ("old option", "PENDING")])
+def test_spx_fill_poll_during_refresh_cooldown(monkeypatch, case, expected):
+    order = trade()
+    now = START + timedelta(seconds=2)
+    event = START - timedelta(seconds=1) if case == "before alert" else now
+    order["symbol"] = "SPX"
+    order["plan"]["source"] = "Schwab"
+    rank = order["plan"]["contract_recommendation"]
+    code = "SPXW261116C00675000"
+    rank["symbol"] = "SPX"
+    rank["selected"].update(symbol="SPX", contract=code)
+    row = dict(symbol="SPX", provider_symbol="$SPX", asset_type="INDEX", price=675.,
+               price_at=event.isoformat(), realtime=True)
+    feed = Feed(Snapshot(row, {"symbol":"SPX", "source":"Schwab"}, now),
+                FeedError("COOLDOWN", "rate limited"), cooldown_after_success=case != "invalidated cache")
+    store = Mock()
+    store.get.return_value = feed
+    ctx = Desk("SPX", now, None, False, False, None, True, "Schwab", schwab_store=store)
+    option_at = START - timedelta(seconds=1) if case == "old option" else now
+    book = next(iter(snap(option_at).values()))
+    monkeypatch.setattr(paper_engine, "snapshot_quotes", lambda *_: {code:book})
+    attempt_entry(order, ctx, None, False, lambda: now, remaining_risk=100)
+    assert order["state"] == expected
+    assert store.get.call_args_list[0].args == ("quote",)
+    if case == "old option":
+        assert store.get.call_args_list[-1].args == ("paper_option_quotes",)
+    else:
+        store.get.assert_called_once_with("quote", symbol="SPX", paused=False)
+    if case == "fresh":
+        assert order["contract"] == code and order["entry_ask"] == book["ask"]
+        assert order["last_fill_cash"]["cooldown_cache_used"] is True
