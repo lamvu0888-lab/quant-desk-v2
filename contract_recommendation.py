@@ -429,7 +429,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
         and not ctx.preview and "gemini" not in plan and callable(getattr(ctx, "paper_risk_clock", None))
         and {"paper", "monitor"}.issubset(getattr(ctx, "monitor_features", ()) or ())
     )
-    compare_rejected_quotes = standalone_paper and status == "qualified" and remaining_loss is not None
+    watch_rank = near_money and plan.get("status") == "GET READY"
+    compare_rejected_quotes = standalone_paper and (status == "qualified" or watch_rank) and remaining_loss is not None
     quote_lifetime = timedelta(seconds=min(ctx.option_max_age, QUOTE_SECONDS))
     if trace is not None:
         trace.result["option_lifetime_seconds"] = quote_lifetime.total_seconds()
@@ -605,6 +606,12 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
         reasons = Counter(diag["rejected"])
         if near_money and len(reasons) > 1:
             reasons.pop(OUTSIDE_NEAR_MONEY, None)
+        if not reasons and watch_rank:
+            issues = {listing.get("issue") for listing in diag["listings"]}
+            if issues == {"Chain was not available at the decision timestamp."}:
+                return _unavailable(result, "Chain was not available at the decision timestamp.")
+            if issues == {"COOLDOWN"}:
+                return _unavailable(result, "Broker option chain refresh on cooldown.")
         top = reasons.most_common(1)
         return _unavailable(result,top[0][0] if top else "No usable broker option chain for the listed expirations.")
     best=eligible[0]
