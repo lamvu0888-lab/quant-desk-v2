@@ -369,8 +369,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         finally:
             db.close()
 
-    st.caption(f"Day-trade paper limits: ${MAX_DEBIT:,.0f} open premium and entry fees, "
+    st.caption(f"Budgeted paper books: ${MAX_DEBIT:,.0f} open premium and entry fees, "
                f"up to two contracts, and a ${abs(DAILY_STOP):,.0f} daily loss halt.")
+
+    st.caption("Standalone SPX, SPY and QQQ strategy tests use one contract per entry with no premium or daily loss cap.")
 
     @st.fragment(run_every=None if paused else 5)
     def view():
@@ -387,7 +389,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             if not heartbeat or (now - heartbeat).total_seconds() > HEARTBEAT_MAX_AGE:
                 st.warning("The paper worker has not reported in the last minute.")
         if halted:
-            st.warning("Daily paper loss stop reached. New entries are paused.")
+            st.warning("Daily loss halt applies to budgeted paper entries.")
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
         all_trades = trades

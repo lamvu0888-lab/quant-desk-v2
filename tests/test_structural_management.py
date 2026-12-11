@@ -165,3 +165,18 @@ def test_option_budget_includes_fees_and_daily_halt_at_exact_limit():
     assert risk.remaining(pe.BASELINE, halted)[0] == pytest.approx(.01)
     risk.pnl[pe.BASELINE] = -1000.
     assert risk.remaining(pe.BASELINE, halted) == (0., "Daily paper loss stop")
+
+
+@pytest.mark.parametrize("close,reason", [(99.7, None), (99.4, "INVALIDATED"), (98.9, "STOP")])
+def test_strategy_test_exits_on_structure_despite_premium_and_daily_losses(monkeypatch, close, reason):
+    t = position()
+    t.update(qty=1, remaining=1, risk_limit=None)
+    t["plan"]["contract_recommendation"] = {"strategy_only": True}
+    now = START + timedelta(minutes=1)
+    bar = dict(time_utc=pe.stamp(START), open=100, high=100, low=close, close=close, closed=True)
+    monkeypatch.setattr(pe, "read_price", lambda ctx: dict(bars_usable=True, candles=[bar]))
+    ctx = SimpleNamespace(now=now, chart_quote=None)
+    pe.update_trade(t, ctx, dict(at=now, bid=.01, bid_size=1), halted=True)
+    assert t["state"] == ("CLOSED" if reason else "OPEN")
+    if reason:
+        assert t["fills"][0]["reason"] == reason
