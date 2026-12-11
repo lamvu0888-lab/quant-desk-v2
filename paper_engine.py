@@ -21,7 +21,7 @@ from v3_provenance import display_plan
 from market_session import ET, rth_bounds, session_state
 from option_quotes import fresh_option_rows, spread_fraction
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
-from structural_risk import BUDGETS, discretionary, paper_budget, pivots
+from structural_risk import BUDGETS, discretionary, entry_risk_budget, paper_budget, pivots, sizing_risk_budget
 from terminal_data import chart_buckets
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, quote_row, time_or_none
 from terminal_views import Desk, read_price
@@ -34,12 +34,16 @@ FEE = 0.65
 MAX_DEBIT = 5000
 KLI = "Key Level Intelligence"
 ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
-DAILY_STOP = -1000
+DAILY_STOP = -5000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
 EXPERIMENTS = {f"Research {parent} USD {b}": (parent,b) for parent in (BASELINE,EARLY,SHADOW) for b in BUDGETS}
 LOSS_KEYS.update({name: "halt:" + name for name in EXPERIMENTS})
 HEARTBEAT_MAX_AGE = 60
+
+
+def daily_stop(track):
+    return DAILY_STOP if track in ACTIVE_BOOKS else -1000
 
 
 def clock():
@@ -546,8 +550,8 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     expiry = selected["expiry"]
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
     earliest = max(alert, time_or_none(ranking["origin"]))
-    capacity = abs(DAILY_STOP) if remaining_risk is None else remaining_risk
-    limit = paper_budget()
+    capacity = abs(daily_stop(trade.get("track", BASELINE))) if remaining_risk is None else remaining_risk
+    budget_mode = ranking.get("mode") if scoped else None
     try_alternate = scoped
     fill_terms = None
 
@@ -572,6 +576,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         # Widening since selection reduces the stressed exit bid at this broker.
         extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
         per = selected["risk_per_contract"] + extra*.75*spec.multiplier
+        limit = sizing_risk_budget(symbol, budget_mode, row["ask"], spec.multiplier, per)
         qty = min(available_contracts, new_fill_quantity({**selected, "risk_per_contract":per}, row,
                   min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
         if qty < 1:
@@ -597,6 +602,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     if not try_alternate and not entry_quote_fits(row):
         return
     qty, spread, per = fill_terms
+    limit = entry_risk_budget(symbol, budget_mode, row["ask"], spec.multiplier, qty)
     trade.update(state="OPEN", reason="Tracking Trade Plan", qty=qty, remaining=qty,
                  fast=fast, dte=(datetime.fromisoformat(expiry).date() - day).days,
                  contract=spec.code, expiry=expiry, strike=spec.strike, spot=spot, spread=spread,
@@ -819,14 +825,15 @@ class SessionRisk:
     def remaining(self, track, halted):
         books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
         combined = sum(self.pnl[t] for t in books)
-        if any(halted[t] for t in books) or combined <= DAILY_STOP or self.pnl[track] <= DAILY_STOP:
+        stop = daily_stop(track)
+        if any(halted[t] for t in books) or combined <= stop or self.pnl[track] <= stop:
             return 0., "Daily paper loss stop"
         if self.unmarked.intersection(books):
             return None, "Waiting for fresh executable bid marks on open paper positions"
         if min(self.buying_power(track)) <= 0:
             return 0., "Open positions consume the account debit or two-contract limit"
-        alone = abs(DAILY_STOP) + min(0., self.pnl[track]) - self.reserved[track]
-        pooled = abs(DAILY_STOP) + min(0., combined) - sum(self.reserved[t] for t in books)
+        alone = abs(stop) + min(0., self.pnl[track]) - self.reserved[track]
+        pooled = abs(stop) + min(0., combined) - sum(self.reserved[t] for t in books)
         amount = max(0., min(alone, pooled))
         return amount, "" if amount else "Open paper risk consumes the remaining daily loss capacity"
 
@@ -950,7 +957,7 @@ class PaperWorker:
             pnl = risk.pnl
             halt_account_if_needed(book, db, pnl, halted, day)
             for track, value in pnl.items():
-                if value <= DAILY_STOP:
+                if value <= daily_stop(track):
                     halted[track] = True
                     book.set_meta(db, LOSS_KEYS[track], str(day))
 
@@ -1010,7 +1017,7 @@ class PaperWorker:
                 if track == SHADOW and trade["state"] == "OPEN":
                     shadow_open.add(trade["symbol"])
                 risk.include(trade, self.get_now())
-                halted[track] = halted[track] or pnl[track] <= DAILY_STOP
+                halted[track] = halted[track] or pnl[track] <= daily_stop(track)
                 halt_account_if_needed(book, db, pnl, halted, day)
                 book.save(db, trade, self.get_now())
                 if trade["state"] == "OPEN":
@@ -1019,7 +1026,7 @@ class PaperWorker:
                 trial = begin_exit_trial(book, db, trade, halted[POLICY] or halted[BASELINE], self.get_now())
                 if trial and trial["state"] == "OPEN":
                     risk.include(trial, self.get_now())
-                    if pnl[POLICY] <= DAILY_STOP:
+                    if pnl[POLICY] <= daily_stop(POLICY):
                         halted[POLICY] = True
                         book.set_meta(db, LOSS_KEYS[POLICY], str(day))
                 if halted[track]:

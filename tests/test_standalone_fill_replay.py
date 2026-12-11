@@ -71,6 +71,21 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         candles = [row for row in candles if time_or_none(row["time_utc"]) != missing]
 
     spot = candles[-1]["close"]
+    # Positive SPX transport replays use a tight structural stop and wider target.
+    # Keep the original wider-stop scenario available for the budget rejection test.
+    if symbol == "SPX" and fault != "premium_risk":
+        import decision_flow
+        finalize = decision_flow.finalize_contract
+
+        def spx_scenario(ctx, plan, read, **kwargs):
+            if plan.get("direction") == 1 and plan.get("structural_risk"):
+                distance = 1. if spx_cache else .10
+                plan = {**plan, "stop": spot-distance, "tp1": spot+10*distance,
+                        "tp2": spot+15*distance}
+            return finalize(ctx, plan, read, **kwargs)
+
+        monkeypatch.setattr(monitor_engine, "finalize_contract", spx_scenario)
+        monkeypatch.setattr(decision_flow, "finalize_contract", spx_scenario)
     source = "Schwab" if symbol == "SPX" else "Webull"
     expiry = now.date().isoformat()
     minute = timedelta(minutes=1)
@@ -116,7 +131,9 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         fair = float(value(spec,spot,(spec.expires-now).total_seconds()/YEAR,.24,.04,0))
         if spx_cache:
             # Two displayed contracts on each side of a nickel-wide SPXW book.
-            row.update(bid=1.75, ask=1.80)
+            row.update(bid=7.95, ask=8.00)
+        elif symbol == "SPX" and fault != "premium_risk":
+            row.update(bid=.79, ask=.80)
         elif symbol in ("SPY", "QQQ"):
             bid = max(.01, round(fair - .005, 2))
             row.update(bid=bid, ask=round(bid + .01, 2))
@@ -261,6 +278,8 @@ def test_standalone_scan_opens_ranked_series(tmp_path,monkeypatch,symbol,family)
     assert p["contract"]==selected["contract"] and p["contract"] in requested
     assert p["symbol"]==symbol and p["entry_ask"]==selected["ask"] and p["qty"] in (1,2)
     assert p["plan"]["source"]==("Schwab" if symbol=="SPX" else "Webull")
+    if symbol == "SPX":
+        assert p["risk_limit"] == pytest.approx(.30*p["entry_ask"]*p["multiplier"]*p["qty"])
     assert p["cost"]<=5000 and p["estimated_risk"]<=p["risk_limit"]
 
 
@@ -410,9 +429,9 @@ def test_display_and_rank_use_only_the_current_scans_timely_book(tmp_path, monke
         if symbol == "SPX":
             assert position["contract"] == "SPXW261106C07055000"
             assert requested == [position["contract"]]
-            assert (position["entry_bid"], position["entry_ask"]) == (1.75, 1.80)
+            assert (position["entry_bid"], position["entry_ask"]) == (7.95, 8.00)
             assert (position["entry_bid_size"], position["entry_ask_size"]) == (2, 2)
-            assert position["spread"] == pytest.approx(.05 / 1.775)
+            assert position["spread"] == pytest.approx(.05 / 7.975)
             assert 0 < position["estimated_risk"] <= position["risk_limit"]
 
 @pytest.mark.parametrize("symbol,spot,side,expected", [
@@ -432,3 +451,29 @@ def test_near_money_fill_requires_two_sided_size(tmp_path, monkeypatch):
                     ask=selected["ask"], ask_size=2, bid_size=None)
     positions, _, _ = replay(tmp_path, monkeypatch, "SPY", BASELINE, fill_quotes=fill_quotes)
     assert len(positions) == 1 and positions[0]["state"] == "PENDING"
+
+
+
+def test_spx_rejects_modeled_loss_above_thirty_percent(tmp_path, monkeypatch):
+    positions, _, journal = replay(tmp_path, monkeypatch, "SPX", BASELINE, fault="premium_risk")
+    assert not positions
+    attempt = journal.records("SPX", "paper_rank_attempt")[0]["payload"]["attempts"][BASELINE]
+    book = attempt["evaluated"][0]
+    assert book["gate"] == "Per-trade modeled loss limit cannot cover one contract."
+    assert book["risk_per_contract"] > .30 * book["ask"] * book["multiplier"]
+
+
+@pytest.mark.parametrize("ask,size,expected_state", [(.78, 1, "OPEN"), (.78, 2, "OPEN"), (.15, 2, "PENDING")])
+def test_spx_budget_uses_executable_premium_and_filled_size(tmp_path, monkeypatch, ask, size, expected_state):
+    def fill_quotes(source, code, selected, now):
+        return dict(at=(now + timedelta(seconds=2)).isoformat(), bid=ask-.01,
+                    ask=ask, bid_size=2, ask_size=size)
+
+    positions, _, _ = replay(tmp_path, monkeypatch, "SPX", BASELINE, fill_quotes=fill_quotes)
+    position, = positions
+    assert position["state"] == expected_state
+    if expected_state == "OPEN":
+        assert position["qty"] == size
+        assert position["risk_limit"] == pytest.approx(.30 * ask * 100 * size)
+    else:
+        assert "Dollar-risk" in position["reason"]

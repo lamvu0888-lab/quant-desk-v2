@@ -161,7 +161,7 @@ def test_option_budget_includes_fees_and_daily_halt_at_exact_limit():
     risk.contracts[pe.BASELINE] = 1
     assert risk.buying_power(pe.EARLY) == (pytest.approx(1799.35), 1)
     halted = dict.fromkeys(pe.LOSS_KEYS, False)
-    risk.pnl[pe.BASELINE] = -999.99
+    risk.pnl[pe.BASELINE] = -4999.99
     assert risk.remaining(pe.BASELINE, halted)[0] == pytest.approx(.01)
-    risk.pnl[pe.BASELINE] = -1000.
+    risk.pnl[pe.BASELINE] = -5000.
     assert risk.remaining(pe.BASELINE, halted) == (0., "Daily paper loss stop")

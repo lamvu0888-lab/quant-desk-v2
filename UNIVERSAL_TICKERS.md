@@ -23,7 +23,7 @@ Open **Paper Trading** in Quant Desk to see the selected ticker’s positions, f
 
 The end-of-day report evaluates both directions for each pair of tickers enabled for historical collection. A pair needs overlapping, time-aligned observations before its lead/lag estimate can be interpreted.
 
-The minimum evidence score is 60. The active paper book caps open debit at $5,000, open quantity at two contracts and daily loss at $1,000. Its structural and emergency exits use the existing adaptive-exit policy. Gaps and thin markets can produce losses beyond a modeled exit. Per-symbol research uses chronological samples. Additional tickers require recorded data before their thresholds or models can be validated.
+The minimum evidence score is 60. The active paper book caps open debit at $5,000, open quantity at two contracts and daily loss at $5,000. Its structural and emergency exits use the existing adaptive-exit policy. Gaps and thin markets can produce losses beyond a modeled exit. Per-symbol research uses chronological samples. Additional tickers require recorded data before their thresholds or models can be validated.
 
 ## Verification
 

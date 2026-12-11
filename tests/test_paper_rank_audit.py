@@ -259,7 +259,7 @@ def test_premium_hold_persists_exact_size_rejection_without_reserving(tmp_path, 
     assert event["payload"]["rank_attempt_id"] == record["id"]
     trace = record["payload"]["attempts"][BASELINE]
     assert trace["entry_status"] == "GET READY" and trace["status"] == "unavailable"
-    assert trace["detail_scope"] == "execution evidence" and trace["capacity"] == 1000
+    assert trace["detail_scope"] == "execution evidence" and trace["capacity"] == 5000
     book, = trace["evaluated"]
     assert book["contract"] == plan["option_quote"]["contract"] and book["source"] == "Webull"
     assert book["ask_size"] == 2 and book["quantity"] == 0

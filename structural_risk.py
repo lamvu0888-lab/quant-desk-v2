@@ -25,6 +25,20 @@ def paper_budget():
     return positive(os.getenv("QD_PAPER_TRADE_RISK", "200")) or 0.
 
 
+def entry_risk_budget(symbol, mode, ask, multiplier, quantity=1):
+    """SPX standalone paper risk scales with the premium actually committed."""
+    if symbol == "SPX" and mode == "paper_atm":
+        return ask * multiplier * quantity * .30
+    return paper_budget()
+
+
+def sizing_risk_budget(symbol, mode, ask, multiplier, loss_per_contract):
+    one = entry_risk_budget(symbol, mode, ask, multiplier)
+    if loss_per_contract > one:
+        return one
+    return entry_risk_budget(symbol, mode, ask, multiplier, 2)
+
+
 def buffered(reference, side, atr, regime, accelerating=False):
     multiplier = (.50 if accelerating else .30) if regime == "Expanding" else (.10 if regime == "Compressing" else .20)
     raw = reference - side * atr * multiplier
