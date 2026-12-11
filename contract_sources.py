@@ -172,7 +172,7 @@ def broker_route_gate(feed, row, symbol, expiry, right, now, max_age, paused):
     return "Expired contract" if min(spec.expires, spec.last_trade) <= now else None
 
 
-def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
+def usable_chain(feed, ctx, expiry, right, *, broker_only=False, strike=None):
     max_age = ctx.option_max_age
     if broker_only:
         if not feed.snapshot or feed.snapshot.received_at > ctx.now:
@@ -194,7 +194,7 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False):
 
 
 def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False,
-                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES, prior_webull=None, observe=None):
+                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES, workspace_strike=None, prior_webull=None, observe=None):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
@@ -206,7 +206,8 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
             quote = ctx.chart_quote
             feed = ctx.webull_store.options(ctx.ticker, expiry, quote["price"] if quote else None,
                                             ctx.now, paused=ctx.paused, browse=can_browse,
-                                            workspace_side=right, workspace_strikes=workspace_strikes)
+                                            workspace_side=right, workspace_strikes=workspace_strikes,
+                                            **({"exact_strike": workspace_strike} if workspace_strike is not None else {}))
             label = "Webull"
         else:
             feed, label = ctx.option_chain(expiry, provider="Webull", right=right, near=False,
@@ -221,7 +222,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
             if pinned_ok:
                 return prior_webull, label
         else:
-            usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only)
+            usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only, strike=workspace_strike)
             if observe:
                 observe(feed, label, expiry, "broker read", "routed" if usable else "unusable")
             if usable:
@@ -230,7 +231,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
     if ctx.schwab_store and is_security(ctx.ticker):
         feed = live_feed(ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry,
                                               right=right, paused=ctx.paused))
-        usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only)
+        usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only, strike=workspace_strike)
         if observe:
             observe(feed, "Schwab", expiry, "broker read", "routed" if usable else "unusable")
         if usable:
@@ -241,7 +242,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
                     candidates[0] if candidates else (Feed(error=FeedError("UNAVAILABLE", "Broker option quotes unavailable.")), "Broker"))
     feed, label = ctx.option_chain(expiry, provider="Tradytics", right=right, near=False)
     feed = live_feed(feed)
-    if usable_chain(feed, ctx, expiry, right, broker_only=broker_only):
+    if usable_chain(feed, ctx, expiry, right, broker_only=broker_only, strike=workspace_strike):
         return feed, label
     candidates.append((feed, label))
     # Preserve the selected provider's explanation when all live requests are unusable.

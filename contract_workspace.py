@@ -1,9 +1,7 @@
 """Decision-oriented contract scenarios using the desk's verified quotes and listed series."""
 from instrument_universe import is_security
-from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import os
 
 import numpy as np
@@ -19,7 +17,7 @@ from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, posit
 from terminal_style import kpis, style_chart
 from v3_movement import enabled
 from v3_provenance import live_record, simulated_feed
-from webull_feed import DEFAULT_WORKSPACE_STRIKES, MAX_WORKSPACE_STRIKES
+from webull_feed import DEFAULT_WORKSPACE_STRIKES
 from v3_options import (UNITS, YEAR, block_simulation, contract_spec, greeks,
                         scenario, skew_scenario, timeline, value)
 
@@ -107,88 +105,6 @@ def nearby_strike_window(rows, spot, side, count=DEFAULT_WORKSPACE_STRIKES):
     return [entry for entry in rows if entry[0].strike in selected], groups
 
 
-def chain_selection(rows, ctx, spot, expiry, side, strike_count=DEFAULT_WORKSPACE_STRIKES):
-    prefix=f"opc_{ctx.ticker}_{expiry}_{side}"
-    link=st.session_state.get("opc_link") or {}
-    if link.get("pending"):
-        st.session_state[prefix+"_chosen"]=link["code"]
-        # An old filter or dataframe selection must never redirect a Trade Plan link.
-        for suffix in ("money","sort","ask","delta","spread","fresh"):
-            st.session_state.pop(prefix+"_"+suffix,None)
-        st.session_state[prefix+"_revision"]=int(st.session_state.get(prefix+"_revision",0))+1
-    window, groups = nearby_strike_window(rows, spot, side, strike_count)
-    st.caption(f"{side.title()} strikes vs. {ctx.ticker} {format_strike(spot)}"
-               + f" · {len(groups['ITM'])}/{strike_count} ITM · {len(groups['OTM'])}/{strike_count} OTM"
-               + (" · ATM shown separately." if groups["ATM"] else " · No exact ATM strike."))
-    if min(len(groups["ITM"]), len(groups["OTM"])) < strike_count:
-        st.caption("Showing available verified listings only. The selected expiration or feed sample may have fewer strikes than requested.")
-    if link and link.get("expiry") == expiry and link.get("side") == side:
-        linked = next((entry for entry in rows if entry[0].code == link.get("code")), None)
-        if linked is not None and linked not in window:
-            window = window + [linked]
-            st.caption("The Trade Plan contract is included separately from the nearest-strike counts.")
-    with st.expander("Filter strikes"):
-        mny=st.segmented_control("Moneyness",["All","ATM","ITM","OTM"],default="All",key=prefix+"_money") or "All"
-        sort=st.selectbox("Sort strikes",["Nearest price","Tightest spread","Highest volume","Lowest ask","Highest absolute Delta"],key=prefix+"_sort")
-        bounds=st.columns(3)
-        max_ask=bounds[0].number_input("Maximum ask ($)",min_value=.01,value=None,key=prefix+"_ask")
-        delta=bounds[1].number_input("Minimum |Delta|",min_value=0.,max_value=1.,value=None,key=prefix+"_delta")
-        max_width=bounds[2].number_input("Maximum spread (%)",min_value=0.,value=None,key=prefix+"_spread")
-        fresh=st.checkbox("Fresh quotes only",key=prefix+"_fresh")
-    def order(entry):
-        spec,row,_=entry
-        if sort=="Tightest spread":
-            val=spread_fraction(row)
-        elif sort=="Highest volume":
-            volume=numeric(row.get("volume"));val=-volume if volume is not None else None
-        elif sort=="Lowest ask":
-            val=positive(row.get("ask"))
-        elif sort=="Highest absolute Delta":
-            d=numeric(row.get("delta"));val=-abs(d) if d is not None else None
-        else:
-            val=abs(spec.strike-spot)
-        return val is None,val or 0.,abs(spec.strike-spot),spec.code
-    filtered=[]
-    for entry in window:
-        spec,row,status=entry
-        category=moneyness(spec.strike,side,spot)
-        ask=positive(row.get("ask")); width=spread_fraction(row); d=numeric(row.get("delta"))
-        if mny!="All" and category!=mny or fresh and status!="Fresh quote":
-            continue
-        if max_ask is not None and (ask is None or ask>max_ask):
-            continue
-        if delta is not None and (d is None or abs(d)<delta):
-            continue
-        if max_width is not None and (width is None or width*100>max_width):
-            continue
-        filtered.append(entry)
-    if not filtered:
-        st.info("No listed strike matches these filters.")
-        return None
-    filtered.sort(key=order)
-    counts=Counter(entry[0].strike for entry in rows)
-    def strike_label(spec):
-        label=format_strike(spec.strike)
-        if counts[spec.strike]>1:
-            root=spec.code.split(next(c for c in spec.code if c.isdigit()),1)[0]
-            label+=f" · {spec.settlement.split(' · ')[0]} ({root})"
-        return label
-    labels=[{"Strike":strike_label(spec),"Type":moneyness(spec.strike,side,spot),
-             "Bid":number(row.get("bid"),dollar=True),"Ask":number(row.get("ask"),dollar=True)} for spec,row,_ in filtered]
-    # A new list identity prevents a stale row index picking another contract after quotes reorder.
-    digest=sha256("|".join(v[0].code for v in filtered).encode()).hexdigest()[:12]
-    selkey=prefix+"_chosen"
-    selected=st.session_state.get(selkey)
-    idx=next((i for i,e in enumerate(filtered) if e[0].code==selected),0)
-    table=st.dataframe(labels,hide_index=True,width="stretch",row_height=28,
-                       height=min(10,len(filtered))*28+35,key=prefix+"_chain_"+digest+str(st.session_state.get(prefix+"_revision",0)),
-                       on_select="rerun",selection_mode="single-row-required",selection_default={"selection":{"rows":[idx]}})
-    picked=table.selection.rows
-    idx=picked[0] if picked and picked[0]<len(filtered) else idx
-    st.session_state[selkey]=filtered[idx][0].code
-    return filtered[idx]
-
-
 def open_recommendation(symbol, expiry, side, contract, target, arrival, entry, *, preview=False, invalidation=None):
     """Streamlit button callback, before the destination widgets are created."""
     from terminal_data import valid_date
@@ -265,12 +181,6 @@ def advanced(ctx,spec,ask,chain_rate):
     return rate,dividend,fee,qty,shock,use_skew,entry,step,norm,rth,extra,path,eval_mode,bounds
 
 
-def strike_count_control(*, disabled=False):
-    return st.number_input("Strikes per group", min_value=1, max_value=MAX_WORKSPACE_STRIKES,
-                           value=DEFAULT_WORKSPACE_STRIKES, step=1, key="opc_strike_count", disabled=disabled,
-                           help="Up to this many in-the-money and this many out-of-the-money strikes for the selected side. Exact ATM is separate.")
-
-
 def contracts(ctx):
     from contract_sources import contract_chain,contract_expirations
     from decision_ui import dashboard_decision
@@ -315,38 +225,42 @@ def contracts(ctx):
     a,b,c=st.columns(3)
     exp=a.selectbox("Expiration",dates,format_func=lambda d:f"{(d-today).days}DTE · {d:%b %d, %Y}",key="opc_exp_"+ctx.ticker)
     side=b.segmented_control("Side",["call","put"],default="call",format_func=str.title,key="opc_side") or "call"
-    with c:
-        strike_count=strike_count_control(disabled=spot is None)
+    strike_key = f"opc_strike_{ctx.ticker}"
+    if link.get("pending"):
+        st.session_state[strike_key] = format_strike(int(link["code"][-8:]) / 1000)
+    raw = c.text_input("Strike", key=strike_key, placeholder="Nearest strike", on_change=clear_link).strip()
+    strike = positive(raw.replace(",", "")) if raw else None
+    if raw and (strike is None or not np.isfinite(strike) or strike > 99999.999):
+        st.info("Enter a positive option strike.")
+        return
     feed,source=contract_chain(ctx,exp.isoformat(),side,browse=ctx.ticker=="XSP",workspace=True,
-                               workspace_strikes=strike_count)
+                               workspace_strike=strike)
     rows=listed_chain(ctx,feed,exp.isoformat(),side,spot)
+    if link.get("pending"):
+        rows = [entry for entry in rows if entry[0].code == link["code"]]
+    if strike is not None:
+        rows = [entry for entry in rows if entry[0].strike == strike]
     if not rows:
-        if feed.snapshot and feed.snapshot.meta.get("coverage_note"):
-            st.caption(feed.snapshot.meta["coverage_note"])
-        if ctx.ticker == "XSP" and (feed.loading or feed.error):
-            st.info(f"{source} · {feed.error or 'Loading XSP option quotes'}")
+        if feed.loading:
+            st.info("Loading contract quote…")
         else:
-            st.info(f"{source} · no verified {side} series is available for {exp:%b %d}. Check quote access in Data Health.")
+            st.info(f"No verified {ctx.ticker} {raw} {side} quote for {exp:%b %d}.")
         if link.get("pending"):
             st.button("Browse current contracts",on_click=clear_link)
         return
-    if spot is None:
-        st.info("No fresh XSP index quote. You can browse option quotes; moneyness and pricing are paused.")
-        st.caption(feed.snapshot.meta.get("coverage_note") or f"{source} · XSP option quotes")
-        st.dataframe([{"Strike":format_strike(spec.strike), "Bid":number(row.get("bid"),dollar=True),
-                       "Ask":number(row.get("ask"),dollar=True), "Status":status,
-                       "Quote time":et_time(row.get("updated_at"))} for spec,row,status in rows],
-                     hide_index=True,width="stretch")
-        return
-    if link.get("pending") and not any(spec.code==link["code"] for spec,_,_ in rows):
-        st.warning("The exact recommended contract is absent from the current chain.")
-        st.button("Browse current contracts",on_click=clear_link)
-        return
-    selection=chain_selection(rows,ctx,spot,exp,side,strike_count)
-    if selection is None:
-        return
-    spec,row,status=selection
+    matches = [entry for entry in rows if entry[0].strike == rows[0][0].strike]
+    if len(matches) > 1:
+        by_code = {entry[0].code: entry for entry in matches}
+        code = st.selectbox("Listed series", sorted(by_code))
+        spec,row,status = by_code[code]
+    else:
+        spec,row,status = matches[0]
     code=spec.code
+    if spot is None:
+        st.write(f"{contract_label(spec, ctx.ticker, today)} · {source} · {status}")
+        st.write(f"Bid {number(row.get('bid'), dollar=True)} · Ask {number(row.get('ask'), dollar=True)}")
+        st.info("Waiting for a fresh underlying quote for pricing analysis.")
+        return
     linked=bool(link and link["code"]==code and link["expiry"]==exp and link["side"]==side)
     if link.get("pending") and not linked:
         st.warning("Waiting for the recommended strike selection.")

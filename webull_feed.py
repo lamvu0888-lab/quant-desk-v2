@@ -422,7 +422,7 @@ class WebullFeedStore:
         return result
 
     def options(self, symbol, expiry, spot, now, *, paused=False, browse=False, workspace_side=None,
-                workspace_strikes=DEFAULT_WORKSPACE_STRIKES):
+                workspace_strikes=DEFAULT_WORKSPACE_STRIKES, exact_strike=None):
         day = valid_date(expiry)
         bounds = rth_bounds(day) if day else None
         unanchored = spot is None
@@ -431,7 +431,9 @@ class WebullFeedStore:
             return Feed()
         # A display sample must never enter the spot-anchored cache used by analysis.
         key = (symbol, expiry, "browse") if unanchored else (symbol, expiry)
-        if not unanchored and workspace_side in ("call", "put"):
+        if exact_strike is not None and workspace_side in ("call", "put"):
+            key = (symbol, expiry, "exact", workspace_side, exact_strike)
+        elif not unanchored and workspace_side in ("call", "put"):
             # UI-only expanded quotes never replace the existing trading/analysis sample.
             count = max(1, min(MAX_WORKSPACE_STRIKES, int(workspace_strikes)))
             # Bucket reads so small display adjustments can reuse the same quotes.
@@ -473,7 +475,10 @@ class WebullFeedStore:
         # listing. Filtering only after pagination can exhaust the page budget
         # on contracts belonging to other expirations.
         filters["end_date"] = expiry
-        if spot is not None:
+        if len(key) == 5 and key[2] == "exact":
+            low = high = key[4]
+            filters.update(strike_price_gte=str(low), strike_price_lte=str(high))
+        elif spot is not None:
             low, high = round(spot * (1 - width), 3), round(spot * (1 + width), 3)
             filters.update(strike_price_gte=str(low), strike_price_lte=str(high))
         contracts, seen, cursor = {}, set(), None
@@ -535,12 +540,15 @@ class WebullFeedStore:
         symbol, expiry = key[:2]
         root = "SPXW" if symbol == "SPX" else symbol
         workspace_side, width = key[3:] if len(key) == 5 and key[2] == "workspace" else (None, None)
-        contracts = self._discover(key[:2] if workspace_side else key, root, spot)
+        exact = len(key) == 5 and key[2] == "exact"
+        contracts = self._discover(key[:2] if workspace_side else key, root, key[4] if exact else spot)
         # Without spot, show a bounded sample spread across listed strikes, not a synthetic ATM.
         selected = []
         for right in (workspace_side,) if workspace_side else ("call", "put"):
             rows = [row for row in contracts.values() if row["type"] == right]
-            if workspace_side:
+            if exact:
+                rows = [row for row in rows if row["strike"] == key[4] and right == key[3]]
+            elif workspace_side:
                 # Nearest distinct strikes on each side of spot, with exact ATM separate.
                 ordered = sorted(rows, key=lambda row: (abs(row["strike"] - spot), row["contract"]))
                 above = {row["strike"]: row for row in reversed(ordered) if row["strike"] > spot}

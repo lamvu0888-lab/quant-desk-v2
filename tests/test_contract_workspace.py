@@ -69,32 +69,25 @@ def test_nearest_distinct_strikes_are_balanced_and_keep_exact_atm(side, lower, u
     assert len(sparse) == 3 and not groups["ATM"] and not groups[upper]
 
 
-def test_strike_grid_renders_balanced_counts_in_the_contract_ui():
+def test_strike_input_keeps_exact_price_when_switching_side():
     app = AppTest.from_string("""
-from types import SimpleNamespace
-from contract_workspace import chain_selection, strike_count_control
-import streamlit as st
-ctx = SimpleNamespace(ticker="SPX")
-side = st.segmented_control("Side", ["call", "put"], default="call", key="test_side")
-count = strike_count_control()
-rows = [(SimpleNamespace(strike=k, code=str(k)), {}, "Fresh quote") for k in range(40, 161)]
-chain_selection(rows, ctx, 100, "expiry", side, count)
-""", default_timeout=30).run()
+from terminal_demo import DEMO_AT, DemoStore
+from terminal_views import Desk
+from contract_workspace import contracts
+contracts(Desk("SPY", DEMO_AT, DemoStore("SPY"), True, False, 0, True))
+""", default_timeout=60).run()
+    ctx = preview()
+    feed, _ = contract_chain(ctx, str(ctx.session), "call")
+    strike = listed_chain(ctx, feed, str(ctx.session), "call", ctx.chart_quote["price"])[0][0].strike
+    app.text_input(key="opc_strike_SPY").set_value(str(strike)).run()
     for side in ("call", "put"):
-        app.segmented_control(key="test_side").set_value(side).run()
+        app.segmented_control(key="opc_side").set_value(side).run()
         assert not app.exception
-        assert any(f"{side.title()} strikes vs. SPX 100 · 10/10 ITM · 10/10 OTM · ATM shown separately"
-                   in c.value for c in app.caption)
-        frame = app.dataframe[0].value
-        assert len(frame) == 21
-        assert frame["Type"].value_counts().to_dict() == {"ITM": 10, "OTM": 10, "ATM": 1}
-    selector = app.number_input(key="opc_strike_count")
-    assert selector.proto.max == 50 and selector.proto.min == 1
-    for count in (1, 37, 50):
-        app.number_input(key="opc_strike_count").set_value(count).run()
-        assert not app.exception
-        assert any(f"{count}/{count} ITM · {count}/{count} OTM" in c.value for c in app.caption)
-        assert app.dataframe[0].value["Type"].value_counts().to_dict() == {"ITM": count, "OTM": count, "ATM": 1}
+        assert app.text_input(key="opc_strike_SPY").value == str(strike)
+        assert any(f"{strike:g} {side.title()}" in m.value for m in app.markdown)
+    app.text_input(key="opc_strike_SPY").set_value("99999").run()
+    assert any("No verified" in m.value for m in app.info)
+    assert not app.get("plotly_chart")
 
 
 def test_all_detail_panels_and_manual_analysis():
