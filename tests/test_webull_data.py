@@ -185,6 +185,12 @@ def test_workspace_option_sample_is_balanced_and_does_not_expand_trading_sample(
     assert wide.meta["workspace_strikes"] == 50
 
     requests.clear()
+    exact_key = key + ("exact", right, 145)
+    exact = WebullFeedStore._read_options(store, exact_key, 100, NOW)[exact_key]
+    assert [(r["strike"], r["type"]) for r in exact.data] == [(145, right)]
+    assert [len(batch) for batch in requests] == [1]
+
+    requests.clear()
     default = WebullFeedStore._read_options(store, key, 100, NOW)[key]
     assert [len(batch) for batch in requests] == [20]
     assert sum(row["type"] == right for row in default.data) == 10
