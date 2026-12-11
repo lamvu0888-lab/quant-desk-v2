@@ -88,7 +88,7 @@ def test_kli_shares_bid_marks_contract_cap_and_daily_pnl():
     r.unmarked.add(pe.KLI)
     assert r.remaining(pe.BASELINE,halted)[0] is None
     r.unmarked.clear()
-    r.pnl[pe.KLI],r.pnl[pe.BASELINE]=-350,-650
+    r.pnl[pe.KLI],r.pnl[pe.BASELINE]=-2350,-2650
     for name in pe.ACTIVE_BOOKS:
         assert r.remaining(name,halted)==(0.,"Daily paper loss stop")
     assert r.remaining(pe.SHADOW,halted)[0]==1000

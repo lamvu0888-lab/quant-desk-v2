@@ -207,7 +207,7 @@ def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path)
         save(db, {"id":"base-open","track":BASELINE,"state":"OPEN","fills":[],"entry_ask":5.,
                   "remaining":1,"mark_at":START.isoformat(),"mark_bid":4.75,"plan":{}})
     # A legacy open trade without a stressed valuation reserves the remaining debit.
-    expected = 1000 - 80 - 26.30 - 476.30
+    expected = 5000 - 80 - 26.30 - 476.30
     assert ranking_capacity(journal, START, BASELINE)[0] == pytest.approx(expected - 100)
     assert ranking_capacity(journal, START, SHADOW)[0] == 0.
     assert ranking_capacity(journal, START, EARLY)[0] == pytest.approx(expected - 100)

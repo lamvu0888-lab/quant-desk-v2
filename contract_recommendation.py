@@ -14,7 +14,7 @@ from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
-from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS, paper_budget
+from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS, sizing_risk_budget
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none, valid_date
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
@@ -147,7 +147,7 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     target2_bid = max(0., float(value(spec, plan.get("tp2") or target, remaining, iv, rate, dividend)) - half)
     size = numeric(row.get("ask_size"))
     size_cap = 1 if size is None else max(0,floor(size))
-    trade_budget = paper_budget()
+    trade_budget = sizing_risk_budget(ctx.ticker, base["mode"], ask, spec.multiplier, benchmark_loss)
     quantity_caps = dict(ask_size=size_cap, debit_budget=floor(budget/debit),
                          remaining_daily_risk=floor(remaining_loss/benchmark_loss))
     cap = min(2, *quantity_caps.values())
