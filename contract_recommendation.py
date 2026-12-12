@@ -14,7 +14,7 @@ from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
-from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS, paper_budget
+from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, RISK_AND_STALE, SIZE_REASONS, paper_budget
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none, valid_date
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
@@ -612,6 +612,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
         reasons = Counter(diag["rejected"])
         if near_money and len(reasons) > 1:
             reasons.pop(OUTSIDE_NEAR_MONEY, None)
+            if set(reasons) == {SIZE_REASONS["per_trade_risk"], "Stale quote"}:
+                return _unavailable(result, RISK_AND_STALE)
         top = reasons.most_common(1)
         return _unavailable(result,top[0][0] if top else "No usable broker option chain for the listed expirations.")
     best=eligible[0]

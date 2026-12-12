@@ -12,6 +12,7 @@ SIZE_REASONS = {
     "remaining_daily_risk": "Remaining daily modeled loss capacity cannot cover one contract.",
     "per_trade_risk": "Per-trade modeled loss limit cannot cover one contract.",
 }
+RISK_AND_STALE = "Per-trade modeled loss limit cannot cover one contract. Other quotes were stale."
 MULTIPLE_SIZE_LIMITS = "Multiple sizing limits cannot cover one contract."
 PRICE_REASONS = {
     (True, False): "Quoted spread exceeds the paper ranking limit.",

@@ -14,7 +14,7 @@ from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS
 from paper_engine import ceil_minute, realized
 from paper_scan_health import FILL_REASONS, STATUSES, TRACKS, _reasons, _stamp, ledger_evidence
-from structural_risk import MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS
+from structural_risk import MULTIPLE_SIZE_LIMITS, PRICE_REASONS, RISK_AND_STALE, SIZE_REASONS
 from terminal_data import numeric, time_or_none
 
 EVENT = "paper_scan_event"
@@ -24,7 +24,7 @@ SETUPS = {EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch
           "Key level rejection", "Key level bounce"}
 CAPACITY = FILL_REASONS | {"Waiting for a current paper worker heartbeat", "Paper risk ledger unavailable",
                            "Paper risk ledger unreadable"}
-RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values()) | {MULTIPLE_SIZE_LIMITS, "Stale quote", "No quote timestamp", "Delayed quote", "Wide spread",
+RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values()) | {MULTIPLE_SIZE_LIMITS, RISK_AND_STALE, "Stale quote", "No quote timestamp", "Delayed quote", "Wide spread",
     BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE,
     "Waiting for an aligned directional plan with no active block.",
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",

@@ -332,3 +332,32 @@ def test_paper_near_money_selects_despite_negative_path_expectancy(inputs, monke
     assert new["selected"]["strike"] == selected_strike
     assert new["selected"]["dte"] == min(row["dte"] for row in new["candidates"] if row["eligible"])
     assert new["selected"]["risk_reward"] >= 1.35
+
+
+def test_near_money_risk_gate_survives_stale_other_expirations(inputs, monkeypatch):
+    from paper_evidence import stages
+
+    ctx, get_chain = inputs
+    ctx.paper_atm_selection = True
+    ctx.paper_risk_clock = lambda: NOW
+    ctx.monitor_features = ("monitor", "paper")
+    monkeypatch.setenv("QD_PAPER_TRADE_RISK", ".50")
+
+    def mixed_chain(context, expiry, right, **kwargs):
+        feed, source = get_chain(context, expiry, right, **kwargs)
+        if expiry == NOW.date().isoformat():
+            feed.snapshot.data[:] = [row for row in feed.rows if row["strike"] == 100]
+        for row in feed.rows:
+            row["bid_size"] = 5
+            if expiry != NOW.date().isoformat():
+                row["updated_at"] = (NOW - timedelta(seconds=440)).isoformat()
+        return feed, source
+
+    monkeypatch.setattr(engine, "contract_chain", mixed_chain)
+    plan = {**PLAN, "structural_risk": True, "tp1": 102.}
+    rank = engine.recommend(ctx, plan, {}, "paper_atm", remaining_loss=1000)
+    assert rank["selected"] is None
+    assert rank["diagnostics"]["rejected"]["Stale quote"] == 6
+    assert rank["diagnostics"]["rejected"][engine.SIZE_REASONS["per_trade_risk"]] == 1
+    assert "Per-trade modeled loss" in rank["reason"] and "stale" in rank["reason"]
+    assert stages({**plan, "contract_recommendation": rank}, "SPY", NOW)["rank_gate"] == rank["reason"]
