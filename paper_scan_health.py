@@ -34,6 +34,13 @@ FLOW = {
     "Waiting for flow": "No completed Tradytics options-flow window yet.",
     "Paused": "Options-flow polling was paused.",
 }
+DEALER_STATES = {
+    "Verified", "Paused", "Provider error", "Waiting for data", "Delayed or stale",
+    "Invalid exposure metadata", "Invalid model or receipt time", "Invalid exposure as-of time",
+    "Wrong exposure session", "Missing or stale observation time", "Missing or unexpected exposure unit",
+    "Exposure scope mismatch", "Invalid or stale model spot time", "Invalid exposure rows",
+    "Invalid or mismatched exposure row", "Duplicate strike in response",
+}
 SOURCES = PRICE_SOURCES
 STATUSES = {"WAIT", "AVOID", "GET READY", "ENTER LONG", "ENTER SHORT",
             "WAITING FOR KEY LEVEL", "APPROACHING KEY LEVEL", "REACTION DEVELOPING",
@@ -143,6 +150,8 @@ REASONS = {
 # Ledger reasons are engine-owned literals. Match exact phrases or the known
 # compound timeout prefix; do not display unrecognized provider messages.
 FILL_REASONS = {
+    "Waiting for fresh watchlist permission for this ticker", "Fill window elapsed without fresh watchlist permission",
+    "Watchlist permission changed during paper fill verification", "Waiting for the originating ticker and cash price provider",
     "Waiting for a paper fill", "Paper trading disabled for ticker", "Synthetic data excluded from paper execution",
     "Daily paper loss stop", "Invalid Trade Plan or unsupported option root", "Opening broker-confirmation entry window elapsed",
     "Underlying no longer inside entry setup", "Scenario reward/risk fell below the minimum at fill time",
@@ -239,6 +248,44 @@ def _opening_diagnostics(kli, plan, source, now):
                     "directional_momentum", "breakout_participation", "price_only_confirmed", "footprint_confirmed",
                     "fallback_confirmed"):
             evidence[key] = raw.get(key) if type(raw.get(key)) is bool else None
+        if type(raw.get("shadow_setup_passed")) is bool:
+            evidence.update(shadow_setup_passed=raw["shadow_setup_passed"],
+                            flow_condition=_choice(raw.get("flow_condition"), {
+                                "missing", "opposing", "uncalibrated", "partial", "aligned", "mixed"}),
+                            minimum_score=numeric(raw.get("minimum_score")), min_reward_r=numeric(raw.get("min_reward_r")),
+                            reward_r=numeric(raw.get("reward_r")))
+            allowed = ("cash_source", "trigger_or_stop", "extended", "target_room", "footprint", "score")
+            if isinstance(raw.get("independent_blocks"), list):
+                evidence["independent_blocks"] = [k for k in allowed if k in raw["independent_blocks"]]
+    return evidence
+
+
+def _opening_trend(plan, modes, source, now, feeds):
+    """Remove only the recorded flow wait from the reason list, never from a live decision."""
+    from early_flow import FLOW_WAITS
+    from kli_engine import opening_fallback_window
+    from market_session import rth_bounds
+    from v3_provenance import display_plan
+    if (not now or source not in ("Schwab", "Webull") or plan.get("source") != source or display_plan(plan)
+            or plan.get("symbol") not in ("SPX", "SPY", "QQQ") or time_or_none(plan.get("detected")) != now
+            or plan.get("session") != str(now.astimezone(ET).date())
+            or not opening_fallback_window(now, rth_bounds(now.astimezone(ET).date()))):
+        return None
+    evidence = {}
+    for family, interval, reasons, waits in (
+        ("original", "5m", [*(plan.get("blocks") or []), *(plan.get("missing") or [])],
+         FLOW_WAITS | {"Waiting for two aligned 5m premium closes."}),
+        ("early", "1m", modes.get("reasons") or [],
+         {"Three consecutive aligned 1m net premium bins above the participation floor required."}),
+    ):
+        checks = feeds.get(interval) or {}
+        # Keep contrary or mixed flow explicit even when the floor is unavailable.
+        blocked = [r for r in reasons if r not in waits]
+        evidence[family] = dict(confirmation=checks.get("confirmation"),
+                                flow_wait=len(blocked) < len(reasons),
+                                other_gate_count=len(blocked),
+                                other_gates=_reasons({"reasons":blocked}, ("reasons",)),
+                                score=numeric(plan.get("score")), minimum_score=numeric(plan.get("entry_minimum")))
     return evidence
 
 
@@ -354,6 +401,14 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
             "early_reasons": _reasons(modes, ("reasons",)) if evaluated else [],
             "kli_reasons": _reasons(kli, ("paper_suppression","reasons", "missing")),
             "original_early_error": early_error, "kli_error": kli_error}
+    if dealer_state := _choice(timing.get("dealer_state"), DEALER_STATES):
+        result["dealer"] = {"state": dealer_state, "model_at": _stamp(timing.get("dealer_model_at")),
+                            "received_at": _stamp(timing.get("dealer_received_at")),
+                            "age_seconds": numeric(timing.get("dealer_age"))}
+    if phase == "evaluated" and evaluated and not early_error and early:
+        trend = _opening_trend(early, modes, source, now, result["feeds"])
+        if trend:
+            result["opening_trend_diagnostics"] = trend
     if phase == "evaluated" and not kli_error and kli and kli.get("opening_diagnostics"):
         opening = _opening_diagnostics(kli, plan, source, now)
         if opening:
@@ -374,14 +429,20 @@ def save(journal, rows):
             attempts = payload.get("_paper_rank_attempts")
             if attempts:
                 payload = {k: v for k, v in payload.items() if k != "_paper_rank_attempts"}
+                from paper_evidence import safe_rank_counts
                 families = dict(payload.get("families") or {})
+                counts = {}
                 for key, track in TRACKS.items():
                     rank = attempts.get(track) or {}
+                    if rank.get("evaluated_gates") and "paper" in (payload.get("scan_grants") or ()):
+                        counts[key] = {k:safe_rank_counts(rank.get(k)) for k in ("near_money_gates","evaluated_gates")}
                     if (families.get(key) == "setup rejected" and rank.get("entry_status") in ("ENTER LONG", "ENTER SHORT")
                             and rank.get("status") == "unavailable" and not rank.get("selected_contract")):
                         families[key] = "option ranking rejected"
                 if families:
                     payload["families"] = families
+                if counts:
+                    payload["rank_counts"] = counts
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
                              json.dumps(payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":
@@ -456,6 +517,10 @@ def ledger_evidence(row, symbol, family, queued, now):
             valid_series = False
         if valid_series and ask is not None and ask > 0 and opened and queued <= opened <= updated:
             result.update(phase="filled", opened_at=_stamp(opened), position_state=state, contract=contract, entry_ask=ask)
+            if type(trade.get("qty")) is int and trade["qty"] > 0:
+                result["quantity"] = trade["qty"]
+            if trade.get("entry_quote_source") in ("Schwab", "Webull"):
+                result["entry_source"] = trade["entry_quote_source"]
         else:
             result["blocker"] = "Fill evidence unverified"
     else:
@@ -532,6 +597,11 @@ def worker_status(journal, symbol, now):
             elif p.get("original_early_error" if key!="kli" else "kli_error"):
                 blockers = ["Strategy evaluation could not finish"]
         record = {"phase":phase, "status":p.get(key), "blockers":blockers, "last_intent":None}
+        counts = (p.get("rank_counts") or {}).get(key)
+        if counts:
+            from paper_evidence import rank_counts
+            record["near_money_rejections"] = rank_counts(counts.get("near_money_gates"))
+            record["all_rejections"] = rank_counts(counts.get("evaluated_gates"))
         latest_ref = journal.records(symbol,INTENTS,scope=key,limit=1)
         if latest_ref:
             latest_row = latest_ref[0]
@@ -555,7 +625,7 @@ def worker_status(journal, symbol, now):
             "scan_watchlist_revision":scan_revision if isinstance(scan_revision,str) and re.fullmatch(r"[a-f0-9]{7,64}",scan_revision) else None,
             "scan_worker_revision":scan_worker if isinstance(scan_worker,str) and re.fullmatch(r"[a-f0-9]{40}",scan_worker) else None,
             **{k:p.get(k) for k in ("phase","source","cash","flow","flow_at","feeds","setup_at","entry_bar_at","footprint",
-                                      "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints")},
+                                      "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints","dealer")},
             "target_room_review": public_review(p.get("target_room_review"), now, permission),
             "at":_stamp(at), "recent":recent, "families":families, "permissions":permission,
             "abc":_publication(journal, symbol, now, p.get("source") if recent and at.astimezone(ET).date() == now.astimezone(ET).date() else None)}
@@ -618,6 +688,10 @@ def render_status(data):
             if inputs:
                 st.caption(f"Schwab refresh rate limited · verified cached {' and '.join(inputs)} at the original timestamps.")
     st.caption(f"Evaluated setup close {et_time(data['setup_at'])} · entry bar {et_time(data['entry_bar_at'])}")
+    dealer = data.get("dealer") or {}
+    if state := _choice(dealer.get("state"), DEALER_STATES):
+        st.caption(f"Tradytics gamma · {state} · model {et_time(dealer.get('model_at'))} · "
+                   f"received {et_time(dealer.get('received_at'))}")
     if data["flow"] in FLOW and not data["feeds"]:
         st.caption(f"{FLOW[data['flow']]} Latest flow close {et_time(data['flow_at'])}.")
     for interval, feed in (data["feeds"] or {}).items():
@@ -640,8 +714,14 @@ def render_status(data):
         st.write(f"**{TRACKS[key]}** · {rec['phase']}" + (f" · {rec['status']}" if rec["status"] else ""))
         if rec["blockers"]:
             st.caption(" · ".join(rec["blockers"]))
+        if rec.get("near_money_rejections"):
+            st.caption("ATM and adjacent OTM · " + rec["near_money_rejections"])
+        if rec.get("all_rejections") and rec.get("all_rejections") != rec.get("near_money_rejections"):
+            st.caption("All evaluated venue rejections · " + rec["all_rejections"])
         if last := rec["last_intent"]:
             st.caption(f"Latest reservation {et_time(last['queued_at'])} · {last['phase']}" + (f" · {last['blocker']}" if last.get("blocker") else "")
+                       + (f" · {last['entry_source']}" if last.get("entry_source") else "")
+                       + (f" · {last['quantity']} ×" if last.get("quantity") else "")
                        + (f" · {last['contract']} at {last['entry_ask']:.2f} · {et_time(last['opened_at'])}" if last.get("contract") else ""))
     abc = data["abc"]
     rev = f" · v{abc['attempt_revision']}" if abc["attempt_revision"] is not None else ""

@@ -6,6 +6,7 @@ import time
 from data_utils import DataError
 from kli_review import MINUTE, target_before_stop, valid_bar
 
+from contract_recommendation import OUTSIDE_NEAR_MONEY
 from contract_sources import BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE
 from ema_trend import EMA_PULLBACK
 from instrument_universe import OCC, root_matches
@@ -25,13 +26,70 @@ SETUPS = {EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch
 CAPACITY = FILL_REASONS | {"Waiting for a current paper worker heartbeat", "Paper risk ledger unavailable",
                            "Paper risk ledger unreadable"}
 RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values()) | {MULTIPLE_SIZE_LIMITS, "Stale quote", "No quote timestamp", "Delayed quote", "Wide spread",
-    BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE,
+    BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE, OUTSIDE_NEAR_MONEY,
+    "Expected net profit or target reward is nonpositive after spread and fees.",
+    "Missing executable two-sided size.", "Option and underlying timestamps are too far apart.",
+    "Insufficient target reward relative to stressed stop loss after costs.",
+    "Target reward is below 1.35 times stressed stop loss after costs.",
+    "Option quote delay is unverified or nonzero.", "Quote timestamp follows its receipt.",
+    "Unsupported or mismatched contract specification.", "Duplicate or mismatched series.",
+    "No valid midpoint IV from synchronized option and underlying observations.",
     "Waiting for an aligned directional plan with no active block.",
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",
+    "Chain was not available at the decision timestamp.", "Broker option chain refresh on cooldown.",
     "Underlying cash quote expired during contract ranking.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
     "Insufficient completed price history for the shared path model."}
+
+
+def safe_rank_counts(gates):
+    """Allow only engine-owned labels, including archived sizing gates."""
+    counts = Counter()
+    if not isinstance(gates, dict):
+        return {}
+    for reason, count in gates.items():
+        if type(count) is int and count > 0:
+            counts[reason if reason in RANK_REASONS else "Other contract check"] += count
+    return dict(counts.most_common())
+
+
+def rank_counts(gates):
+    return " · ".join(f"{count} × {reason}" for reason, count in safe_rank_counts(gates).items())
+
+
+def _ranking_rows(db, sql, symbol, args, refs):
+    # Read the private audit only when the user opens the per-session report.
+    # Match both references to avoid attributing a neighboring scan or revision.
+    if not refs:
+        return []
+    query = """SELECT id,origin,payload FROM qd25_observation WHERE symbol=? AND kind='paper_rank_attempt'
+               AND origin>=? AND origin<? ORDER BY origin,id"""
+    results = []
+    for ident, ts, raw in db.execute(sql(query), args):
+        if ident not in refs:
+            continue
+        audit = json.loads(raw)
+        if (audit.get("scan_id"), ts) != refs[ident]:
+            continue
+        for family, row in audit["attempts"].items():
+            if family not in TRACKS.values():
+                continue
+            code = row.get("selected_contract")
+            if (not isinstance(code, str) or not (match := OCC.fullmatch(code))
+                    or not root_matches(match[1], symbol, {"symbol": symbol})):
+                code = None
+            source = row.get("selected_source")
+            results.append(dict(time_et=_et(ts), family=family,
+                                status=row.get("status") if row.get("status") in
+                                    ("developing", "qualified", "unavailable", "interrupted", "not ranked") else None,
+                                selected=code, venue=source if source in ("Webull", "Schwab") else None,
+                                near_money_rejections=rank_counts(row.get("near_money_gates")) if
+                                    "near_money_gates" in row else None,
+                                all_rejections=rank_counts(row.get("evaluated_gates")),
+                                evaluated=numeric(row.get("evaluated_count")),
+                                omitted=numeric(row.get("omitted_evaluated_count"))))
+    return results
 
 
 def stages(plan, symbol, at):
@@ -89,15 +147,32 @@ def _et(value):
 def session_report(db, sql, symbol, session):
     opened, closed = rth_bounds(session)
     query = """SELECT id,kind,origin,payload FROM qd25_observation WHERE symbol=?
-        AND kind IN ('paper_scan_event','candidate','early_paper_entry','kli_paper_entry') AND origin>=? AND origin<? ORDER BY origin,id"""
+        AND kind IN ('paper_scan_event','candidate','early_paper_entry','kli_paper_entry','paper_entry_event') AND origin>=? AND origin<? ORDER BY origin,id"""
     args = (symbol, opened.isoformat(timespec="microseconds"), closed.isoformat(timespec="microseconds"))
     scans, candidates, queued = [], [], {}
+    rank_refs, post_books, opening = {}, {}, []
     counts, gates = Counter(), Counter()
     for ident, kind, origin, raw in db.execute(sql(query), args):
         p = json.loads(raw)
         at = time_or_none(origin)
-        if kind == EVENT:
+        if kind == "paper_entry_event":
+            if p.get("stage") in ("first_book", "qualified_book") and p.get("ref"):
+                post_books[p["ref"], p.get("family"), p["stage"]] = (at,p)
+        elif kind == EVENT:
             scans.append((at, p))
+            if p.get("rank_attempt_id"):
+                rank_refs[p["rank_attempt_id"]] = (ident, origin)
+            for family, view in (p.get("opening_trend_diagnostics") or {}).items():
+                if family in ("original", "early"):
+                    opening.append(dict(time_et=_et(at), family=TRACKS[family], flow=view["confirmation"],
+                                        score=view["score"], flow_wait=view["flow_wait"],
+                                        other_checks=" · ".join(view["other_gates"])))
+            kli = p.get("kli_opening_diagnostics") or {}
+            if "shadow_setup_passed" in kli:
+                opening.append(dict(time_et=_et(at), family=TRACKS["kli"], flow=kli["flow_condition"],
+                                    score=p["stages"]["kli"]["score"], price_confirmed=kli["price_only_confirmed"],
+                                    other_checks=" · ".join(kli.get("independent_blocks", [])),
+                                    setup_only=kli["shadow_setup_passed"]))
             for family, phase in p["families"].items():
                 counts[(family, phase)] += 1
                 reasons = set(p.get(family + "_reasons", []))
@@ -129,14 +204,32 @@ def session_report(db, sql, symbol, session):
         row = ledger.get(ref)
         state = ledger_evidence(row, symbol, family, at, None)
         ts = time_or_none(state.get("opened_at"))
-        trade = json.loads(row[1]) if row and state.get("position_state") == "CLOSED" else {}
-        pnl = realized(trade) if isinstance(trade.get("fills"), list) and trade["fills"] else None
+        trade = json.loads(row[1]) if row and ts else {}
+        pnl = realized(trade) if state.get("position_state") == "CLOSED" and trade.get("fills") else None
+        def book(stage):
+            saved, event = post_books.get((ref, TRACKS[family], stage), (None, {}))
+            observed = event.get("book") or {}
+            market = time_or_none(observed.get("quote_at"))
+            if (market and saved and at <= market <= saved and time_or_none(event.get("queued_at")) == at
+                    and event.get("contract") and event.get("contract") == observed.get("contract")
+                    and (not trade.get("contract") or trade["contract"] == event["contract"])):
+                return observed
+            return {}
+        first, passed = book("first_book"), book("qualified_book")
+        venue = trade.get("entry_quote_source")
         stage = scan.get("stages", {}).get(family, {})
         bar_at = time_or_none(stage.get("entry_bar"))
         delay = (at-bar_at).total_seconds() if bar_at and bar_at <= at else None
         timelines.append({"family": TRACKS[family], "queued_et": _et(at), "state": state["phase"],
                           "ledger": state.get("position_state"), "reason": state["blocker"],
                           "filled_et": _et(ts), "contract": state.get("contract") or stage.get("contract"),
+                          "first_book_et":_et(first.get("quote_at")),
+                          "first_book_venue":first.get("source") if first.get("source") in ("Webull","Schwab") else None,
+                          "first_book_gate":first.get("gate") if first.get("gate") in (
+                              "missing_ask","missing_size","ask_above_limit","wide_spread","size_or_capacity","passed","invalid_receipt") else None,
+                          "first_passing_book_et":_et(passed.get("quote_at")),
+                          "entry_source":venue if venue in ("Webull","Schwab") else None,
+                          "quantity":numeric(trade.get("qty")),
                           "entry_ask": state.get("entry_ask"), "setup_to_queue_s": delay,
                           "queue_to_fill_s": (ts-at).total_seconds() if ts else None, "net_pnl": pnl})
         profile = scan.get("session_profile") or {}
@@ -158,7 +251,8 @@ def session_report(db, sql, symbol, session):
                             "confirmed_subset_net": round(sum(p for passed, p in known if passed), 2) if known else None,
                             "excluded_winners": sum(not passed and p > 0 for passed, p in known),
                             "excluded_losers": sum(not passed and p < 0 for passed, p in known)})
-    return {"latest_scan": scans[-1][1] if scans else None, "setups": setup_review(scans), "scan_count": len(scans), "first_scan_et": _et(scans[0][0]) if scans else None,
+    return {"rankings": _ranking_rows(db, sql, symbol, args, rank_refs), "opening": opening,
+            "latest_scan": scans[-1][1] if scans else None, "setups": setup_review(scans), "scan_count": len(scans), "first_scan_et": _et(scans[0][0]) if scans else None,
             "last_scan_et": _et(scans[-1][0]) if scans else None, "candidates": candidates, "intents": timelines,
             "phases": [{"family": TRACKS[f], "phase": p, "scans": n} for (f,p), n in counts.items()],
             "gates": [{"family": TRACKS[f], "gate": g, "scans": n} for (f,g), n in gates.most_common()],
@@ -289,7 +383,17 @@ def review_panel(connect, symbol, day):
             st.json(last["session_profile"], expanded=False)
     if not report["scan_count"]:
         st.caption("Full scan history unavailable. Previously saved standalone candidates can still be inspected.")
+    if report["rankings"]:
+        st.caption("Rejection counts include separate venue evaluations before deduplication. "
+                   "Omitted counts refer to individual books. Older scans may lack strike-group counts.")
+    if report["opening"]:
+        st.caption("Opening shadow checks preserve the recorded score. KLI tests the setup only. "
+                   "Original and Early show other recorded blockers when the premium wait is set aside.")
+    if report["intents"]:
+        st.caption("First book means the first observed post-reservation quote reaching the entry checks. "
+                   "Passing a quote check does not guarantee a fill. Blank fields indicate unobserved evidence.")
     for key, label in (("candidates", "Saved Original candidates"), ("intents", "Reservations and fills"),
+                       ("rankings", "Option ranking attempts"), ("opening", "First 30 minutes • shadow checks"),
                        ("phases", "Strategy decisions"), ("gates", "Recorded blockers"),
                        ("setups", "Frozen setups and subsequent underlying price path"),
                        ("comparison", "Volume-profile comparison on matched paper fills")):

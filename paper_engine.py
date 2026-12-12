@@ -20,6 +20,7 @@ from live_chain import contract_symbol, occ_info, unwrap
 from v3_provenance import display_plan
 from market_session import ET, rth_bounds, session_state
 from option_quotes import fresh_option_rows, spread_fraction
+from paper_entry_audit import remember_book, save_entry_events
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
 from structural_risk import BUDGETS, discretionary, paper_budget, pivots
 from terminal_data import chart_buckets
@@ -204,8 +205,13 @@ class PaperLedger:
                      "reason": "Waiting for a paper fill", "fills": []}
             if "paper" not in trade["plan"].get("monitor_features", () if track == KLI else FEATURES):
                 skip(trade, "Paper trading disabled for ticker")
-            self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-                         ident, origin, day, origin, trade["state"], dump(trade))
+            if (track in ACTIVE_BOOKS and symbol in DEFAULT_MONITORED and trade["state"] == "PENDING"
+                    and (payload.get("paper_producer") == "standalone" or trade["plan"].get("paper_producer") == "standalone")):
+                trade["entry_audit"] = True
+            inserted = self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                                    ident, origin, day, origin, trade["state"], dump(trade))
+            if inserted.rowcount == 1 and trade.get("entry_audit"):
+                save_entry_events(self.journal, db, trade, time_or_none(origin), reserved=True)
 
     def rows(self, db, where="", *args, trials=False, budgets=False):
         table = "qd_budget_trial" if budgets else "qd_exit_trial" if trials else "qd_paper_trade"
@@ -559,21 +565,28 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
 
     def entry_quote_fits(row):
         nonlocal fill_terms
-        if not row.get("ask") or row["at"] < earliest:
+        if row["at"] < earliest:
+            return False
+        if not row.get("ask"):
+            remember_book(trade, spec.code, row, earliest, "missing_ask")
             return False
         if try_alternate and row.get("source") == "Schwab":
             received = row.get("received_at")
             if received is None or not row["at"] <= received <= get_now():
+                remember_book(trade, spec.code, row, earliest, "invalid_receipt")
                 return False
         if ranking.get("mode") == "paper_atm" and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
             trade["reason"] = "Waiting for executable bid and ask size on the selected contract"
+            remember_book(trade, spec.code, row, earliest, "missing_size")
             return False
         if row["ask"] > selected["ask"]:
             trade["reason"] = "Executable ask exceeds the ranked entry limit"
+            remember_book(trade, spec.code, row, earliest, "ask_above_limit")
             return False
         spread = spread_fraction(row)
         if spread is None or spread > .20:
             trade["reason"] = "Executable spread exceeds the 20% maximum"
+            remember_book(trade, spec.code, row, earliest, "wide_spread")
             return False
         # Widening since selection reduces the stressed exit bid at this broker.
         extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
@@ -585,8 +598,10 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
                 {**selected, "risk_per_contract":per}, row, min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
         if qty < 1:
             trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
+            remember_book(trade, spec.code, row, earliest, "size_or_capacity")
             return False
         fill_terms = (qty, spread, per)
+        remember_book(trade, spec.code, row, earliest, "passed")
         return True
 
     row = executable_quotes(webull, getattr(ctx, "schwab_store", None), [spec.code], get_now,
@@ -1026,7 +1041,9 @@ class PaperWorker:
                 risk.include(trade, self.get_now())
                 halted[track] = halted[track] or pnl[track] <= DAILY_STOP
                 halt_account_if_needed(book, db, pnl, halted, day)
-                book.save(db, trade, self.get_now())
+                saved_at = self.get_now()
+                save_entry_events(book.journal, db, trade, saved_at)
+                book.save(db, trade, saved_at)
                 if trade["state"] == "OPEN":
                     start_hold_trials(book, db, trade)
                     start_budget_trials(book, db, trade, risk, halted, self.get_now())
