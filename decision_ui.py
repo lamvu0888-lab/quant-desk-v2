@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from contract_sources import contract_chain
 from data_utils import DataError, utc
 from dealer_hedging import HORIZONS, hedge_change, hedge_scenarios
 from decision_engine import ENTRY_STATES, paper_outcome
@@ -282,7 +283,10 @@ def option_entry_panel(ctx, plan):
             return
         review = plan.get("option_quote")
         if review is None:
-            feed, source = ctx.option_chain(plan["expiry"])
+            if not plan["direction"]:
+                st.caption("Waiting for direction and price.")
+                return
+            feed, source = contract_chain(ctx, plan["expiry"], "call" if plan["direction"] > 0 else "put")
             review = option_review(feed, source, ctx.ticker, plan["expiry"], plan["price"], plan["direction"],
                                    ctx.now, max_age=ctx.option_max_age, paused=ctx.paused)
         if not review.get("contract"):
@@ -574,15 +578,15 @@ def option_controls(ctx, plan):
         st.info("Choose an exact expiration in the sidebar to evaluate executable option quotes.")
         return None, None
     spot, asof = plan["price"], ctx.now
-    feed, source = ctx.option_chain(plan["expiry"])
+    direction = plan["direction"]
+    right = ("call" if direction > 0 else "put") if structure != "Credit vertical" else ("put" if direction > 0 else "call")
+    feed, source = contract_chain(ctx, plan["expiry"], right)
     if (not feed.snapshot or feed.error or feed_has_delay(feed) or ctx.paused or
             feed.snapshot.meta.get("symbol") not in (None, ctx.ticker)):
         st.info(f"{source} · {feed.error or 'Waiting for the selected expiration’s current option chain.'}")
         return None, None
     current_rows = fresh_option_rows(feed, ctx.ticker, plan["expiry"], asof, max_age=ctx.option_max_age, paused=ctx.paused)
     legs = quoted_legs(current_rows, ctx.ticker, plan["expiry"], asof)
-    direction = plan["direction"]
-    right = ("call" if direction > 0 else "put") if structure != "Credit vertical" else ("put" if direction > 0 else "call")
     choices = sorted((leg for leg in legs if leg.right == right), key=lambda leg: abs(leg.strike - spot))
     if not choices:
         st.info("No matching standard contract has a fresh two-sided quote, IV and a usable settlement time.")
@@ -630,7 +634,7 @@ def option_controls(ctx, plan):
           metric("Quote filters", source, f"Up to {ctx.option_max_age}s old · ≤35% relative width")], small=True)
     if budget and risk["max_loss"] > budget:
         st.warning("The quoted structure exceeds the entered loss budget.")
-    feed_stamp("chain", feed, ctx)
+    feed_stamp("chain", feed, ctx, source=source)
     st.caption("Each leg is repriced from its quoted midpoint with changes in spot, IV and time. Modeled trades pay the appropriate bid or ask. Early exercise, assignment and actual fills are outside this model.")
     return position, budget
 

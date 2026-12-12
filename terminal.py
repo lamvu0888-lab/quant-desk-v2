@@ -42,7 +42,7 @@ PAGES_LABEL = {
     "Money Map": ("Money map", "See which stocks, sectors or watchlist names lead in net options premium.", "▦"),
     "Positioning": ("Dealer positioning", "Hedge sensitivity, projected pressure and exposure by strike or expiration.", "▥"),
     "Volatility": ("IV Decision Center", "Compare selected-expiry premium with realized price movement.", "∿"),
-    "Dark Pool": ("Dark pool", "Reported off-exchange share prints and their price concentrations.", "◉"),
+    "Dark Pool": ("Dark pool", "Off-exchange block totals by time and price level.", "◉"),
     "Signals": ("Tradytics signals", "Flow pattern alerts, contract marks and provider performance.", "◇"),
     "Forecast": ("Monte Carlo", "Compare timing, target and stop odds, and modeled P&L after costs.", "⋰"),
     "Scanner": ("Stock scanner", "Find names with active options, high relative volume or large off-exchange prints.", "⌕"),
@@ -282,7 +282,8 @@ def main():
         config_error = str(exc)
     initialize(config_value(local, "DEFAULT_TICKER", "SPY"))
     st.session_state.setdefault("desk_mode", "Live" if key or webull_configured or schwab_configured else "Preview")
-    st.session_state.setdefault("desk_price_provider", "Auto")
+    if st.session_state.get("desk_price_provider") not in ("Webull", "Schwab", "Auto"):
+        st.session_state["desk_price_provider"] = "Auto"
     st.session_state.setdefault("desk_expiry_mode", "Nearest listed" if key and webull_configured else "All DTE")
     if st.session_state.get("desk_page") not in PAGES_LABEL:
         st.session_state["desk_page"] = "Overview"
@@ -312,14 +313,14 @@ def main():
             dte, expiry_mode = expiration_picker(ticker, DEMO_AT if mode == "Preview" else datetime.now(UTC),
                                                  mode == "Preview", st.session_state.get("desk_paused", False), store, resources()["schwab"])
         with st.expander("Feed controls"):
-            providers = ["Auto", "Webull", "Schwab", "Tradytics"]
+            providers = ["Auto", "Webull", "Schwab"]
             selected_provider = st.selectbox("Price and candle source", providers, key="desk_price_provider",
                                              disabled=mode == "Preview",
                                              help="Auto selects a source for this asset. Choose a provider to inspect its own data and permissions.")
             if ticker == "SPX" and mode != "Preview":
-                st.caption("Auto checks Schwab $SPX, then Webull SPX and Tradytics SPX. Data Health shows each source.")
+                st.caption("Auto checks Schwab $SPX, then Webull SPX. The Tradytics index snapshot is a reference only.")
             elif ticker in INDEX_SYMBOLS and mode != "Preview":
-                st.caption("Index prices require a matching cash-index series from Schwab or Tradytics.")
+                st.caption("Use Schwab for cash-index candles. Tradytics provides index references only.")
             paused = st.toggle("Pause requests", key="desk_paused", disabled=mode == "Preview")
             st.button("Refresh feeds", key="desk_refresh", on_click=refresh, disabled=mode == "Preview", width="stretch")
             with st.expander("Discord ticker monitoring", expanded=False, on_change="rerun", key="qd25_watchlist") as watch:
@@ -362,8 +363,8 @@ def main():
         return
     if config_error and not preview:
         st.warning(config_error)
-    if ticker not in FUTURES and not preview and not key and price_provider == "Tradytics":
-        st.info("Connect a market-data provider in your host settings, or select Preview for synthetic data.")
+    if ticker not in FUTURES and not preview and price_provider == "Tradytics":
+        st.info("Connect a broker for cash quotes and candles, or select Preview for illustrative data.")
     webull = None
     if not preview and webull_configured:
         try:

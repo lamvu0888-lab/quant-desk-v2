@@ -19,6 +19,13 @@ from session_diagnostics import public_wait_counts, reason_category
 def movement_panel(ctx, plan, read=None):
     from movement_command import render
     render(ctx, plan, read)
+    import os
+    if os.getenv("TRADYTICS_RESEARCH_ENABLED") == "1":
+        try:
+            from tradytics_panel import panel
+            panel(ctx, plan)
+        except Exception:
+            st.caption("Optional movement research unavailable.")
 
 
 

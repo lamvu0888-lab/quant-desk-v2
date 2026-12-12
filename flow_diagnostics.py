@@ -1,6 +1,7 @@
 """Typed health for each closed options-flow window, separate from setup direction."""
 from datetime import timedelta
-from terminal_data import completed_boundary, feed_has_delay, numeric, time_or_none, closed_flow_rows
+from terminal_data import completed_boundary, timeline_issue, numeric, time_or_none, closed_flow_rows
+from v3_provenance import simulated_feed
 
 
 def flow_health(feed, ctx, minutes, price_close, side, floor, count):
@@ -11,7 +12,8 @@ def flow_health(feed, ctx, minutes, price_close, side, floor, count):
     values = {time_or_none(r["time"])+width: r["net_premium_usd"] for r in rows}
     latest = max(values, default=None)
     bins = [numeric(values.get(expected-i*width)) for i in reversed(range(count))] if expected else [None]*count
-    error = feed.error.status if feed and feed.error else None
+    issue = (feed and feed.error) or timeline_issue(feed)
+    error = issue.status if issue else None
     status = "fresh"
     reason = "Flow and cash close are synchronized"
     if ctx.paused:
@@ -19,12 +21,13 @@ def flow_health(feed, ctx, minutes, price_close, side, floor, count):
     elif error:
         status = {"CONFIG":"disabled","KEY REQUIRED":"disabled","DAILY QUOTA":"quota_blocked",
                   "COOLDOWN":"quota_blocked","DELAYED":"delayed","INTERVAL":"mismatched",
+                  "SANDBOX":"disabled","STALE":"stale",
                   "CHECK SYMBOL":"mismatched","UNAVAILABLE":"missing"}.get(error,"error")
         reason = error
+    elif simulated_feed(feed):
+        status, reason = "disabled", "Simulated flow"
     elif not received or not latest:
         status, reason = "missing", "No eligible completed premium bin"
-    elif feed_has_delay(feed) or feed.snapshot.meta.get("delayed"):
-        status, reason = "delayed", "Provider marked data delayed"
     elif expected and latest < expected:
         status, reason = "late", "Latest flow close precedes the expected close"
     elif not expected or price_close != expected or latest != expected:

@@ -1,6 +1,7 @@
 """Read-only Streamlit views for the shared paper experiment."""
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -101,6 +102,50 @@ def view_cutoff(at, live):
     return at.replace(second=at.second - at.second % 10, microsecond=0) if live else at
 
 
+@st.cache_resource(max_entries=1, show_spinner=False, on_release=lambda reader: reader.close())
+def _advisory_reader(scope):
+    from tradytics_advisory import AdvisoryReader
+    from tradytics_shared import cached_advisory
+    return AdvisoryReader(cached_advisory)
+
+
+def _research_panel(ctx, plan, publication, at):
+    from tradytics_advisory import WATCH, cached_notes, review_changes
+
+    namespace = os.environ.get("TRADYTICS_CACHE_NAMESPACE", "").strip()
+    if len(namespace) < 8 or ctx.ticker not in WATCH or session_state(at)["status"] != "OPEN":
+        return
+    # Public dashboards never receive the key, cache location or a user-controlled namespace.
+    scope = hashlib.sha256(json.dumps([namespace, os.getenv("TRADYTICS_CACHE_DSN"),
+                                      os.getenv("TRADYTICS_CACHE_PATH")]).encode()).hexdigest()
+    state_key = f"_research_{scope}_{ctx.ticker}"
+    revision = publication["id"] if publication else None
+    review = review_changes(st.session_state.get(state_key), plan, ctx.ticker, at, revision)
+    st.session_state[state_key] = review
+    with st.expander("Tradytics · current research context"):
+        st.caption("Separate live commentary. Excluded from saved plans, entry checks and exits.")
+        if review:
+            if review.changes:
+                st.text(f"Confirmed changes at {et_time(review.close)} · " + " · ".join(review.changes))
+            if review.readings:
+                st.caption(f"Desk observation at {et_time(review.close)}")
+                st.text(" · ".join(f"{label} {value}" for label, (value, _) in review.readings.items()))
+            else:
+                st.caption("No current observation available.")
+            bias = ((publication or {}).get("context") or {}).get("bias")
+            if bias in ("Bullish", "Bearish") and plan.get("bias") in ("Bullish", "Bearish"):
+                relation = "agree" if plan["bias"] == bias else "disagree"
+                st.caption(f"The current desk bias and published A/B/C bias {relation}.")
+        notes = cached_notes(_advisory_reader(scope).poll(), at)
+        if not notes:
+            st.caption("No timely cached commentary available yet.")
+        for note in notes:
+            stamp = f"Written {et_time(note.written_at)} · " if note.written_at else ""
+            # Third-party content is plain text. No markdown, links or prompt interpolation.
+            st.text(f"{note.label} · {note.text}")
+            st.caption(f"{stamp}Received {et_time(note.received_at)}")
+
+
 def scenario_panel(ctx, plan=None, read=None, *, live=False):
     with st.expander("A/B/C paper plan", expanded=True):
         if ctx.preview or ctx.journal is None:
@@ -140,6 +185,7 @@ def scenario_panel(ctx, plan=None, read=None, *, live=False):
                 st.info(attempt["issue"])
         else:
             st.caption("WAIT · No published plan or attempt recorded for this ticker and session.")
+        historical = True
         if daily:
             source = (plan or {}).get("source")
             if (source not in PRICE_SOURCES or plan.get("symbol") != ctx.ticker or str(plan.get("session")) != str(day)
@@ -168,6 +214,11 @@ def scenario_panel(ctx, plan=None, read=None, *, live=False):
                 st.caption(f"This plan received {len(reviews)} earlier paper reviews for {ctx.ticker}.")
                 st.dataframe([{"Previous experiment": r["change"], "Evidence": r["finding"],
                                "Measurement": r["measure"]} for r in reviews], hide_index=True, width="stretch")
+        if live and not getattr(ctx, "paused", False) and os.getenv("TRADYTICS_RESEARCH_ENABLED") == "1":
+            try:
+                _research_panel(ctx, plan, daily if daily and not historical else None, at)
+            except Exception:
+                st.caption("Optional Tradytics research unavailable.")
         if gates and (not attempt or attempt["state"] != "ready"):
             with st.expander("Last recorded worker input checks"):
                 _gate_panel(gates, ctx.ticker)

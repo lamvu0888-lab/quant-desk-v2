@@ -240,11 +240,8 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
     if broker_only:
         return next(((f, name) for f, name in candidates if f.rows),
                     candidates[0] if candidates else (Feed(error=FeedError("UNAVAILABLE", "Broker option quotes unavailable.")), "Broker"))
-    feed, label = ctx.option_chain(expiry, provider="Tradytics", right=right, near=False)
-    feed = live_feed(feed)
-    if usable_chain(feed, ctx, expiry, right, broker_only=broker_only, strike=workspace_strike):
-        return feed, label
-    candidates.append((feed, label))
+    if not candidates:
+        return Feed(error=FeedError("UNAVAILABLE", "Connect Webull or Schwab to read exact-expiry quotes.")), "Broker"
     # Preserve the selected provider's explanation when all live requests are unusable.
     for candidate in candidates:
         if candidate[0].rows:

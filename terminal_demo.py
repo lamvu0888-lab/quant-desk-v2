@@ -223,12 +223,16 @@ class DemoStore:
         elif name == "dark_levels":
             data = [{"price": round(self.center + self.step * i, 2), "notional_usd": 1020000000 / (1 + abs(i) * .22),
                      "prints": 12 + 2*(8 - abs(i))} for i in range(-8, 9)]
-        elif name == "dark_prints":
-            data = [{"id": 30000 - i, "time": (DEMO_AT - timedelta(minutes=2*i + 1)).isoformat(), "symbol": self.ticker,
-                     "price": round(self.spot - .001 * self.spot * math.sin(i), 2), "size": 65000 + (i % 9)*27000,
-                     "notional_usd": (65000 + (i % 9)*27000) * self.spot, "kind": "trade", "venue": "dark_pool", "rank": i*3 + 2}
-                    for i in range(24)]
-            data = [row for row in data if row["notional_usd"] >= params.get("min_notional", 0)]
+        elif name == "dark_flow":
+            opened, _ = rth_bounds(self.day)
+            threshold = params.get("min_notional", 1_000_000)
+            data = []
+            for i in range(int((DEMO_AT - opened).total_seconds() // 300)):
+                count, size = 3 + i % 8, 1_000_000 + (i % 10) * 250_000
+                if size >= threshold:
+                    data.append({"time": (opened + timedelta(minutes=5*i)).isoformat(),
+                                 "date": str(self.day), "dark_prints": count, "dark_notional_usd": count * size,
+                                 "net_notional_usd": (i % 5 - 2) * size})
         elif name in ("signals", "signal"):
             signals = [{**row, "id": 700 + i, "fired_at": row["time"], "date": str(self.day), "status": "open",
                         "source": "repeat-flow" if i % 2 == 0 else "heavy-calls",

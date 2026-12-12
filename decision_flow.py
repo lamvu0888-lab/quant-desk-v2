@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from instrument_universe import DEFAULT_MONITORED, is_security
 from cash_pair import cash_quote_feed, cash_structure_issue, feed_issue
-from contract_sources import native_webull_chain
+from contract_sources import broker_attribution_issue, native_webull_chain
 from datetime import datetime, timedelta
 
 from adaptive_exits import propose as propose_exits
 from data_utils import DataError, field, utc
-from dealer_hedging import UNITS, hedge_scenarios, hedge_snapshot, level_crossings
+from dealer_hedging import hedge_scenarios, hedge_snapshot, level_crossings
+from dealer_integrity import validate_exposure
 from futures_proxy import price_confirmation, recent_pressure, pressure_health
 from flow_diagnostics import flow_health
 from schwab_futures import fetch_context as schwab_futures_context
@@ -21,24 +22,31 @@ from iv_decision import iv_read
 from market_session import ET, session_state
 from movement_detector import cvd_context
 from option_quotes import atm_iv_sample, option_review, quote_age
-from terminal_data import (INDICES, completed_boundary, exposure_obj, feed_has_delay, numeric, positive, same_ticker,
+from terminal_data import (INDICES, completed_boundary, feed_has_delay, numeric, positive, same_ticker,
                            source_stamp, time_or_none)
 from trade_probability import evaluate_plan
 from tradingview_levels import dark_levels, dealer_levels
 from tradytics_feed import Feed
 
 
+def schwab_review_chain(ctx, direction):
+    """Display fallback only. Execution still ranks and verifies its own broker books."""
+    if ctx.preview or not ctx.schwab_store or not ctx.expiry or direction not in (-1, 1):
+        return Feed()
+    right = "call" if direction > 0 else "put"
+    feed = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=str(ctx.expiry),
+                                right=right, paused=ctx.paused)
+    snap = feed.snapshot
+    if (not snap or feed.error or snap.received_at > ctx.now or snap.meta.get("source") != "Schwab"
+            or broker_attribution_issue(snap.meta, "Schwab")
+            or any(broker_attribution_issue(row, "Schwab") or
+                   (at := time_or_none(row.get("updated_at"))) and at > snap.received_at for row in feed.rows)):
+        return Feed(loading=feed.loading)
+    return feed
+
+
 def usable_exposure(ctx, greek, feed):
-    obj = exposure_obj(feed, ctx.ticker, greek)
-    stamp = source_stamp("exposure", feed, ctx.ticker)
-    meta = feed.snapshot.meta if feed.snapshot else {}
-    scope_matches = (obj.get("expiry") in (None, ctx.expiry) and meta.get("expiry") in (None, ctx.expiry)
-                     and meta.get("symbol") in (None, ctx.ticker))
-    if (not obj or not scope_matches or obj.get("unit") != UNITS[greek] or feed.error or feed_has_delay(feed) or ctx.paused or
-            not isinstance(stamp, datetime) or stamp.astimezone(ET).date() != ctx.session or
-            not 0 <= (ctx.now - stamp).total_seconds() <= 420):
-        return {}
-    return obj
+    return validate_exposure(ctx, greek, ctx.expiry, feed)[0]
 
 
 def surface_is_usable(ctx, feed):
@@ -120,7 +128,8 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
         if issue := cash_structure_issue(five_close, expected, read.get("minute_close"), ctx.now):
             cash_issues.append(issue)
     quality = list(dict.fromkeys([*read["reasons"], *cash_issues]))
-    gamma = usable_exposure(ctx, "gamma", read["gamma_feed"])
+    gamma_feed = read["gamma_feed"]
+    gamma, gamma_issue = validate_exposure(ctx, "gamma", ctx.expiry, gamma_feed)
     def decision_chain(provider):
         feed, label = ctx.option_chain(ctx.expiry, provider=provider)
         if hasattr(ctx, "paper_rank_attempts"):
@@ -298,21 +307,27 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
     if ctx.ticker=="SPX":
         plan["futures_feed_status"] = futures_status
     plan["gamma_at"] = gamma_at.isoformat() if gamma_at else None
+    dealer_model = time_or_none(gamma_feed.obj.get("time")) if gamma_feed else None
+    dealer_receipt = time_or_none(gamma_feed.snapshot.received_at) if gamma_feed and gamma_feed.snapshot else None
     plan["feed_timing"] = {"quote_age": quote_age(stamp, ctx.now), "quote_ready": not quote_issues,
                            "minute_at": minute_close.isoformat() if minute_close else None,
                            "minute_age": quote_age(minute_close, ctx.now),
                            "flow_at": flow_stamp.isoformat() if flow_stamp else None,
                            "flow_age": quote_age(flow_stamp, ctx.now), "flow_state": read.get("flow_state", "Waiting"),
-                           "dealer_age": quote_age(gamma_at, ctx.now)}
+                           "dealer_age": quote_age(gamma_at, ctx.now),
+                           "dealer_model_at": dealer_model.isoformat() if dealer_model else None,
+                           "dealer_received_at": dealer_receipt.isoformat() if dealer_receipt else None,
+                           "dealer_state": gamma_issue or "Verified"}
     plan["iv_source"], plan["iv_at"] = iv["atm_source"], iv["atm_at"]
     plan["price_watch"] = read.get("price_watch")
     plan["price_trend"] = read.get("price_trend")
     review = None
     research_feed = webull_chain
+    archive_chain = ctx.offers("chain")
     if use_webull_chain and (warm_options or needs_market_checks() or ignition):
         review = option_review(webull_chain, "Webull", ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                max_age=ctx.option_max_age, paused=ctx.paused)
-        if not review["ready"] and (needs_market_checks() or ignition) and ctx.store:
+        if not review["ready"] and (needs_market_checks() or ignition) and archive_chain:
             alternate_chain, source = decision_chain("Tradytics")
             alternate = option_review(alternate_chain, source, ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                       max_age=ctx.option_max_age, paused=ctx.paused)
@@ -320,10 +335,17 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                 research_feed = alternate_chain
                 review = alternate
     elif needs_market_checks() or ignition:
-        chain, source = decision_chain("Tradytics") if ctx.expiry and ctx.store else (Feed(), "Tradytics")
+        chain, source = decision_chain("Tradytics") if ctx.expiry and archive_chain else (Feed(), "Broker")
         research_feed = chain
         review = option_review(chain, source, ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
                                max_age=ctx.option_max_age, paused=ctx.paused)
+    if (review is not None and not review["ready"] and not archive_chain and not defer_contract
+            and ctx.schwab_store and ctx.expiry and is_security(ctx.ticker) and (needs_market_checks() or ignition)):
+        fallback = schwab_review_chain(ctx, plan["direction"])
+        alternate = option_review(fallback, "Schwab", ctx.ticker, ctx.expiry, spot, plan["direction"], ctx.now,
+                                  max_age=ctx.option_max_age, paused=ctx.paused)
+        if alternate["ready"] or not use_webull_chain:
+            review, research_feed = alternate, fallback
     if review is not None:
         plan["option_quote"] = review
         if plan["status"] in ENTRY_STATES and not review["ready"] and not (defer_contract and plan["rank_contracts"]):
@@ -410,9 +432,9 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     track = track or BASELINE
     attempts = getattr(ctx, "paper_rank_attempts", None)
     trace = None
-    model_hold = (plan["status"] == "GET READY" and plan.get("rank_contracts")
-                  and (plan.get("model") or {}).get("p_tp1") is not None)
-    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and (plan["status"] in ENTRY_STATES or model_hold)
+    watch_rank = (plan["status"] == "GET READY" and plan.get("rank_contracts")
+                  and (getattr(ctx, "paper_atm_selection", False) or (plan.get("model") or {}).get("p_tp1") is not None))
+    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and (plan["status"] in ENTRY_STATES or watch_rank)
             and not ctx.preview and "gemini" not in plan):
         from paper_rank_audit import RankAttempt
         trace = RankAttempt(plan, plan.get("option_quote") or getattr(ctx, "paper_display_quote", None), ctx)

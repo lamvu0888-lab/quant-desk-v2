@@ -385,11 +385,30 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     plan.update(evidence=evidence,component_scores=evidence,score=round(sum(evidence.values()),1),stop=stop,invalidation=anchor,structural_risk=policy,
                 tp1=targets[0] if targets else None,tp2=targets[1] if len(targets)>1 else None,rr=rr,
                 hold=min(15 if breaking else 10, int((bounds[1]-ctx.now).total_seconds()//60)))
-    if side*(spot-boundary)<=0 or risk<=0 or stop<=0:
+    invalid = side*(spot-boundary)<=0 or risk<=0 or stop<=0
+    extended = side*(spot-boundary)>.8*atr or risk>2.25*atr
+    targets_missing = len(targets)<2 or rr<min_reward or side*(targets[1]-targets[0])<=0 or plan["hold"]<1
+    if opening:
+        # Shadow only. Preserve the existing score, including zero points for
+        # missing observations. Never rank a contract or create an intent here.
+        directions = [*plan["opening_diagnostics"]["flow_1m"], plan["opening_diagnostics"]["flow_5m"]]
+        condition = ("missing" if all_flow_missing else "opposing" if "opposing" in directions else
+                     "uncalibrated" if not floor else "partial" if "missing" in directions else
+                     "aligned" if all(d == "aligned" for d in directions) else "mixed")
+        blocks = [key for key, failed in (
+            ("cash_source", ctx.price_provider not in ("Webull", "Schwab")),
+            ("trigger_or_stop", invalid), ("extended", extended), ("target_room", targets_missing),
+            ("footprint", not opening_pressure), ("score", plan["score"] < plan["entry_minimum"])
+        ) if failed]
+        plan["opening_diagnostics"].update(
+            flow_condition=condition, independent_blocks=blocks, minimum_score=plan["entry_minimum"],
+            min_reward_r=min_reward, reward_r=rr,
+            shadow_setup_passed=bool(opening_price_confirmed and not blocks and condition != "opposing"))
+    if invalid:
         return _return(plan,"AVOID","The current quote has lost the trigger or invalidated the structural stop.")
-    if side*(spot-boundary)>.8*atr or risk>2.25*atr:
+    if extended:
         return _return(plan,"AVOID","Entry is extended from the level or structural stop.")
-    if len(targets)<2 or rr<min_reward or side*(targets[1]-targets[0])<=0 or plan["hold"]<1:
+    if targets_missing:
         return _return(plan,"AVOID","Two remaining significant targets, sufficient structural reward/risk and an open holding window required.")
     if confirm[chosen] is not True and not opening_broker_confirmed:
         reason = ("Tradytics flow unavailable. Opening exception needs two completed closes holding the level, "

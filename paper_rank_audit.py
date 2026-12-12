@@ -87,7 +87,7 @@ class RankAttempt:
         self.listing_routes = {}
         self.rows = []
         self.listings = []
-        self.result = {"version": 3, "decision_at": as_of.isoformat(), "entry_status": plan["status"],
+        self.result = {"version": 4, "decision_at": as_of.isoformat(), "entry_status": plan["status"],
                        "setup": plan.get("setup"), "score": numeric(plan.get("score")),
                        "displayed": _book(displayed, as_of) if displayed else None,
                        "status":"interrupted", "gate":None, "started_at":None, "finished_at":None}
@@ -106,7 +106,7 @@ class RankAttempt:
         self.result.update(status=rank["status"], finished_at=_stamp(completed),
                            elapsed_ms=round(1000 * elapsed, 3),
                            gate=rank.get("reason") if rank["status"] != "qualified" else None,
-                           rank_version=rank.get("version"), rank_mode=rank.get("mode"),
+                           rank_version=rank.get("version"), rank_mode=rank.get("mode"), cash_spot=numeric(rank.get("spot")),
                            selected_expires_at=_stamp(rank.get("expires_at")) if selected else None,
                            selected_contract=_code(selected), selected_source=selected.get("source"),
                            capacity=numeric(rank.get("daily_capacity")), capacity_verified=rank.get("daily_capacity_verified"),
@@ -190,14 +190,29 @@ class RankAttempt:
             code = next((_code(row) for feed, _, _, _, outcome in self.routes if outcome == "unusable"
                          for row in feed.rows if row.get("type") == self.right and _code(row)), None)
             codes.add(code)
+        # Preserve both venues for ATM and the adjacent OTM series even if many
+        # farther-out quotes were rejected for a different reason. Keep the
+        # original selected, displayed and representative codes first.
         codes.discard(None)
-        for row in _sample(self.rows, codes, MAX_EVALUATED_BOOKS, self.broad):
+        near = set()
+        spot = self.result.get("cash_spot")
+        if self.result.get("rank_mode") == "paper_atm" and spot and spot > 0:
+            from contract_recommendation import _near_money_strike
+            side = 1 if self.right == "call" else -1
+            near = {code for row in self.rows if (code := _code(row)) and (strike := numeric(row.get("strike")))
+                    and _near_money_strike(self.symbol, spot, strike, side)}
+        ordered = self.rows
+        if near:
+            ordered = sorted(self.rows, key=lambda r: 0 if _code(r) in codes else 1 if _code(r) in near else 2)
+            codes.update(near)
+        for row in _sample(ordered, codes, MAX_EVALUATED_BOOKS, self.broad):
             book = _book(row, self.as_of)
             book.update(delay_minutes=row.get("raw_delay_minutes"), reported_source=row.get("reported_source"),
                         feed_delay_minutes=row.get("feed_delay_minutes"))
             at = time_or_none(book["quote_at"])
             expires = at + timedelta(seconds=lifetime) if at and lifetime is not None else None
-            book.update(requested_expiry=row.get("expiry"), observed_expiry=row.get("observed_expiry"),
+            book.update(near_money=_code(row) in near if self.result.get("rank_mode") == "paper_atm" else None,
+                        strike=numeric(row.get("strike")), requested_expiry=row.get("expiry"), observed_expiry=row.get("observed_expiry"),
                         eligible=row["eligible"], option_expires_at=_stamp(expires),
                         option_expired_at_completion=(expires <= completed) if expires and completed else None,
                         gate=None if row["eligible"] else row.get("reason"),
@@ -218,6 +233,7 @@ class RankAttempt:
         return {**self.result, "routing":self._routing_records(codes),
                 "detail_scope":"bounded history" if self.broad else "execution evidence",
                 "evaluated_book_limit":MAX_EVALUATED_BOOKS, "routing_book_limit":MAX_ROUTING_BOOKS,
+                "near_money_gates":dict(Counter(row.get("reason") for row in rejected if _code(row) in near)),
                 "evaluated_gates":dict(Counter(row.get("reason") for row in rejected)),
                 "cash_expired_at_completion":cash_expires <= completed if cash_expires and completed else None,
                 "listings":listings, "evaluated_count":len(self.rows), "recorded_evaluated_count":len(books),

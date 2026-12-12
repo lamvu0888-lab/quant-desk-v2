@@ -1,12 +1,13 @@
 """Read-only key-level context outside the regular session; never an entry plan."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 from statistics import mean
 
+from dealer_integrity import validate_exposure
 from desk_analytics import realized_regime
 from footprint_policy import DISABLED, footprint_enabled
 from kli_levels import _minutes, price_zones
 from market_session import ET, calendar, rth_bounds, session_state
-from terminal_data import chart_buckets, feed_has_delay, numeric, positive, source_stamp, time_or_none
+from terminal_data import chart_buckets, feed_has_delay, numeric, positive, time_or_none
 from v3_provenance import simulated_context, simulated_feed
 
 MINUTE = timedelta(minutes=1)
@@ -83,12 +84,11 @@ def closed_context(ctx, read):
     gamma_at = None
     gamma = None
     feed = read.get("gamma_feed")
-    if _usable(feed,ctx):
-        at = source_stamp("exposure",feed,ctx.ticker)
-        if isinstance(at,datetime) and at <= ctx.now and at.astimezone(ET).date() == ctx.session:
-            from terminal_data import exposure_obj
-            gamma = numeric(exposure_obj(feed,ctx.ticker,"gamma").get("total"))
-            gamma_at = at.isoformat() if gamma is not None else None
+    if not simulated_feed(feed):
+        obj, _ = validate_exposure(ctx, "gamma", getattr(ctx, "expiry", None), feed,
+                                   display=True, historical_sign=True)
+        gamma = numeric(obj.get("total"))
+        gamma_at = time_or_none(obj["time"]).isoformat() if gamma is not None else None
     return dict(status="SESSION CLOSED",strategy_family="KLI",context_only=True,confirmed=False,rank_contracts=False,
                 symbol=ctx.ticker,source=ctx.price_provider,session=str(ctx.session),expiry=getattr(ctx,"expiry",None),
                 spot=spot,atr=atr,zones=zones,zone=None,score=None,entry_minimum=60,direction=0,

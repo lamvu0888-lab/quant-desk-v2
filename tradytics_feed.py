@@ -28,9 +28,7 @@ class Endpoint:
 
 
 ENDPOINTS = {
-    "quotes": Endpoint("/stocks/quotes", "Stock / ETF quote", "market", 30),
     "indices": Endpoint("/market/indices", "Index levels", "market", 30),
-    "bars": Endpoint("/stocks/bars", "Price candles", "market", 30),
     "breadth": Endpoint("/market/breadth", "Market breadth", "market", 60),
     "timeline": Endpoint("/options/flow/timeline", "Net options flow", "options", 15),
     "flow": Endpoint("/options/flow", "Options tape", "options", 12),
@@ -38,10 +36,15 @@ ENDPOINTS = {
     "expirations": Endpoint("/options/expirations", "Listed expirations", "options", 300),
     "exposure": Endpoint("/options/exposure", "Dealer positioning", "options", 30),
     "exposure_history": Endpoint("/options/exposure/history", "Daily exposure", "options", 600),
-    "chain": Endpoint("/options/chain", "Option chain", "options", 35),
     "volatility": Endpoint("/options/volatility", "Implied volatility", "options", 90),
     "volatility_history": Endpoint("/options/volatility/history", "Daily volatility", "options", 600),
-    "dark_prints": Endpoint("/darkpool/prints", "Dark-pool tape", "darkpool", 20),
+    "dark_flow": Endpoint("/darkpool/flow", "Dark-pool aggregates", "darkpool", 300),
+    "gamma_0dte": Endpoint("/options/exposure/0dte", "Same-day gamma", "options", 30),
+    "insights_market": Endpoint("/insights/market", "Market digest", "market", 1800),
+    "insights_movers": Endpoint("/insights/movers", "Company insights", "market", 900),
+    "fund": Endpoint("/fund", "AI Fund", "fund", 3600),
+    "channels": Endpoint("/stream/channels", "Stream catalog", "options", 3600),
+    "files": Endpoint("/files", "Archive catalog", "market", 3600),
     "dark_levels": Endpoint("/darkpool/levels", "Dark-pool levels", "darkpool", 120),
     "dark_daily": Endpoint("/darkpool/daily", "Dark-pool sessions", "darkpool", 300),
     "signals": Endpoint("/signals", "Tradytics signals", "signals", 35),
@@ -113,8 +116,12 @@ def _integer_setting(name, default):
 
 
 class TradyticsClient:
-    def __init__(self, key, auth_mode="query", *, transport=requests.get):
+    endpoints = ENDPOINTS
+
+    def __init__(self, key, auth_mode="query", *, transport=requests.get, cache=None):
         self._key = key.strip()
+        from hashlib import sha256
+        self.cache_identity = sha256(self._key.encode()).hexdigest()
         if auth_mode not in ("query", "bearer"):
             raise FeedError("CONFIG", "Set TRADYTICS_AUTH_MODE to query or bearer in .env.", 300)
         self.auth_mode = auth_mode
@@ -124,6 +131,11 @@ class TradyticsClient:
         self._blocked_until = 0.0
         self._blocked_error = None
         self._scope_errors = {}
+        self._gone = set()
+        self._shared = cache
+        if cache is None and os.getenv("TRADYTICS_SHARE_REQUESTS") == "1":
+            from tradytics_shared import SharedCache
+            self._shared = SharedCache.from_env()
         self._remaining = None
         self._remaining_day = None
         self._day_limit = None
@@ -195,6 +207,16 @@ class TradyticsClient:
         return error
 
     def get(self, name, **params):
+        if name not in ENDPOINTS or name in self._gone:
+            raise FeedError("UNSUPPORTED", "Retired or unknown Tradytics route. Check Data Health.", 86400)
+        if not self.configured:
+            raise FeedError("KEY REQUIRED", "Missing Tradytics key.", 300)
+        params = {k: v for k, v in params.items() if v is not None and k != "apiKey"}
+        if self._shared:
+            return self._shared.fetch(self, name, params)
+        return self._request(name, **params)
+
+    def _request(self, name, **params):
         endpoint = ENDPOINTS[name]
         path = endpoint.path
         if name == "signal":
@@ -216,10 +238,13 @@ class TradyticsClient:
             query["apiKey"] = self._key
         # Disallow redirects so a URL credential cannot follow another host.
         try:
+            request_at = datetime.now(UTC).isoformat()
+            started = time.monotonic()
             response = self._get(BASE_URL + path, params=query, headers=headers, timeout=(4, 9), allow_redirects=False)
         except requests.RequestException:
             raise FeedError("NETWORK", "Tradytics could not be reached. Retrying shortly.") from None
         try:
+            elapsed = round((time.monotonic() - started) * 1000, 2)
             payload = response.json()
         except ValueError:
             payload = {}
@@ -260,7 +285,13 @@ class TradyticsClient:
             if code == "missing_scope":
                 with self._lock:
                     self._scope_errors[endpoint.scope] = time.monotonic() + 180
-            raise FeedError("SCOPE REQUIRED", f"Check Pro access and the {endpoint.scope} scope for this endpoint.", 180)
+            error = FeedError("SCOPE REQUIRED", f"Check access and the {endpoint.scope} scope for this endpoint.", 180)
+            error.scope_missing = code == "missing_scope"
+            raise error
+        if status == 410:
+            with self._lock:
+                self._gone.add(name)
+            raise FeedError("UNSUPPORTED", f"Tradytics retired {endpoint.label} (HTTP 410).", 86400)
         if status == 404:
             raise FeedError("UNAVAILABLE", "Tradytics has no result for this symbol, date or endpoint.", 180)
         if status != 200:
@@ -268,9 +299,32 @@ class TradyticsClient:
         if not isinstance(payload, dict) or "data" not in payload or not isinstance(payload["data"], (dict, list, type(None))):
             raise FeedError("FORMAT ERROR", f"Unexpected Tradytics response for {endpoint.label}.")
         meta = dict(payload["meta"]) if isinstance(payload.get("meta"), dict) else {}
-        for field in ("as_of", "date", "session", "symbol", "timeframe", "interval", "expiry", "delayed", "count", "scan_as_of", "quote_as_of", "delay_minutes"):
+        for field in ("as_of", "date", "session", "symbol", "timeframe", "interval", "expiry", "delayed", "count", "scan_as_of", "quote_as_of", "delay_minutes",
+                      "stale", "greek", "unit", "by", "sandbox", "synthetic", "realtime", "spot_at"):
             if field in payload and field not in meta:
                 meta[field] = payload[field]
+            elif field in payload and field in {"stale", "delayed", "sandbox", "synthetic"} and payload[field]:
+                meta[field] = payload[field]
+            elif field == "delay_minutes" and field in payload:
+                try:
+                    delay = [float(v or 0) for v in (meta[field], payload[field])]
+                    if all(math.isfinite(v) and v >= 0 for v in delay):
+                        meta[field] = max(delay)
+                    else:
+                        meta["delayed"] = True
+                except (TypeError, ValueError, OverflowError):
+                    meta["delayed"] = True
+            elif field in ("symbol", "greek", "unit", "by", "expiry", "date", "interval") and (
+                    payload.get(field) is not None and meta.get(field) is not None and payload[field] != meta[field]):
+                raise FeedError("MISMATCH", f"Conflicting Tradytics {field} in response.")
+        if payload.get("realtime") is False:
+            meta["realtime"] = False
+        meta["http_ms"] = elapsed
+        meta["http_started_at"] = request_at
+        for header, field in (("X-Response-Time", "vendor_elapsed"), ("X-Request-ID", "request_id")):
+            value = response.headers.get(header)
+            if isinstance(value, str) and len(value) <= 100 and self._key not in value:
+                meta[field] = value
         cursor = payload.get("next_cursor")
         return Snapshot(payload["data"], meta, datetime.now(UTC), str(cursor) if cursor is not None else None)
 
@@ -299,6 +353,18 @@ def _print_time(row):
         return 0.0
 
 
+def _next_timeline_poll(snapshot, interval, now, delay):
+    """A request crossing the end of a bin cannot satisfy the next poll."""
+    period = {"1m": 60, "5m": 300}.get(interval)
+    if not period or not snapshot.meta.get("http_started_at"):
+        return delay
+    try:
+        start = utc(snapshot.meta["http_started_at"]).timestamp()
+    except DataError:
+        return delay
+    return min(delay, max(0., (int(start // period) + 1) * period - now.timestamp()))
+
+
 class FeedStore:
     """One worker pool for all pages. Only requested feeds refresh."""
 
@@ -309,12 +375,15 @@ class FeedStore:
         self._lock = threading.RLock()
         self._entries = OrderedDict()
         self._pending = 0
+        self._urgent = ThreadPoolExecutor(max_workers=2, thread_name_prefix="flow-bin")
+        self._urgent_pending = 0
         self._closed = False
 
     def close(self):
         with self._lock:
             self._closed = True
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._urgent.shutdown(wait=False, cancel_futures=True)
 
     def refresh(self, symbol=None):
         with self._lock:
@@ -325,6 +394,8 @@ class FeedStore:
                     entry.next_due = 0
 
     def get(self, name, *, paused=False, **params):
+        if isinstance(self.client, TradyticsClient) and name not in ENDPOINTS:
+            return Feed(error=FeedError("UNSUPPORTED", "Retired or unknown Tradytics route.", 86400))
         if not self.client.configured:
             return Feed(error=FeedError("KEY REQUIRED", "Set TRADYTICS_API_KEY in .env."))
         params = {key: value for key, value in params.items() if value is not None}
@@ -337,11 +408,20 @@ class FeedStore:
                 removable = next((k for k, e in self._entries.items() if not e.feed.loading and k != key), None)
                 if removable is not None:
                     self._entries.pop(removable)
-            if not (paused or self._closed or entry.feed.loading or now < entry.next_due or self._pending >= 12):
+            if not (paused or self._closed or entry.feed.loading or now < entry.next_due):
+                urgent = (name == "timeline" and params.get("interval") in ("1m", "5m")
+                          and not any(params.get(p) for p in ("date", "from", "to")))
+                if (self._urgent_pending >= 12 if urgent else self._pending >= 12):
+                    return Feed(entry.feed.snapshot, entry.feed.error or
+                                FeedError("BUSY", "Feed queue full. Retry on next poll.", 1))
                 entry.feed = replace(entry.feed, loading=True)
-                self._pending += 1
-                future = self._pool.submit(self._read, name, params, entry.feed.snapshot, entry.head_at, entry.market_day)
-                future.add_done_callback(lambda result: self._finish(name, entry, result))
+                if urgent:
+                    self._urgent_pending += 1
+                else:
+                    self._pending += 1
+                pool = self._urgent if urgent else self._pool
+                future = pool.submit(self._read, name, params, entry.feed.snapshot, entry.head_at, entry.market_day)
+                future.add_done_callback(lambda result: self._finish(name, entry, result, urgent, params.get("interval")))
             return entry.feed
 
     def _read(self, name, params, previous, head_at, market_day):
@@ -372,9 +452,12 @@ class FeedStore:
         merged = sorted(rows_by_id.values(), key=lambda row: (_print_time(row), _print_id(row) or 0), reverse=True)
         return replace(result, data=merged[:int(params.get("limit", 250))]), head_at, day
 
-    def _finish(self, name, entry, future):
+    def _finish(self, name, entry, future, urgent=False, interval=None):
         with self._lock:
-            self._pending -= 1
+            if urgent:
+                self._urgent_pending -= 1
+            else:
+                self._pending -= 1
             if future.cancelled():
                 entry.feed = replace(entry.feed, loading=False)
                 return
@@ -395,4 +478,11 @@ class FeedStore:
                 entry.feed = Feed(snapshot)
                 entry.head_at, entry.market_day = head_at, day
                 delay = self._cadence(name, snapshot) if self._cadence else ENDPOINTS[name].refresh_seconds
-                entry.next_due = time.monotonic() + self.client.refresh_delay(delay)
+                # A hit in the shared store must not restart the full TTL.
+                now = datetime.now(UTC)
+                age = max(0., (now - snapshot.received_at).total_seconds()) if snapshot.meta.get("shared_hit") else 0
+                scheduled = self.client.refresh_delay(delay)
+                wait = max(0., scheduled - age)
+                if urgent and scheduled <= delay:
+                    wait = _next_timeline_poll(snapshot, interval, now, wait)
+                entry.next_due = time.monotonic() + wait

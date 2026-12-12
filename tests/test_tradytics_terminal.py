@@ -66,7 +66,7 @@ def test_missing_scope_preserves_other_scopes():
     client = TradyticsClient("fixture_key", transport=get)
     with pytest.raises(FeedError, match="signals scope"):
         client.get("signals", symbol="SPY")
-    assert client.get("quotes", symbol="SPY").data == []
+    assert client.get("indices").data == []
 
 
 def test_flow_reads_opaque_cursor_and_deduplicates_ids():

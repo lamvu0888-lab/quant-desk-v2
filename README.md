@@ -4,7 +4,7 @@ Market Overview opens with the decision, its reason and a price chart that remem
 
 - **Range reversals** watch for a confirmed bounce at support or rejection at resistance after a sideways hour. Trade Plan shows the range, midpoint, evidence and reasons to wait. Confirmed entries use the existing Discord worker. [Read the entry rules](learn_workflows.md#range-reversals)
 - **EMA 9/21 trend alerts** use two consecutive completed 3-minute closes. They run on current price candles and include a pullback cue in Discord. Trade Plan uses EMA 9/21 for 5-minute bias and 3-minute and 1-minute timing, along with its flow and risk checks.
-- **Auto** tries an authorized Schwab feed first for cash SPX, then Webull and Tradytics. SPY and QQQ keep the Webull and Tradytics route. Data Health shows the selected provider and timestamps. [Connect a Schwab app](SCHWAB_SPX_SETUP.md)
+- **Auto** tries an authorized Schwab feed first for cash SPX, then Webull. SPY and QQQ use Webull first, then Schwab. Data Health shows the selected provider and timestamps. [Connect a Schwab app](SCHWAB_SPX_SETUP.md)
 - **Price & large orders** shows blue EMA 9 and gold EMA 21. Use **Price chart filters** to toggle them. For SPX, **Cumulative volume delta → Volume comparison** offers SPY, ES or MES. The ES/MES view shows contract volume and adds footprint CVD when Webull returns zero-delay buy and sell totals.
 
 - Market Overview shows a gold quote marker with a source timestamp. The Movement Intelligence header shows the selected quote, clock and source. On supported Webull symbols the regular-session dashboard targets a two-second quote poll by default. An existing `QUOTE_REFRESH_SECONDS` setting overrides the default. The shared budget and provider cooldowns still apply.
@@ -12,12 +12,16 @@ Market Overview opens with the decision, its reason and a price chart that remem
 - **Options Contract Intelligence** combines a listed contract and a target time with an ask-based pricing scenario. Inspect the assumptions and any missing inputs before interpreting a modeled return.
 - [Install and review V3](V3_GUIDE.md) · [Validation and limitations](V3_ACCEPTANCE.md)
 
-Quant Desk can use Schwab for SPX, Webull for index, stock, ETF and option quotes, and Tradytics for prices, options flow and modeled dealer exposure. Open any covered ticker in the command bar. The quick buttons open SPY, SPX and QQQ. The dashboard and Discord worker run in analysis and paper mode.
+Quant Desk can use Schwab for SPX, Webull for index, stock, ETF and option quotes, and Tradytics for index references, options flow and modeled dealer exposure. Open any covered ticker in the command bar. The quick buttons open SPY, SPX and QQQ. The dashboard and Discord worker run in analysis and paper mode.
 
 - [Read the earlier Movement Detector rules](V2_6_RELEASE.md)
 - [Deploy to your existing GitHub, Streamlit and Render services](V2_5_DEPLOYMENT.md)
 - [Read the decision rules, model assumptions and limitations](V2_5_METHODS.md)
 - [See what changed](CHANGELOG.md) and [review verification](VALIDATION.md).
+
+## Tradytics reliability preview
+
+See the [integration guide](docs/TRADYTICS_INTEGRATION.md) for broker and flow evidence, optional shared caching, the historical movement comparison, opt-in research tools and rollback.
 
 ## Start on Windows
 
@@ -87,13 +91,13 @@ The Tradytics client uses the current public REST endpoints and API key query pa
 - **Exposure.** Tradytics reports a dealer model about every five minutes. Use the reported unit and expiry scope. The chart may focus near spot while the total still covers the full selected scope.
 - **Signal results.** Pattern performance uses the Tradytics entry and mark convention. Set Settled only to review completed contracts. The summary covers the provider's patterns across tickers.
 
-Quotes typically refresh at Tradytics about every 30 seconds. The workspace requests each panel on its own schedule and labels the observation time. The app keeps the latest successful snapshot through a transient failure and marks it cached. The shared client respects retry timing and a local request budget. Use **Feed controls** to pause or refresh.
+The Dark Pool page uses [aggregated block flow](https://tradytics.com/docs/darkpool/darkpool-flow) for completed five-minute intervals. A prior individual print cannot be recovered from a bucket. The workspace requests each panel on its own schedule and labels the observation time. The app keeps the latest successful snapshot through a transient failure and marks it cached. The shared client respects retry timing and a local request budget. Use **Feed controls** to pause or refresh.
 
 ## Webull and Tradytics together
 
-Set **Feed controls → Price and candle source → Auto**. For SPX with Schwab configured, the dashboard and worker look for a usable cash index quote and completed candles from the same provider, checking Schwab first, then Webull and Tradytics. Webull remains the first choice for supported stocks and ETFs. The worker uses `MONITOR_PRICE_SOURCE=Auto`. Select a specific provider to inspect its data. Webull uses its official SDK batch bars method and checks market timestamps. For SPX, its 1-minute response must explicitly report zero delay. Data Health shows any rejected request. [Webull market data permissions](https://developer.webull.com/apis/docs/market-data-api/overview/) and [stock snapshots reference](https://developer.webull.com/apis/docs/reference/snapshot/).
+Set **Feed controls → Price and candle source → Auto**. For SPX with Schwab configured, the dashboard and worker look for a usable cash index quote and completed candles from the same provider, checking Schwab first, then Webull. A Tradytics index reference alone cannot support candle-based checks. Webull remains the first choice for supported stocks and ETFs. The worker uses `MONITOR_PRICE_SOURCE=Auto`. Select a specific provider to inspect its data. Webull uses its official SDK batch bars method and checks market timestamps. For SPX, its 1-minute response must explicitly report zero delay. Data Health shows any rejected request. [Webull market data permissions](https://developer.webull.com/apis/docs/market-data-api/overview/) and [stock snapshots reference](https://developer.webull.com/apis/docs/reference/snapshot/).
 
-Choose an exact expiry to see Webull bid, ask, spread, quote age and Greeks. The Webull view samples up to 20 near-spot contracts and requests PM-settled SPXW contracts for SPX. **Trade Plan** ranks verified Webull or Schwab series across available expirations when contract selection is enabled. The paper worker checks the chosen series on Webull before filling. The legacy single-expiry feed diagnostic and Tradytics fallback are still available for their original data checks. **IV Decision Center** uses a same-strike call and put to estimate exact-expiry ATM IV when both quotes are fresh. The Tradytics surface supplies the 30-day benchmark and rank.
+Choose an exact expiry to see Webull bid, ask, spread, quote age and Greeks. The Webull view samples up to 20 near-spot contracts and requests PM-settled SPXW contracts for SPX. **Trade Plan** ranks verified Webull or Schwab series across available expirations when contract selection is enabled. The paper worker requires a later qualifying broker book before filling. The live contract browser uses Webull or Schwab for a listed expiration. **IV Decision Center** uses a same-strike call and put to estimate exact-expiry ATM IV when both quotes are fresh. The Tradytics surface supplies the 30-day benchmark and rank.
 
 **Dealer Positioning → Compare sources** displays a bounded Webull model when enough fresh calls and puts span spot. The Tradytics model and Webull sample keep their own scope and units. Use **Data Health** to compare quote ages and test your account's SPXW access.
 
