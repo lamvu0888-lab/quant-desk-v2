@@ -240,7 +240,7 @@ def test_wide_books_are_bounded_and_essential_venues_survive(inputs, monkeypatch
     assert sum(r["omitted_matching_books"] for r in report["routing"]) == len(rows)-len(routed)
 
 
-def test_premium_hold_persists_exact_size_rejection_without_reserving(tmp_path, monkeypatch):
+def test_premium_hold_records_developing_contract_without_reserving(tmp_path, monkeypatch):
     import decision_flow
     normal_iv = decision_flow.read_iv
 
@@ -258,20 +258,10 @@ def test_premium_hold_persists_exact_size_rejection_without_reserving(tmp_path, 
     record, = journal.records("SPY", KIND)
     assert event["payload"]["rank_attempt_id"] == record["id"]
     trace = record["payload"]["attempts"][BASELINE]
-    assert trace["entry_status"] == "GET READY" and trace["status"] == "unavailable"
-    assert trace["detail_scope"] == "execution evidence" and trace["capacity"] == 1000
+    assert trace["entry_status"] == "GET READY" and trace["status"] == "developing"
+    assert trace["capacity_verified"] and trace["capacity"] is None
     book, = trace["evaluated"]
-    assert book["contract"] == plan["option_quote"]["contract"] and book["source"] == "Webull"
-    assert book["ask_size"] == 2 and book["quantity"] == 0
-    sizing = book["size_rejection"]
-    assert sizing["blocked_by"] == ["per_trade_risk"]
-    assert sizing["limits"]["per_trade_risk"] == .5
-    assert sizing["quantity_caps"]["per_trade_risk"] == 0
-    assert sizing["quantity_caps"]["ask_size"] == 2
-    assert sizing["quantity_caps"]["remaining_daily_risk"] >= 1
-    assert sizing["debit_per_contract"] == pytest.approx(book["ask"] * 100 + .65)
-    assert sizing["modeled_risk_per_contract"] > .5
-    assert "per-trade" in event["payload"]["stages"]["original"]["rank_gate"].lower()
+    assert book["eligible"] and book["quantity"] == 1 and book["risk_per_contract"] > .5
 
 
 def test_multiple_zero_caps_are_preserved_on_the_same_book(inputs, monkeypatch):

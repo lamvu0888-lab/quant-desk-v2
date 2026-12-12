@@ -1,7 +1,7 @@
 """Shared assembly of live decision inputs and model risk checks."""
 from __future__ import annotations
 
-from instrument_universe import is_security
+from instrument_universe import DEFAULT_MONITORED, is_security
 from cash_pair import cash_quote_feed, cash_structure_issue, feed_issue
 from contract_sources import native_webull_chain
 from datetime import datetime, timedelta
@@ -426,18 +426,19 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     from contract_recommendation import recommend
 
     risk_clock = getattr(ctx, "paper_risk_clock", None)
+    strategy_only = (getattr(ctx, "paper_atm_selection", False) and track in ACTIVE_BOOKS
+                     and ctx.ticker in DEFAULT_MONITORED and not ctx.preview and "gemini" not in plan)
     capacity, issue = (None, "Preview scenario") if ctx.preview else ranking_capacity(
-        getattr(ctx, "journal", None), risk_clock or ctx.now, track)
+        getattr(ctx, "journal", None), risk_clock or ctx.now, track, **({"strategy_only": True} if strategy_only else {}))
     capacity_checked = risk_clock() if risk_clock else ctx.now
     if trace is not None:
         trace.start(capacity_checked)
-    if (getattr(ctx, "paper_atm_selection", False) and track in ACTIVE_BOOKS and not ctx.preview
-            and "gemini" not in plan):
+    if strategy_only:
         mode = "paper_atm"
     ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, **({"trace": trace} if trace is not None else {}))
-    ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
+    ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=None if strategy_only else capacity,
                    capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())
-    if capacity == 0 and ranking.get("status") in ("qualified", "developing"):
+    if not strategy_only and capacity == 0 and ranking.get("status") in ("qualified", "developing"):
         ranking.update(status="unavailable", selected=None, reason=issue)
     elif ranking.get("status") == "qualified" and capacity is None:
         ranking.update(status="developing", reason=f"{issue}. Position size is provisional.")

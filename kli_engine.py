@@ -413,7 +413,8 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     ranked = finalize_contract(ctx,plan,read,track=TRACK)
     rec = ranked.get("contract_recommendation") or {}
     if (not rec.get("selected") or rec.get("status")!="qualified" or rec.get("simulated") is not False or
-            rec.get("daily_capacity_verified") is not True or (positive(rec["selected"].get("cost")) or float("inf"))>MAX_DEBIT):
+            rec.get("daily_capacity_verified") is not True or (not rec.get("strategy_only") and
+            (positive(rec["selected"].get("cost")) or float("inf"))>MAX_DEBIT)):
         return _return(ranked,"GET READY",rec.get("reason") or "Waiting for a qualified executable option and verified risk capacity.")
     ranked["reasons"] = []
     return ranked

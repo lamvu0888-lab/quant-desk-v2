@@ -479,12 +479,18 @@ def fill_cash_evidence(ctx, symbol, source, quote, earliest, gate):
             "feed_issue": issue}
 
 
+def strategy_only_trade(trade):
+    return (trade.get("track", BASELINE) in ACTIVE_BOOKS and trade.get("symbol") in DEFAULT_MONITORED
+            and (trade.get("plan", {}).get("contract_recommendation") or {}).get("strategy_only") is True)
+
+
 def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=MAX_DEBIT, available_contracts=2):
     plan, symbol, now = trade["plan"], trade["symbol"], ctx.now
     alert = time_or_none(trade["origin"])
     if getattr(ctx, "preview", False) or display_plan(plan):
         return skip(trade, "Synthetic data excluded from paper execution")
-    if halted:
+    strategy_only = strategy_only_trade(trade)
+    if halted and not strategy_only:
         return skip(trade, "Daily paper loss stop")
     if not valid_plan(plan) or not is_security(symbol):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
@@ -572,8 +578,11 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         # Widening since selection reduces the stressed exit bid at this broker.
         extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
         per = selected["risk_per_contract"] + extra*.75*spec.multiplier
-        qty = min(available_contracts, new_fill_quantity({**selected, "risk_per_contract":per}, row,
-                  min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
+        if strategy_only:
+            qty = min(1, math.floor(row["ask_size"]), selected["quantity"])
+        else:
+            qty = min(available_contracts, new_fill_quantity(
+                {**selected, "risk_per_contract":per}, row, min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
         if qty < 1:
             trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
             return False
@@ -607,7 +616,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
                  next_bar=stamp(ceil_minute(filled_at)),
                  mark_bid=row["bid"], mark_at=stamp(row["at"]), deadline=stamp(deadline),
                  last_trade_at=stamp(min(spec.last_trade, spec.expires)), current_stop=plan["stop"],
-                 risk_limit=limit, exit_status="HOLD", stop_history=[], estimated_risk=qty*per,
+                 risk_limit=None if strategy_only else limit, exit_status="HOLD", stop_history=[], estimated_risk=qty*per,
                  stressed_fill_bid=max(0.,row["ask"]-(per-2*FEE)/spec.multiplier))
 
 
@@ -665,7 +674,8 @@ def price_exit(trade, ctx):
             queue_exit(trade, closed, "STOP")
         elif direction * (favorable - plan["tp2"]) >= 0:
             queue_exit(trade, closed, "TP2")
-        elif not policy and direction * (bar["close"] - plan["invalidation"]) < 0:
+        elif ((not policy or strategy_only_trade(trade)) and positive(plan.get("invalidation"))
+              and direction * (bar["close"] - plan["invalidation"]) < 0):
             queue_exit(trade, closed, "INVALIDATED")
         elif not trade.get("tp1_seen") and direction * (favorable - plan["tp1"]) >= 0:
             queue_exit(trade, closed, "TP1")
@@ -731,7 +741,8 @@ def update_trade(trade, ctx, quote, halted):
         trade.update(state="UNRESOLVED", reason="Contract expired without a verified exit bid")
         return
     price_exit(trade, ctx)
-    if halted and not full_exit_pending(trade):
+    strategy_only = strategy_only_trade(trade)
+    if halted and not strategy_only and not full_exit_pending(trade):
         queue_exit(trade, now, "DAILY LOSS STOP")
     if not quote or quote["at"] < time_or_none(trade["opened"]):
         return
@@ -740,7 +751,7 @@ def update_trade(trade, ctx, quote, halted):
         return
     trade.update(mark_bid=bid, mark_at=stamp(at))
     limit = positive(trade.get("risk_limit")) or paper_budget()
-    if limit and realized(trade) + option_pnl(trade, bid, trade["remaining"]) <= -limit and not full_exit_pending(trade):
+    if not strategy_only and limit and realized(trade) + option_pnl(trade, bid, trade["remaining"]) <= -limit and not full_exit_pending(trade):
         queue_exit(trade, at, "FINANCIAL RISK LIMIT HIT")
     if trade.get("track") not in EXPERIMENTS and trade["plan"].get("contract_recommendation") and not full_exit_pending(trade):
         try:
@@ -850,7 +861,7 @@ def ledger_risk(book, db, now):
     return totals
 
 
-def ranking_capacity(journal, now, track):
+def ranking_capacity(journal, now, track, *, strategy_only=False):
     if not journal:
         return None, "Paper risk ledger unavailable"
     book = PaperLedger(journal)
@@ -862,11 +873,14 @@ def ranking_capacity(journal, now, track):
             day = str(now.astimezone(ET).date())
             halted = {name: book.meta(db, key) == day for name, key in LOSS_KEYS.items()}
             # A recorded daily halt survives disconnections and worker restarts.
-            if halted[track] or (track in (EARLY, KLI) and halted[BASELINE]):
+            if not strategy_only and (halted[track] or (track in (EARLY, KLI) and halted[BASELINE])):
                 return 0., "Daily paper loss stop"
             if not heartbeat or not 0 <= (now - heartbeat).total_seconds() <= HEARTBEAT_MAX_AGE:
                 return None, "Waiting for a current paper worker heartbeat"
-            return ledger_risk(book, db, now).remaining(track, halted)
+            risk = ledger_risk(book, db, now)
+            if strategy_only:
+                return 0., ""  # Verified ledger. No dollar capacity applies to these entries.
+            return risk.remaining(track, halted)
     except (OSError, sqlite3.Error, psycopg.Error, ValueError, TypeError, KeyError):
         return None, "Paper risk ledger unreadable"
 
@@ -979,7 +993,7 @@ class PaperWorker:
                 else:
                     stop = halted[track] or (track in (EARLY, KLI) and halted[BASELINE])
                     available, issue = risk.remaining(track, halted)
-                    if available is None and trade["plan"].get("rank_contracts"):
+                    if available is None and trade["plan"].get("rank_contracts") and not strategy_only_trade(trade):
                         trade["reason"] = issue
                         if now - time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
                             skip(trade, "Fill window elapsed · " + issue)

@@ -261,7 +261,7 @@ def test_standalone_scan_opens_ranked_series(tmp_path,monkeypatch,symbol,family)
     assert p["contract"]==selected["contract"] and p["contract"] in requested
     assert p["symbol"]==symbol and p["entry_ask"]==selected["ask"] and p["qty"] in (1,2)
     assert p["plan"]["source"]==("Schwab" if symbol=="SPX" else "Webull")
-    assert p["cost"]<=5000 and p["estimated_risk"]<=p["risk_limit"]
+    assert p["qty"] == 1 and p["estimated_risk"] > 0 and p["risk_limit"] is None
 
 
 @pytest.mark.parametrize("symbol,family,fault",[
@@ -345,7 +345,7 @@ def test_eligible_alternate_fills_the_same_queued_contract(tmp_path, monkeypatch
     assert time_or_none(position["entry_quote_at"]) == time_or_none(quote["at"])
     assert position["spread"] == pytest.approx(paper_engine.spread_fraction(quote))
     assert position["cost"] == round(100 * quote["ask"] + paper_engine.FEE, 2)
-    assert 0 < position["estimated_risk"] <= position["risk_limit"]
+    assert position["estimated_risk"] > 0 and position["risk_limit"] is None
     scan, = journal.records("SPY", "paper_scan_event")
     status = worker_status(journal, "SPY", time_or_none(position["opened"]))
     assert scan["payload"]["families"]["original"] == "candidate queued"
@@ -413,7 +413,7 @@ def test_display_and_rank_use_only_the_current_scans_timely_book(tmp_path, monke
             assert (position["entry_bid"], position["entry_ask"]) == (1.75, 1.80)
             assert (position["entry_bid_size"], position["entry_ask_size"]) == (2, 2)
             assert position["spread"] == pytest.approx(.05 / 1.775)
-            assert 0 < position["estimated_risk"] <= position["risk_limit"]
+            assert position["estimated_risk"] > 0 and position["risk_limit"] is None
 
 @pytest.mark.parametrize("symbol,spot,side,expected", [
     ("SPY", 709.65, -1, {709, 710}),
@@ -432,3 +432,18 @@ def test_near_money_fill_requires_two_sided_size(tmp_path, monkeypatch):
                     ask=selected["ask"], ask_size=2, bid_size=None)
     positions, _, _ = replay(tmp_path, monkeypatch, "SPY", BASELINE, fill_quotes=fill_quotes)
     assert len(positions) == 1 and positions[0]["state"] == "PENDING"
+
+
+def test_strategy_only_worker_fills_with_existing_daily_halt_and_tiny_loss_budget(tmp_path, monkeypatch):
+    start = PaperLedger.start
+    def halted_start(book, now):
+        start(book, now)
+        with book.journal.connection() as db:
+            book.set_meta(db, "loss_stop", str(now.date()))
+    monkeypatch.setattr(PaperLedger, "start", halted_start)
+    monkeypatch.setenv("QD_PAPER_TRADE_RISK", ".01")
+    monkeypatch.setattr(paper_engine, "MAX_DEBIT", 1.)
+    positions, _, _ = replay(tmp_path, monkeypatch, "SPX", BASELINE)
+    trade, = positions
+    assert trade["state"] == "OPEN" and trade["qty"] == 1
+    assert trade["risk_limit"] is None and trade["estimated_risk"] > .01

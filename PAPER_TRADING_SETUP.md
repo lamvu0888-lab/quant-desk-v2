@@ -9,6 +9,8 @@ Open **Paper worker status** in the single Trade Plan view or the standalone Pap
 3. Follow a reserved candidate to the matching paper ledger row and executable contract. Record a wait or rejection if a mandatory check fails. On Dec. 4 the screenshot’s 20/100 score, missing confirmations and 0.83R room would still preclude an Original entry even with an entitled futures footprint. A valid zero-fill session is possible.
 4. Read the current-session A/B/C publication and its timestamp independently. Plan generation retains its per-ticker AI permission and budget. `QD_PAPER_ABC_COMPARISON_ENTRIES` defaults to false. Enabling new standalone comparison entries is a separate approval.
 
+New standalone Original, Early and KLI entries for SPX/SPXW, SPY and QQQ use one paper contract per signal. Per-entry dollar risk, premium debit and daily loss limits do not gate these entries. The worker still checks the strategy setup, structural stop, reward/risk and executable contract quotes. It manages losses at the strategy stop or on confirmed invalidation. Recorded dollar risk is an estimate. Existing positions keep their recorded policy.
+
 ### Rollback
 
 If new scan or execution evidence is inconsistent, roll the existing paper service and the two dashboard builds back to their last verified revision. For a squash merge, revert the repair commit on main. For a two-parent merge, revert its mainline change using `git revert -m 1 <merge-sha>`. Retain the PostgreSQL database, permission rows, open positions, historical fills and existing service settings. The new latest-status rows use the existing observation table. Older releases ignore them. Check protective management of any open paper position and the worker heartbeat after rollback. Leave Discord suspended.
