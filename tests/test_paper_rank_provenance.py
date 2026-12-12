@@ -95,3 +95,30 @@ def test_workspace_and_comparison_routing_still_use_the_adapter_label(inputs, mo
     assert ranking.recommend(ctx, {**PLAN, "gemini":{}}, {}, remaining_loss=1000)["selected"]["source"] == "Webull"
     del ctx.paper_risk_clock
     assert ranking.recommend(ctx, PLAN, {}, remaining_loss=1000)["selected"]["source"] == "Webull"
+
+
+@pytest.mark.parametrize("age,expected", [(0, True), (31, False)])
+def test_get_ready_uses_only_fresh_decision_book(inputs, monkeypatch, age, expected):
+    from decision_flow import finalize_contract
+    from paper_engine import BASELINE
+
+    ctx, expiry = paper_pair(inputs, monkeypatch)
+    ctx.paper_atm_selection = True
+    ctx.paper_rank_attempts = {}
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *args: (1000., None))
+    prior = quote_feed(0, ctx, "call")
+    for row in prior.rows:
+        row.update(bid_size=5, updated_at=(NOW - timedelta(seconds=age)).isoformat())
+    ctx.paper_option_chain_at_cutoff = ("SPY", expiry, NOW, prior)
+    replacement = Feed(Snapshot(prior.rows, prior.snapshot.meta, NOW + timedelta(seconds=1)))
+    ctx.option_chain.return_value = replacement, "Webull"
+    plan = {**PLAN, "status": "GET READY", "rank_contracts": True, "tp1": 102.0}
+    result = finalize_contract(ctx, plan, {})
+    rank = result["contract_recommendation"]
+    assert result["status"] == "GET READY"
+    assert bool(rank["selected"]) == expected
+    trace = ctx.paper_rank_attempts[BASELINE].record()
+    assert trace["entry_status"] == "GET READY"
+    assert any(route["stage"] == "retained decision snapshot" for route in trace["routing"])
+    if expected:
+        assert rank["status"] == "developing" and rank["selected"]["strike"] == 100

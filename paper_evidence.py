@@ -28,6 +28,7 @@ RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values(
     BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE,
     "Waiting for an aligned directional plan with no active block.",
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",
+    "Chain was not available at the decision timestamp.", "Broker option chain refresh on cooldown.",
     "Underlying cash quote expired during contract ranking.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
