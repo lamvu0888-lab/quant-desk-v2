@@ -111,10 +111,15 @@ contracts(xsp_test_fixture())
 """).run()
     assert not app.exception
     assert app.selectbox[0].label == "Expiration"
-    assert "moneyness and pricing are paused" in app.info[0].value
-    records = app.dataframe[0].value.to_dict("records")
-    assert records[0]["Bid"] == "$1.45" and records[0]["Ask"] == "$1.50"
-    assert records[0]["Status"] == "Fresh quote"
+    # The single-strike selector still exposes a broker quote without an index
+    # spot, but fair-value modeling must wait for an actual underlying price.
+    assert app.text_input(key="opc_strike_XSP").label == "Strike"
+    assert app.segmented_control(key="opc_side").value == "call"
+    assert "Waiting for a fresh underlying quote" in app.info[0].value
+    assert "XSP 730 Call · 0DTE · Webull · Fresh quote" in [m.value for m in app.markdown]
+    assert "Bid $1.45 · Ask $1.50" in [m.value for m in app.markdown]
+    assert any("Quote age 0s · Spread 3.4% · Bid size Unavailable" in c.value for c in app.caption)
+    assert not app.dataframe
     assert not app.get("plotly_chart")
 
 

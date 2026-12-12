@@ -18,6 +18,7 @@ from v3_views import contracts as contracts_v3, learning as learning_v3, movemen
 from v3_movement import enabled as v3_enabled
 from data_utils import DataError, field, utc
 from decision_flow import price_quote_issues, usable_exposure
+from dealer_integrity import validate_exposure
 from decision_ui import (command_panel, dashboard_decision, dealer_center, iv_center, journal_panel, option_entry_panel,
                          probability_center, validation_view)
 from desk_analytics import (FIVE_MINUTES, MINUTE, candles_on, flow_read, mark_orders, order_rows, price_levels,
@@ -33,8 +34,8 @@ from option_quotes import age_text, option_rows, quote_age, quote_status, sample
 from schwab_feed import quote_status as schwab_quote_status
 from terminal_charts import (bubble_figure, cvd_figure, dark_figure, exposure_figure, flow_desk_figure, flow_figure,
                              forecast_figure, futures_activity_figure, money_map_figure, price_figure, series_figure)
-from terminal_data import eastern_display, eastern_timestamp
-from terminal_data import (INDICES, chart_buckets, completed_boundary, display_exposure_unit, et_time, expiration_date, exposure_obj,
+from terminal_data import closed_dark_flow, eastern_display, eastern_timestamp
+from terminal_data import (INDICES, chart_buckets, completed_boundary, display_exposure_unit, et_time, expiration_date,
                            feed_has_delay, filter_expiration, first_listed_dte, interval_length, numeric, positive, price_bars, quote_row,
                            same_ticker, scope_timeline, session_rows, snapshot_forecast_gate, source_stamp, status,
                            ticker_symbol, time_or_none)
@@ -71,11 +72,18 @@ class Desk:
     schwab_store: object | None = None
     ai_plans_enabled: bool = False
 
+    def offers(self, name):
+        """Use the live client's capabilities. Demo and archive stores can still serve original records."""
+        catalog = getattr(getattr(self.store, "client", None), "endpoints", None)
+        return self.store is not None and (not isinstance(catalog, dict) or name in catalog)
+
     def get(self, name, **params):
         params = {key: value for key, value in params.items() if value is not None}
         if self.preview:
             return self.store.get(name, **params)
         if self.store:
+            if not self.offers(name):
+                return Feed(error=FeedError("UNSUPPORTED", "Use Webull or Schwab for cash candles and broker quotes."))
             return self.store.get(name, paused=self.paused, **params)
         return Feed(error=FeedError("CONFIG", self.config_error or "Tradytics setup is required."))
 
@@ -174,14 +182,26 @@ class Desk:
         return self._tradytics_history()
 
     def history(self, daily=False, *, session=None, symbol=None):
-        if not daily and session is None and symbol is None:
+        # Never pair a different provider's bars with the current execution quote.
+        ticker = symbol or self.ticker
+        if ticker == self.ticker and not daily and session in (None, self.session):
             return self._current_history
-        if self.price_provider == "Schwab" and symbol in (None, self.ticker):
-            if not daily and session in (None, self.session):
-                return self._current_history
-            feed = self.schwab_feed("daily") if daily else self.schwab_feed("history", session=str(session))
+        if self.preview:
+            return self._tradytics_history(daily=daily, session=session, symbol=ticker)
+        # Separate historical charts and SPY comparison panes may use a broker
+        # independently of the decision source. The returned feed owns the label.
+        if self.schwab_store:
+            params = {"session": str(session)} if not daily and session else {}
+            feed = self.schwab_store.get("daily" if daily else "history", symbol=ticker, paused=self.paused, **params)
+            if feed.snapshot and feed.snapshot.meta.get("symbol") not in (None, ticker):
+                return [], Feed(error=FeedError("SYMBOL UNVERIFIED", "History returned a different symbol."))
             return feed.obj.get("candles", []), feed
-        return self._tradytics_history(daily=daily, session=session, symbol=symbol)
+        if not daily and self.webull_store and (ticker not in INDEX_SYMBOLS or ticker == "SPX"):
+            prices = self.webull_prices if ticker == self.ticker else self.webull_store.prices([ticker], paused=self.paused).get(ticker)
+            feed = (prices or {}).get("history", Feed())
+            candles = feed.obj.get("candles", [])
+            return (candles_on(candles, session) if session else candles), feed
+        return self._tradytics_history(daily=daily, session=session, symbol=ticker)
 
     def _tradytics_history(self, daily=False, *, session=None, symbol=None):
         ticker = symbol or self.ticker
@@ -207,7 +227,9 @@ class Desk:
             feed = self.webull_store.options(self.ticker, expiry, spot, self.now, paused=self.paused,
                                              **({"browse": True} if browse and self.ticker == "XSP" else {})) if self.has_webull_options else Feed()
             return feed, "Webull"
-        # Stable query bounds preserve the cache while price moves within a small range.
+        if not self.offers("chain"):
+            return Feed(error=FeedError("UNAVAILABLE", "Use a configured broker for exact-expiry option quotes.")), "Broker"
+        # Stable query bounds for replay and preview data.
         anchor = None
         if near and spot:
             step = max(.25, 10 ** (len(str(int(spot))) - 2) / 2)
@@ -215,6 +237,13 @@ class Desk:
         return self.get("chain", symbol=self.ticker, limit=250, expiry=expiry, type=right,
                         min_strike=round(anchor * .97, 3) if anchor else None,
                         max_strike=round(anchor * 1.03, 3) if anchor else None), "Preview" if self.preview else "Tradytics"
+
+    def dark_flow(self, min_notional=1_000_000):
+        if self.ticker in INDICES:
+            return Feed(error=FeedError("UNSUPPORTED", "Cash indices have no stock block flow."))
+        feed = self.get("dark_flow", symbol=self.ticker, date=str(self.session), interval="5m",
+                        venue="dark_pool", min_notional=min_notional)
+        return closed_dark_flow(feed, self.ticker, self.session, self.now)
 
     def exposure(self, greek="gamma", by="strike"):
         return self.get("exposure", symbol=self.ticker, greek=greek, by=by, expiry=self.expiry)
@@ -346,7 +375,7 @@ def route_price(ctx, preference):
                                                   and broker.schwab_quote_state == "SESSION CLOSE"):
             broker.price_fallback = f"Waiting for current Webull {ctx.ticker} candles."
             return broker, candidate
-    if not ctx.store:
+    if not ctx.offers("bars"):
         return ctx, prices
     fallback = replace(ctx, price_provider="Tradytics")
     alternate = read_price(fallback)
@@ -383,7 +412,7 @@ def route_schwab(ctx, prices):
     # Check a whole alternate pair. A Schwab quote and another provider's candles must
     # never be published as one Schwab observation or stored under its journal scope.
     for source, store in (("Webull", ctx.webull_store), ("Tradytics", ctx.store)):
-        if not store:
+        if not store or (source == "Tradytics" and not ctx.offers("bars")):
             continue
         fallback = replace(ctx, price_provider=source)
         if source == "Webull" and fallback.webull_prices is None:
@@ -421,17 +450,15 @@ def read_workspace(ctx, *, include_flow=True, prices=None, timeline=None):
     prices = read_price(ctx) if prices is None else prices
     candles, bars = prices["candles"], prices["bars"]
     buckets = chart_buckets(candles, 5)
-    gamma = exposure_obj(gamma_feed, ctx.ticker, "gamma")
+    gamma, gamma_issue = validate_exposure(ctx, "gamma", ctx.expiry, gamma_feed, display=True)
     day_bars = candles_on(buckets, ctx.session)
     regime = realized_regime(buckets)
     price_stamp = utc(day_bars[-1]["time_utc"]) + FIVE_MINUTES if day_bars else None
     flow_stamp = utc(timeline.rows[-1]["time"]) + FIVE_MINUTES if timeline.rows else None
     expected_close = completed_boundary(ctx.now, ctx.session, FIVE_MINUTES)
-    gamma_stamp = source_stamp("exposure", gamma_feed, ctx.ticker)
-    recent_gamma = isinstance(gamma_stamp, datetime) and 0 <= (ctx.now - gamma_stamp).total_seconds() <= 420
-    gex = numeric(gamma.get("total")) if recent_gamma and not gamma_feed.error and not feed_has_delay(gamma_feed) else None
     reasons = []
     regular = session_state(ctx.now)["status"] == "OPEN"
+    gex = numeric(gamma.get("total")) if regular else None
     if not regular:
         reasons.append("Regular session is closed.")
     if not prices["bars_ready"]:
@@ -465,20 +492,14 @@ def read_workspace(ctx, *, include_flow=True, prices=None, timeline=None):
     price_watch = early_price_move(candles, ctx.session, ctx.now) if regular and prices["bars_ready"] else None
     price_trend = ema_trend(candles, ctx.session, ctx.now) if regular and prices["bars_ready"] else None
     return {**prices, "buckets": buckets, "gamma_feed": gamma_feed,
-            "gamma": gamma, "flow": timeline, "vol": vol_feed, "price_stamp": price_stamp, "price_trend": price_trend,
+            "gamma": gamma, "gamma_issue": gamma_issue, "flow": timeline, "vol": vol_feed, "price_stamp": price_stamp, "price_trend": price_trend,
             "flow_stamp": flow_stamp, "flow_state": flow_state, "price_watch": price_watch,
             "regime": regime, "plan": plan, "levels": levels, "reasons": reasons}
 
 
 def chart_exposure(ctx, read):
     """Allow a same-session snapshot after the close and require fresh GEX during trading."""
-    gamma_feed = read["gamma_feed"]
-    gamma_stamp = source_stamp("exposure", gamma_feed, ctx.ticker)
-    if session_state(ctx.now)["status"] == "OPEN":
-        return usable_exposure(ctx, "gamma", gamma_feed)
-    gamma_current = (isinstance(gamma_stamp, datetime) and gamma_stamp.astimezone(ET).date() == ctx.session
-                     and gamma_stamp <= ctx.now)
-    return read["gamma"] if gamma_current and not gamma_feed.error and not feed_has_delay(gamma_feed) else {}
+    return validate_exposure(ctx, "gamma", ctx.expiry, read["gamma_feed"], display=True)[0]
 
 
 def level_inputs(ctx, read, *, strikes=0, dark_count=3, show_expected=False):
@@ -611,7 +632,7 @@ def price_panel(ctx, read):
             if show_gamma and not daily and not ctx.expiry_waiting:
                 st.caption(f"Gamma markers · {ctx.scope} · latest usable exposure snapshot. Brake may slow a move; "
                            "amplifier may extend it in either direction. See Dealer Positioning → Heat map for all levels.")
-            if ctx.price_provider == "Schwab" and daily:
+            if daily and feed.snapshot and feed.snapshot.meta.get("source") == "Schwab":
                 last = time_or_none(rows[-1]["time_utc"]).date() if rows else "—"
                 st.caption(f"Schwab {ctx.ticker} · latest completed daily candle {last}")
             elif using_webull or ctx.price_provider == "Schwab":
@@ -636,7 +657,7 @@ def show_session_changes(ctx, read, prints, prints_feed):
     if timeline.rows and not timeline.error:
         snap["Net premium"] = (read["flow_stamp"].isoformat(), net_sum(timeline.rows, "net_premium_usd"), True)
     gamma_stamp = source_stamp("exposure", gamma_feed, ctx.ticker)
-    if isinstance(gamma_stamp, datetime) and gamma_stamp.astimezone(ET).date() == ctx.session and not gamma_feed.error:
+    if read["gamma"] and isinstance(gamma_stamp, datetime):
         for key, label, _, _ in LEVELS[:3]:
             snap[label] = (gamma_stamp.isoformat(), positive(option_levels(read["gamma"]).get(key)), False)
         snap["Net GEX"] = (gamma_stamp.isoformat(), numeric(read["gamma"].get("total")), True)
@@ -723,7 +744,8 @@ def cvd_panel(ctx, candles, feed):
                         st.caption("Footprint CVD unavailable. It requires buy and sell contract totals from Webull.")
                 return
             candles, feed = ctx.history(symbol="SPY")
-            source, name = "Tradytics", "SPY"
+            source = (feed.snapshot.meta.get("source") if feed.snapshot else None) or ("Preview" if ctx.preview else "Broker")
+            name = "SPY"
         points = share_cvd(candles, ctx.session)
         if points:
             plot(cvd_figure(points), "underlying_cvd")
@@ -770,6 +792,10 @@ def overview(ctx):
     feed_stamp("timeline", flow, ctx)
     with st.container(border=True):
         st.subheader("Dealer levels")
+        if read.get("gamma_issue"):
+            st.caption(f'Dealer levels unavailable · {read["gamma_issue"]}')
+        elif session_state(ctx.now)["status"] != "OPEN":
+            st.caption(f"Historical dealer levels · {ctx.session}")
         level_list(gamma, spot)
         feed_stamp("exposure", read["gamma_feed"], ctx)
     with st.container(border=True):
@@ -806,24 +832,24 @@ def overview_gamma(ctx, read, spot):
             requested_expiry = expiration_date(ctx.session, dte)
             candidate_feed = ctx.get("exposure", symbol=ctx.ticker, greek="gamma",
                                      by="strike", expiry=requested_expiry)
-            candidate = exposure_obj(candidate_feed, ctx.ticker, "gamma")
-            stamp = source_stamp("exposure", candidate_feed, ctx.ticker)
-            valid = (ctx.preview or (not candidate_feed.error and not feed_has_delay(candidate_feed)
-                     and isinstance(stamp, datetime) and 0 <= (ctx.now - stamp).total_seconds() <= 420))
-            rows = candidate.get("rows") if isinstance(candidate.get("rows"), list) else candidate_feed.rows
+            candidate, _ = validate_exposure(ctx, "gamma", requested_expiry, candidate_feed, display=True)
+            rows = candidate.get("rows", [])
             usable = [r for r in (rows or []) if isinstance(r, dict)
                       and numeric(r.get("strike")) is not None and numeric(r.get("net")) is not None]
             # A fetch in progress is not evidence that 0DTE is absent. Allow
             # the preferred request to finish before labeling a later expiry.
             if candidate_feed.loading and not candidate_feed.snapshot:
                 break
-            if valid and usable:
+            if usable:
                 selected = (dte, requested_expiry, candidate_feed, candidate, usable)
                 break
         if selected:
             dte, selected_expiry, zero_feed, zero, zero_rows = selected
-            st.caption(f"Showing {dte}DTE · expiration {selected_expiry} · "
-                       + ("0DTE available" if dte == 0 else "0DTE unavailable; nearest valid expiration"))
+            if session_state(ctx.now)["status"] == "OPEN":
+                st.caption(f"Showing {dte}DTE · expiration {selected_expiry} · "
+                           + ("0DTE available" if dte == 0 else "0DTE unavailable · nearest valid expiration"))
+            else:
+                st.caption(f"Historical gamma · {ctx.session} · {dte}DTE · expiration {selected_expiry}")
             chart = exposure_figure(zero_rows, "strike", display_exposure_unit(zero), spot,
                                     positive((zero.get("levels") or {}).get("flip")), split=False,
                                     focus_radius_pct=0.006)
@@ -987,40 +1013,43 @@ def options_flow(ctx):
 def chain_panel(ctx):
     with st.container(border=True):
         panel_header("Option chain", "chain", "chain", "Bid and ask with the age of each contract quote.")
-        provider = None
-        if ctx.expiry and ctx.has_webull_options:
-            provider = st.segmented_control("Option quote source", ["Webull", "Tradytics"], default="Webull",
-                                            key="chain_source") or "Webull"
-        elif ctx.has_webull_options:
-            st.caption("Choose an exact expiration in the sidebar for Webull quotes.")
-        a, c = st.columns(2)
-        right = a.selectbox("Contract type", ["Both", "Call", "Put"], key="chain_type")
-        near = c.toggle("Within 3% of spot", value=True, key="chain_near", disabled=provider == "Webull")
-        chain, source = ctx.option_chain(ctx.expiry, provider=provider, right=None if right == "Both" else right.lower(), near=near)
+        if not ctx.preview and not ctx.expiry:
+            st.caption("Choose an exact expiration in the sidebar for broker quotes.")
+            return
+        if not ctx.preview and not (ctx.has_webull_options or ctx.schwab_store):
+            st.caption("Connect Webull or Schwab to view exact-expiry option quotes.")
+            return
+        right = st.segmented_control("Contract type", ["Call", "Put"], default="Call", key="chain_side") or "Call"
+        if ctx.preview:
+            chain, source = ctx.option_chain(ctx.expiry, right=right.lower())
+        else:
+            from contract_sources import contract_chain
+            chain, source = contract_chain(ctx, ctx.expiry, right.lower(), browse=True)
         display = [{"Contract": row.get("contract"), "Type": row.get("type"), "Expiry": row.get("expiry"), "Strike": numeric(row.get("strike")),
                     "Bid": numeric(row.get("bid")), "Ask": numeric(row.get("ask")), "Spread": ratio_pct(spread_fraction(row)),
+                    "Bid size": numeric(row.get("bid_size")), "Ask size": numeric(row.get("ask_size")),
                     "Quote age": age_text(quote_age(row.get("updated_at"), ctx.now)),
                     "Status": quote_status(row, chain, ctx.now, max_age=ctx.option_max_age, paused=ctx.paused),
                     "Volume": numeric(row.get("volume")),
                     "OI": numeric(row.get("open_interest")), "IV": ratio_pct(row.get("iv")), "Delta": numeric(row.get("delta")),
                     "Gamma": numeric(row.get("gamma")), "Vega": numeric(row.get("vega")), "Theta": numeric(row.get("theta")),
                     "Quote (ET)": et_time(row.get("updated_at"))}
-                   for row in option_rows(chain, ctx.ticker, ctx.expiry) if right == "Both" or row.get("type") == right.lower()]
+                   for row in option_rows(chain, ctx.ticker, ctx.expiry) if row.get("type") == right.lower()]
         if source == "Webull":
             root = chain.snapshot.meta.get("root") if chain.snapshot else "SPXW" if ctx.ticker == "SPX" else ctx.ticker
             st.caption(f"Webull · {root} · {ctx.expiry} · up to 20 near-spot contracts.")
         else:
-            st.caption(f"{source} · up to 250 matching contracts.")
+            st.caption(f"{source} · {ctx.expiry or 'all preview expirations'}")
         if display:
             table(display, height=440)
             csv_export(display, ctx.title("option_chain.csv"), "export_chain")
         else:
             empty(chain, "No contracts match the selected window.")
-        feed_stamp("chain", chain, ctx)
+        feed_stamp("chain", chain, ctx, source=source)
 
 
 def comparison_panel(ctx, greek, feed):
-    obj = exposure_obj(feed, ctx.ticker, greek)
+    obj, issue = validate_exposure(ctx, greek, ctx.expiry, feed, display=True)
     chain, _ = ctx.option_chain(ctx.expiry, provider="Webull") if ctx.has_webull_options and ctx.expiry else (Feed(), None)
     webull_exp = sample_exposure(chain, ctx.ticker, ctx.expiry, positive(ctx.quote().get("price")), ctx.now,
                                  ctx.webull_store.settings, paused=ctx.paused) if chain.snapshot else {}
@@ -1037,7 +1066,7 @@ def comparison_panel(ctx, greek, feed):
                         f"strikes {amount(coverage['lowest_strike'])}–{amount(coverage['highest_strike'])}") if coverage else "—"
         dealer_stamp = status("exposure", feed, ctx.now, ctx.ticker, preview=ctx.preview, paused=ctx.paused)
         rows = [{"Source": "Illustrative data" if ctx.preview else "Tradytics", "Exposure": compact(obj.get("total"), signed=True),
-                 "Unit": display_exposure_unit(obj), "Scope": ctx.scope, "As of": dealer_stamp[1], "Status": dealer_stamp[0]},
+                 "Unit": display_exposure_unit(obj), "Scope": ctx.scope, "As of": dealer_stamp[1], "Status": issue or dealer_stamp[0]},
                 {"Source": "Webull sample model", "Exposure": compact(webull_exp.get(field_name), signed=True), "Unit": local_unit,
                  "Scope": webull_scope if coverage else "—", "As of": et_time(coverage.get("oldest_option_quote_utc")),
                  "Status": "FRESH SAMPLE" if webull_exp else "UNAVAILABLE"}]
@@ -1076,9 +1105,13 @@ def positioning(ctx):
         return
     by = middle.selectbox("Group by", ["Strike", "Expiry"], key="positioning_by").lower()
     feed = ctx.exposure(greek, by=by)
-    obj = exposure_obj(feed, ctx.ticker, greek)
+    obj, issue = validate_exposure(ctx, greek, ctx.expiry, feed, by=by, display=True)
+    if issue:
+        st.caption(f"Exposure unavailable · {issue}")
+    elif session_state(ctx.now)["status"] != "OPEN":
+        st.caption(f"Historical exposure · {ctx.session}")
     level_feed = feed if greek == "gamma" and by == "strike" else ctx.exposure("gamma")
-    level_obj = exposure_obj(level_feed, ctx.ticker, "gamma")
+    level_obj, _ = validate_exposure(ctx, "gamma", ctx.expiry, level_feed, display=True)
     levels = option_levels(level_obj)
     spot = positive(obj.get("spot")) or positive(ctx.quote().get("price"))
     scope = ctx.scope
@@ -1182,24 +1215,25 @@ def dark_pool(ctx):
     min_notional = b.number_input("Minimum print notional ($)", min_value=250000, max_value=2_000_000_000, value=1_000_000,
                                   step=250000, key="dark_notional")
     levels = ctx.get("dark_levels", symbol=ctx.ticker, window=window, limit=30)
-    prints = ctx.get("dark_prints", symbol=ctx.ticker, venue="dark_pool", min_notional=min_notional, sort="time", limit=150)
+    blocks = ctx.dark_flow(min_notional)
     left, right = st.columns([1, 1.6], gap="medium")
     with left.container(border=True):
         panel_header("Dark-pool price levels", "dark", "dark_levels", f"Top notional bins · {window} sessions")
         render_chart(dark_figure(levels.rows), "dark_price_profile", levels)
         feed_stamp("dark_levels", levels, ctx)
     with right.container(border=True):
-        panel_header("Reported stock prints", "dark", "dark_tape", "Off-exchange share trades")
-        display = [{"Time (ET)": et_time(row.get("time")), "Price": numeric(row.get("price")), "Shares": numeric(row.get("size")),
-                    "Notional": numeric(row.get("notional_usd")), "Rank": numeric(row.get("rank")), "Kind": row.get("kind"),
-                    "Conditions": ", ".join(map(str, row.get("conditions") or [])) if isinstance(row.get("conditions"), list) else row.get("conditions")}
-                   for row in same_ticker(prints.rows, ctx.ticker) if row.get("venue") == "dark_pool"]
+        panel_header("Off-exchange block flow", "dark", "dark_flow", f"{ctx.session} · completed 5-minute intervals")
+        st.caption("Net flow estimates buying minus selling from reported blocks. Individual prices and sizes are unavailable.")
+        display = [{"Start (ET)": et_time(row["time"]), "Blocks": row["dark_prints"],
+                    "Notional": row["dark_notional_usd"], "Inferred net": row["net_notional_usd"]}
+                   for row in reversed(blocks.rows)]
         if display:
-            table(display, height=372, config={"Notional": st.column_config.NumberColumn(format="dollar")})
-            csv_export(display, ctx.title("dark_pool_prints.csv"), "export_dark")
+            table(display, height=372, config={key: st.column_config.NumberColumn(format="dollar")
+                                              for key in ("Notional", "Inferred net")})
+            csv_export(display, ctx.title("dark_pool_flow.csv"), "export_dark")
         else:
-            empty(prints, "No off-exchange share prints match this symbol and threshold.")
-        feed_stamp("dark_prints", prints, ctx)
+            empty(blocks, "No completed off-exchange block intervals match this symbol and threshold.")
+        feed_stamp("dark_flow", blocks, ctx)
 
 
 def signals_page(ctx):
@@ -1319,8 +1353,9 @@ def price_forecast_page(ctx):
     levels = {}
     gamma = ctx.exposure("gamma")
     badge, _ = status("exposure", gamma, ctx.now, ctx.ticker, preview=ctx.preview, paused=ctx.paused)
-    if badge in ("DEMO", "RECENT"):
-        reported = option_levels(exposure_obj(gamma, ctx.ticker, "gamma"))
+    usable_gamma = usable_exposure(ctx, "gamma", gamma)
+    if usable_gamma and badge in ("DEMO", "RECENT"):
+        reported = option_levels(usable_gamma)
         levels.update({f"{label} · {'demo' if ctx.preview else 'Tradytics'}": val for key, label, _, _ in LEVELS[:3]
                        if (val := positive(reported.get(key)))})
     if upper:
@@ -1345,7 +1380,7 @@ def price_forecast_page(ctx):
         panel_header("Market context", "forecast", "forecast_context", f"Separate from the simulated paths · {ctx.scope}")
         flow_feed = ctx.timeline()
         vol_feed = ctx.get("volatility", symbol=ctx.ticker)
-        gex = exposure_obj(gamma, ctx.ticker, "gamma").get("total")
+        gex = usable_gamma.get("total")
         net_flow = net_sum(flow_rows(ctx, flow_feed), "net_premium_usd")
         iv = vol_feed.obj.get("atm_iv_30d")
         gex_status = status("exposure", gamma, ctx.now, ctx.ticker, preview=ctx.preview, paused=ctx.paused)[0]
@@ -1808,9 +1843,10 @@ def replay_page(ctx):
     else:
         empty(bars, "No matching events with a usable underlying reference price.")
     st.caption("Returns measure the underlying. Empty outcomes are outside the session, still forming, or missing a close.")
-    if ctx.price_provider == "Schwab":
+    if not ctx.preview:
         close = utc(candles[-1]["time_utc"]) + MINUTE if candles else None
-        st.caption(f"Schwab {ctx.ticker} · latest completed minute {et_time(close)} · {bars.error or ''}")
+        provider = bars.snapshot.meta.get("source") if bars.snapshot else None
+        st.caption(f"{provider or 'Broker'} {ctx.ticker} · latest completed minute {et_time(close)} · {bars.error or ''}")
     else:
         feed_stamp("bars", bars, ctx)
 
@@ -1890,6 +1926,8 @@ def health_page(ctx):
                {"Source": "Webull", "Price": q.get("price"), "Quote time (ET)": et_time(q.get("price_time_utc")),
                 "Age": age_text(q.get("price_age_seconds")), "Status": webull_error.status if webull_error else webull_status,
                 "Note": q.get("price_kind", "")}]
+        if not ctx.offers(ctx.quote_endpoint):
+            comparison.pop(0)
         if (ctx.schwab_store or ctx.ticker == "SPX") and not ctx.preview:
             sq, sb = ctx.schwab_quote, ctx.schwab_bars
             at = sq.obj.get("price_at")
@@ -1927,22 +1965,31 @@ def health_page(ctx):
     with st.container(border=True):
         panel_header("Tradytics feed diagnostics", "health", "health", "Provider timestamps, access scopes and HTTP receipt times")
         queries = [
-            (ctx.quote_endpoint, ctx.quote_feed()), ("bars", ctx.get("bars", symbol=ctx.ticker, timeframe="1m", limit=10)),
             ("timeline", read["flow"]),
             ("flow", ctx.tape(limit=10)[1]),
             ("expirations", ctx.get("expirations", symbol=ctx.ticker)),
             ("exposure", read["gamma_feed"]), ("volatility", read["vol"]),
-            ("dark_prints", ctx.get("dark_prints", symbol=ctx.ticker, venue="dark_pool", limit=10)),
             ("signals", ctx.get("signals", symbol=ctx.ticker, limit=10)),
         ]
+        if ctx.quote_endpoint == "indices":
+            queries.insert(0, ("indices", ctx.quote_feed()))
+        if ctx.ticker not in INDICES:
+            queries.append(("dark_flow", ctx.dark_flow()))
         rows = []
         for name, feed in queries:
             label, stamp = status(name, feed, ctx.now, ctx.ticker, preview=ctx.preview, paused=ctx.paused)
             entry = ENDPOINTS[name]
+            meta = feed.snapshot.meta if feed.snapshot else {}
+            observed = source_stamp(name, feed, ctx.ticker)
+            age = (ctx.now - observed).total_seconds() if isinstance(observed, datetime) else None
             rows.append({"Dataset": entry.label, "Scope": entry.scope, "Status": label, "Source time (ET)": stamp,
                          "Received (ET)": et_time(feed.snapshot.received_at) if feed.snapshot else "—",
+                         "Source age (s)": round(age, 1) if age is not None else None,
+                         "HTTP (ms)": numeric(meta.get("http_ms")), "Shared hit": meta.get("shared_hit") is True,
                          "Cadence": f"{entry.refresh_seconds}s request", "Note": str(feed.error) if feed.error else ""})
         table(rows, height=330)
+        st.caption("HTTP timing belongs to the original fetch. A shared hit retains its source and receipt times. "
+                   "For events the age describes the last observation. The cadence is the local request interval.")
         if ctx.config_error:
             st.warning(ctx.config_error)
         if ctx.store and not ctx.preview:
@@ -1967,7 +2014,7 @@ def health_page(ctx):
         panel_header("Connect your data", "health", "health_connection")
         st.write("Set your Tradytics key in Streamlit Secrets or your local .env file. Enable the market, options, darkpool, signals and scanner scopes for the pages you use.")
         st.code("TRADYTICS_API_KEY=your_key_here", language="ini")
-        st.caption("Quotes and models use the provider source time. Tradytics quote snapshots typically update about every 30 seconds and positioning models about every five minutes.")
+        st.caption("Schwab and Webull provide cash candles and option quotes. Tradytics provides index references, flow and dealer models.")
 
 
 PAGES = {"Contracts": contracts_v3, "Learning": learning_v3, "Overview": overview, "Movement Detector": movement_page, "Options Flow": options_flow, "Money Map": money_map, "Positioning": positioning,

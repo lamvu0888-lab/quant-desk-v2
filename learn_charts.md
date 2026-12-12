@@ -210,9 +210,9 @@ A trigger or invalidation refers to the underlying price. A projected movement b
 
 ## Dark Pool
 
-### Off-exchange price profile and prints
+### Off-exchange price profile and block flow
 
-**What you see.** Horizontal bar length is reported off-exchange notional, and each row is a price bucket. The chart shows up to 12 leading levels by notional. Use the tape and settings to inspect session, lookback, minimum size and actual reports.
+**What you see.** Horizontal bar length is reported off-exchange notional, and each row is a price bucket. The chart shows up to 12 leading levels by notional. The table groups off-exchange blocks into completed five-minute intervals. The dollar threshold applies to each block in an interval. The inferred net sums buying minus selling at the quoted sides. Individual executions cannot be reconstructed from these totals.
 
 **Look for.** Locate clusters near present spot, especially around an independently identified range or prior high/low. Track the reaction on a return to the level. Check the reporting timestamp and scope. SPX itself has no share tape.
 
@@ -304,7 +304,7 @@ A trigger or invalidation refers to the underlying price. A projected movement b
 
 ### Source comparison and data readiness
 
-**What you see.** The tables show source price, market timestamp, age, provider status and request diagnostics. Separate lines show latest 1-minute price close, 5-minute flow close and Webull options coverage. Auto tries Schwab for cash SPX when configured, then Webull and Tradytics. Supported stocks and ETFs use Webull first. Other indices use Tradytics. Schwab shows a real-time entitlement and the market timestamp alongside completed regular-session candles. The Webull cash SPX route checks for a current completed candle with an explicit zero-delay response.
+**What you see.** The tables show source price, market timestamp, age, provider status and request diagnostics. Separate lines show latest 1-minute price close, 5-minute flow close and Webull options coverage. Auto tries Schwab for cash SPX when configured, then Webull. Supported stocks and ETFs use Webull first, then Schwab. Tradytics can provide separate index references. Schwab shows a real-time entitlement and the market timestamp alongside completed regular-session candles. The Webull cash SPX route checks for a current completed candle with an explicit zero-delay response.
 
 **Look for.** Check market time first, then provider status, matching expiry and session. For Webull options, compare usable two-sided quotes with returned coverage and verify SPXW separately for SPX. Distinguish closed session, a missing permission, a stale observation and a rate-limit cooldown.
 

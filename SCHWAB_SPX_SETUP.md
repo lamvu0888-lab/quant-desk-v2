@@ -41,7 +41,7 @@ SCHWAB_TOKEN_DSN = "<external PostgreSQL connection URL>"
 | FRESH QUOTE | Schwab identified cash `$SPX` as an index, reported real-time access, and supplied a market timestamp within 30 seconds. |
 | Latest completed regular-session minute | A candle is eligible after its full minute has elapsed. During the regular session a minute close older than 120 seconds cannot confirm a new signal. |
 | DELAYED or ENTITLEMENT UNKNOWN | Check your app's Market Data Production product and index data entitlement with Schwab. |
-| NO CANDLES or stale candles | Check the separate minute-bar result even if the quote works. Auto tries a usable cash SPX quote and candles from Webull, then Tradytics. |
+| NO CANDLES or stale candles | Check the separate minute-bar result even if the quote works. Auto tries a usable cash SPX quote and candles from Webull. The Tradytics index reference alone cannot verify a completed minute. |
 | AUTH REQUIRED | Run the authorization helper again on your PC using the same database and app settings. Schwab sign-in generally needs renewal about once a week. [Token lifetime](https://schwab-py.readthedocs.io/en/stable/auth.html#notes-on-token-expiration) |
 | TOKEN STORE | Check the private database address, TLS, network access and table permissions from the affected host. |
 

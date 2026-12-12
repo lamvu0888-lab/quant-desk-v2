@@ -222,15 +222,15 @@ def chart_quote_caption(ctx):
         st.caption(f"Waiting for a fresh {ctx.price_provider} price. The chart uses the available completed candles.")
 
 
-def feed_stamp(name, feed, ctx):
+def feed_stamp(name, feed, ctx, *, source=None):
     label, time_label = status(name, feed, ctx.now, ctx.ticker, preview=ctx.preview, paused=ctx.paused)
     tone = "preview" if ctx.preview else "good" if label in ("RECENT", "TAPE", "SESSION DATA") else "warn" if label in ("CACHED", "AGED", "COOLDOWN", "SCOPE REQUIRED") else ""
-    provider = "Illustrative data" if ctx.preview else "Tradytics"
+    provider = "Illustrative data" if ctx.preview else esc(source or "Tradytics")
     checked = ""
     if not ctx.preview and feed.snapshot:
         seconds = max(0, int((ctx.now - feed.snapshot.received_at).total_seconds()))
         checked = f'<span class="sep">·</span><span>API checked {seconds // 60}m {seconds % 60}s ago</span>'
-    source_label = "Bar closed" if name == "timeline" else "Source"
+    source_label = "Bar closed" if name in ("timeline", "dark_flow") else "Source"
     st.markdown(f'<div class="qd-source">{tag(label, tone)}<span>{provider}</span><span class="sep">·</span><span>{source_label} {esc(time_label)}</span>{checked}</div>',
                 unsafe_allow_html=True)
     if feed.error and feed.snapshot:

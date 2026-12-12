@@ -5,10 +5,12 @@ import math
 import re
 from datetime import date, datetime, timedelta
 from functools import lru_cache
+from dataclasses import replace
 
 from data_utils import DataError, field, utc
 from market_session import ET, active_session, rth_bounds, session_state
 from tradytics_feed import Feed, FeedError, Snapshot
+from v3_provenance import display_only, simulated_feed
 
 from instrument_universe import INDEX_SYMBOLS as INDICES, ticker_symbol
 GREEK_UNITS = {
@@ -131,6 +133,45 @@ def closed_flow_rows(rows, session, now, interval):
     return [selected[t] for t in sorted(selected) if t not in duplicates]
 
 
+def closed_dark_flow(feed, ticker, session, now):
+    """Keep completed 5m dark-pool aggregates only. No individual trade price can be inferred."""
+    snap = feed.snapshot
+    if not snap:
+        return feed
+    if snap.received_at > now or snap.meta.get("stale") or snap.meta.get("delayed") or feed_has_delay(feed):
+        return Feed(error=FeedError("UNVERIFIED", "Block flow was stale, delayed or received after this view."))
+    # This endpoint normally omits row symbols, relying on the single-symbol request.
+    fields = {"symbol": ticker, "date": str(session), "interval": "5m", "venue": "dark_pool"}
+    def compatible(record):
+        return all(record.get(k) in (None, v) for k, v in fields.items())
+
+    bounds = _bounds(session.isoformat())
+    if not bounds or not compatible(snap.meta):
+        return Feed(error=FeedError("UNVERIFIED", "Block flow returned a different scope or session."))
+    opened, closed = bounds
+    end = min(now, closed, snap.received_at)
+    width = timedelta(minutes=5)
+    bins, duplicates = {}, set()
+    for row in feed.rows:
+        stamp = time_or_none(row.get("time"))
+        if (not stamp or stamp < opened or stamp + width > end or (stamp - opened) % width
+                or not compatible(row) or row.get("forming") or row.get("closed") is False
+                or row.get("stale") or row.get("delayed")):
+            continue
+        total = numeric(row.get("dark_notional_usd"))
+        count = numeric(row.get("dark_prints"))
+        if (total is None or total < 0 or count is None or not count.is_integer() or count < 0
+                or any(row.get(k) is not None and numeric(row[k]) != 0
+                       for k in ("exchange_notional_usd", "exchange_prints"))):
+            continue
+        if stamp in bins:
+            duplicates.add(stamp)
+        bins[stamp] = {"time": stamp.isoformat(), "date": str(session), "dark_prints": int(count),
+                       "dark_notional_usd": total, "net_notional_usd": numeric(row.get("net_notional_usd"))}
+    rows = [bins[t] for t in sorted(bins) if t not in duplicates]
+    return replace(feed, snapshot=replace(snap, data=rows, meta={**snap.meta, **fields}))
+
+
 def chart_flow_rows(rows, session, now, interval):
     """Build a 3m display interval from three consecutive closed 1m bins."""
     if interval != "3m":
@@ -153,15 +194,61 @@ def chart_flow_rows(rows, session, now, interval):
     return result
 
 
-def exact_timeline(upper, lower, session, now, interval):
+def timeline_issue(feed):
+    """Check each source before slicing bars or subtracting expiry totals."""
+    if not feed or not feed.snapshot:
+        return None
+    meta = feed.snapshot.meta
+    rows = feed.rows
+    # DemoStore uses synthetic metadata for charts. Keep that provenance
+    # attached, but never mix individual sandbox rows into real timelines.
+    if meta.get("sandbox") or display_only(feed.obj) or any(display_only(row) for row in rows):
+        return FeedError("SANDBOX", "Simulated options flow cannot confirm live entries.")
+    if meta.get("stale") or feed.obj.get("stale"):
+        return FeedError("STALE", "Provider marked options flow stale.")
+    if any(record.get("delayed") or record.get("realtime") is False
+           or (record.get("delay_minutes") is not None and numeric(record["delay_minutes"]) != 0)
+           for record in (meta, feed.obj, *rows)):
+        return FeedError("DELAYED", "Provider reported delayed options flow.")
+    return None
+
+
+def _checked_timeline(feed, now, interval):
+    if not feed.snapshot:
+        return feed
+    meta = feed.snapshot.meta
+    issue = timeline_issue(feed)
+    if not issue and feed.snapshot.received_at > now:
+        issue = FeedError("WAITING", "Options flow was received after this scan.")
+    if not issue and (any(meta.get(k) not in (None, interval) for k in ("interval", "timeframe")) or any(
+            row.get("interval") not in (None, interval) for row in feed.rows)):
+        issue = FeedError("INTERVAL", "Provider returned a different flow interval.")
+    if not issue:
+        return feed
+    if issue.status == "SANDBOX":
+        meta = {**meta, "synthetic": True}
+    return replace(feed, snapshot=replace(feed.snapshot, data=[], meta=meta), error=issue)
+
+
+def exact_timeline(upper, lower, session, now, interval, *, symbol=None):
     """Recover one DTE by subtracting additive buckets at matching timestamps."""
-    if upper.error or lower.error:
-        return Feed(error=upper.error or lower.error, loading=upper.loading or lower.loading)
-    if not upper.snapshot or not lower.snapshot:
-        return Feed(loading=upper.loading or lower.loading)
+    upper = _checked_timeline(upper, now, interval)
+    lower = _checked_timeline(lower, now, interval)
+    loading = upper.loading or lower.loading
+    simulated = next((feed for feed in (upper, lower) if simulated_feed(feed)), None)
+    issue = upper.error or lower.error
+    if not issue and symbol and any(feed.snapshot and (feed.snapshot.meta.get("symbol") not in (None, symbol) or
+            any(row.get("symbol") not in (None, symbol) for row in feed.rows)) for feed in (upper, lower)):
+        issue = FeedError("CHECK SYMBOL", "The two expiry totals did not identify the selected ticker.")
+    if issue or not upper.snapshot or not lower.snapshot:
+        # Preserve provenance on failed pairs too. The opening price-only
+        # fallback distinguishes simulated evidence from absent real flow.
+        snap = replace(simulated.snapshot, data=[]) if simulated else None
+        return Feed(snap, issue, loading)
     latest = max(upper.snapshot.received_at, lower.snapshot.received_at)
     if abs((upper.snapshot.received_at - lower.snapshot.received_at).total_seconds()) > 75:
-        return Feed(error=FeedError("WAITING", "Waiting for both expiry totals to refresh together."))
+        snap = replace(simulated.snapshot, data=[]) if simulated else None
+        return Feed(snap, FeedError("WAITING", "Waiting for both expiry totals to refresh together."), loading)
     a = closed_flow_rows(upper.rows, session, min(now, upper.snapshot.received_at), interval)
     b = closed_flow_rows(lower.rows, session, min(now, lower.snapshot.received_at), interval)
     before = {row["time"]: row for row in b}
@@ -181,43 +268,27 @@ def exact_timeline(upper, lower, session, now, interval):
         result.append({"time": row["time"], "date": row["date"], "price": row.get("price"), **values})
     delay = max(numeric(feed.snapshot.meta.get("delay_minutes")) or 0 for feed in (upper, lower))
     return Feed(Snapshot(result, {"date": str(session), "interval": interval, "matched_intervals": len(result), "delay_minutes": delay,
-                                  "synthetic": any(x.snapshot.meta.get("synthetic") or x.snapshot.meta.get("sandbox") for x in (upper, lower)),
+                                  "synthetic": bool(simulated),
                                   "source_intervals": max(len(a), len(b))}, latest), loading=upper.loading or lower.loading)
 
 
 def scope_timeline(fetch, now, dte, *, symbol=None, interval="5m", session=None, first_dte=None):
-    def checked(feed):
-        if feed.snapshot:
-            meta = feed.snapshot.meta
-            if meta.get("sandbox"):
-                return Feed(feed.snapshot, FeedError("SANDBOX", "Sandbox options flow cannot confirm live entries."))
-            if feed.snapshot.received_at > now:
-                return Feed(error=FeedError("WAITING", "Options flow was received after this scan."))
-            if any(meta.get(k) not in (None, interval) for k in ("interval", "timeframe")) or any(
-                    r.get("interval") not in (None, interval) for r in feed.rows):
-                return Feed(error=FeedError("INTERVAL", "Provider returned a different flow interval."))
-            if meta.get("delayed") or any(r.get("delayed") or (numeric(r.get("delay_minutes")) or 0)>0 for r in feed.rows):
-                return Feed(error=FeedError("DELAYED", "Provider reported delayed options flow."))
-        return feed
-
     selected = session or active_session(now)
     params = {"symbol": symbol, "interval": interval, "date": str(session) if session else None}
     # An up-to-DTE total covers exactly one expiry when a current listing
     # verifies that no earlier expiry exists for this symbol.
     if dte is None or dte == 0 or symbol and dte == first_dte:
-        feed = checked(fetch("timeline", dte=dte, **params))
+        feed = _checked_timeline(fetch("timeline", dte=dte, **params), now, interval)
         if not feed.snapshot:
             return feed
         if symbol and feed.snapshot.meta.get("symbol") not in (None, symbol):
-            return Feed(error=FeedError("CHECK SYMBOL", "Options flow response identified a different ticker."))
+            return replace(feed, snapshot=replace(feed.snapshot, data=[]),
+                           error=FeedError("CHECK SYMBOL", "Options flow response identified a different ticker."))
         rows = closed_flow_rows(same_ticker(feed.rows, symbol) if symbol else feed.rows, selected, min(now, feed.snapshot.received_at), interval)
         return Feed(Snapshot(rows, {**feed.snapshot.meta, "interval": interval}, feed.snapshot.received_at, feed.snapshot.cursor), feed.error, feed.loading)
-    upper = checked(fetch("timeline", dte=dte, **params))
-    lower = checked(fetch("timeline", dte=dte - 1, **params))
-    if symbol and any(feed.snapshot and (feed.snapshot.meta.get("symbol") not in (None, symbol) or
-                      any(row.get("symbol") not in (None, symbol) for row in feed.rows)) for feed in (upper, lower)):
-        return Feed(error=FeedError("CHECK SYMBOL", "The two expiry totals did not identify the selected ticker."))
-    return exact_timeline(upper, lower, selected, now, interval)
+    upper = fetch("timeline", dte=dte, **params)
+    lower = fetch("timeline", dte=dte - 1, **params)
+    return exact_timeline(upper, lower, selected, now, interval, symbol=symbol)
 
 
 def quote_row(feed, ticker):
@@ -263,14 +334,14 @@ def source_stamp(name, feed, ticker=None):
         # tells us whether a surface is from today's or an earlier close.
         return valid_date(feed.obj.get("date")) or valid_date(feed.snapshot.meta.get("date"))
     fields = {"bars": ("time", "t"), "timeline": ("time",), "flow": ("time",),
-              "dark_prints": ("time",), "signals": ("fired_at",), "chain": ("updated_at",)}
+              "dark_flow": ("time",), "signals": ("fired_at",), "chain": ("updated_at",)}
     if name in fields:
         stamps = [ts for row in feed.rows if (ts := time_or_none(field(row, *fields[name])))]
         if stamps:
             stamp = max(stamps)
             # Timeline rows are labeled by interval start; display the actual
             # completed bar time so a 10:05-10:10 bar is not shown as 10:05.
-            if name == "timeline":
+            if name in ("timeline", "dark_flow"):
                 interval = feed.snapshot.meta.get("interval")
                 if interval in ("1m", "3m", "5m", "15m", "1h"):
                     stamp += interval_length(interval)
@@ -304,6 +375,10 @@ def status(name, feed, now, ticker=None, *, preview=False, paused=False):
         return "PAUSED", display
     if feed_has_delay(feed):
         return "DELAYED", display
+    if name == "exposure":
+        from dealer_integrity import observation_issue
+        if issue := observation_issue(feed, now):
+            return ("DELAYED" if issue == "Delayed or stale" else "CHECK DATA"), display
     if name in ("quotes", "indices") and not quote_row(feed, ticker):
         return "NO QUOTE", display
     if not feed.rows and not feed.obj:
@@ -315,11 +390,11 @@ def status(name, feed, now, ticker=None, *, preview=False, paused=False):
             return "CHECK TIME", display
         if stamp.astimezone(ET).date() < today:
             return "PRIOR SESSION", display
-        if name in ("flow", "dark_prints", "signals"):
+        if name in ("flow", "signals"):
             return "TAPE", display
-        if name in ("quotes", "indices", "bars", "chain", "exposure", "timeline"):
+        if name in ("quotes", "indices", "bars", "chain", "exposure", "timeline", "dark_flow"):
             threshold = 420 if name == "exposure" else 120 if name in ("quotes", "indices") else 150
-            if name == "timeline":
+            if name in ("timeline", "dark_flow"):
                 interval = feed.snapshot.meta.get("interval", "5m")
                 threshold = interval_length(interval).total_seconds() + 60 if interval in ("1m", "3m", "5m", "15m", "1h") else 360
             if name in ("quotes", "indices") and quote_row(feed, ticker).get("stale") is True:

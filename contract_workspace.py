@@ -12,7 +12,7 @@ from contract_calibration import calibrate_quote
 from contract_sweep import price_range, sweep_grid, price_figure
 from iv_decision import iv_value
 from market_session import ET, calendar, rth_bounds, session_state
-from option_quotes import option_rows, quote_status, spread_fraction
+from option_quotes import age_text, option_rows, quote_age, quote_status, spread_fraction
 from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from terminal_style import kpis, style_chart
 from v3_movement import enabled
@@ -29,6 +29,17 @@ def number(val, digits=2, *, percent=False, dollar=False):
     if percent:
         return f"{val:.{digits}%}"
     return ("$" if dollar else "")+f"{val:,.{digits}f}"
+
+
+def book_details(row, now):
+    """Keep provider-reported zero distinct from missing size and modeled quantities."""
+    def size(key):
+        n = numeric(row.get(key))
+        return number(n, 0) if n is not None and n >= 0 and n.is_integer() else "Unavailable"
+
+    age = age_text(quote_age(row.get("updated_at"), now))
+    return (f"Quote age {age} · Spread {number(spread_fraction(row), 1, percent=True)} · "
+            f"Bid size {size('bid_size')} · Ask size {size('ask_size')}")
 
 
 def format_strike(strike):
@@ -259,6 +270,7 @@ def contracts(ctx):
     if spot is None:
         st.write(f"{contract_label(spec, ctx.ticker, today)} · {source} · {status}")
         st.write(f"Bid {number(row.get('bid'), dollar=True)} · Ask {number(row.get('ask'), dollar=True)}")
+        st.caption(book_details(row, ctx.now))
         st.info("Waiting for a fresh underlying quote for pricing analysis.")
         return
     linked=bool(link and link["code"]==code and link["expiry"]==exp and link["side"]==side)
@@ -281,8 +293,6 @@ def contracts(ctx):
     source_label="Synthetic preview" if ctx.preview else source
     stamp=et_time(row.get("updated_at"))
     fallback=" · fallback after Webull" if not ctx.preview and source!="Webull" and ctx.has_webull_options else ""
-    if not ctx.preview and source=="Tradytics" and ctx.schwab_store:
-        fallback+=" · Schwab chain unavailable"
     if not ctx.preview and feed.snapshot and feed.snapshot.meta.get("delay_minutes") is None:
         fallback+=" · provider delay unverified"
     st.caption(f"{source_label}{fallback} · {status} · {stamp}")
@@ -290,6 +300,8 @@ def contracts(ctx):
     if status!="Fresh quote" or not (bid and ask):
         st.info(f"Pricing paused. {source_label} reports {status.lower()}. A fresh two-sided quote is required.")
         return
+    st.markdown(f"**Bid {number(bid,dollar=True)} · Ask {number(ask,dollar=True)}**")
+    st.caption(book_details(row, ctx.now))
     selected_info=st.container()
     controls=st.container()
     chart=st.container()
@@ -354,7 +366,6 @@ def contracts(ctx):
     except ValueError as exc:
         results.info(str(exc));return
     with selected_info:
-        st.markdown(f"**Bid {number(bid,dollar=True)} · Ask {number(ask,dollar=True)}**")
         st.caption(f"Quoted midpoint {number((bid+ask)/2,dollar=True)} · modeled fair now {number(stats['premium'][0],dollar=True)} · "
                    f"entry assumption {number(entry,dollar=True)} ({number(entry*spec.multiplier,dollar=True)} per contract before fees).")
         with st.expander("IV and quote alignment"):

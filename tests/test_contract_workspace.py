@@ -85,6 +85,7 @@ contracts(Desk("SPY", DEMO_AT, DemoStore("SPY"), True, False, 0, True))
         assert not app.exception
         assert app.text_input(key="opc_strike_SPY").value == str(strike)
         assert any(f"{strike:g} {side.title()}" in m.value for m in app.markdown)
+        assert any("Quote age 0s · Spread" in c.value and "Ask size Unavailable" in c.value for c in app.caption)
     app.text_input(key="opc_strike_SPY").set_value("99999").run()
     assert any("No verified" in m.value for m in app.info)
     assert not app.get("plotly_chart")

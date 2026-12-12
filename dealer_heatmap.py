@@ -8,8 +8,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from dealer_hedging import UNITS
-from market_session import ET, session_state
-from terminal_data import (GREEK_UNITS, et_time, expiration_date, feed_has_delay, first_listed_dte,
+from dealer_integrity import validate_exposure
+from market_session import session_state
+from terminal_data import (GREEK_UNITS, et_time, expiration_date, first_listed_dte,
                            listed_dtes, numeric, positive, source_stamp)
 from terminal_style import compact, plot, style_chart
 
@@ -23,34 +24,14 @@ class Column:
 
 
 def read_column(ctx, greek, expiry, feed):
-    if ctx.paused or feed.error or not feed.snapshot:
-        return Column({}, "Paused" if ctx.paused else str(feed.error.status) if feed.error else "Waiting for data")
-    obj, meta = feed.obj, feed.snapshot.meta
+    obj, issue = validate_exposure(ctx, greek, expiry, feed, display=True)
+    if issue:
+        return Column({}, issue)
     stamp = source_stamp("exposure", feed, ctx.ticker)
-    if feed_has_delay(feed) or (numeric(obj.get("delay_minutes")) or 0) > 0 or obj.get("stale") or meta.get("stale"):
-        return Column({}, "Delayed or stale")
-    if (not isinstance(stamp, datetime) or stamp.astimezone(ET).date() != ctx.session or stamp > ctx.now
-            or (session_state(ctx.now)["status"] == "OPEN" and (ctx.now - stamp).total_seconds() > 420)):
-        return Column({}, "Missing or stale observation time")
-    if obj.get("unit") != UNITS[greek]:
-        return Column({}, "Missing or unexpected exposure unit")
-    def scope_matches(record):
-        return (record.get("symbol") in (None, ctx.ticker) and record.get("greek") in (None, greek)
-                and record.get("expiry") in (None, expiry) and record.get("by") in (None, "strike"))
-    if not all(scope_matches(record) for record in (obj, meta)):
-        return Column({}, "Exposure scope mismatch")
     values = {}
-    seen = set()
-    for row in feed.rows:
-        if not scope_matches(row):
-            return Column({}, "Strike scope mismatch")
+    for row in obj.get("rows", []):
         strike, value = positive(row.get("strike")), numeric(row.get("net"))
-        if strike is None:
-            continue
-        if strike in seen:
-            return Column({}, "Duplicate strike in response")
-        seen.add(strike)
-        if value is not None:
+        if strike is not None and value is not None:
             values[strike] = value
     return Column(values, "" if values else "No signed strike readings", stamp, positive(obj.get("spot")))
 
@@ -175,6 +156,8 @@ def heatmap_view(ctx):
     active = columns[selected]
     spot, basis = spot_reference(ctx, active if active.values else columns["All"])
     provider = "Illustrative preview" if ctx.preview else "Tradytics"
+    if session_state(ctx.now)["status"] != "OPEN":
+        provider += " · Historical"
     st.caption(f"{ctx.ticker} · {provider} · {ctx.session} · {GREEK_UNITS[UNITS[greek]]}. "
                "All covers the provider’s full expiry scope. Blank cells have no usable reading.")
     if ctx.expiry_waiting:
