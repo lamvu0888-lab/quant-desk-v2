@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from pathlib import Path
 
@@ -126,7 +127,9 @@ def test_upgrade_preview_pages_expiry_and_exports(monkeypatch):
     assert any("Gamma flip" in value.value for value in app.markdown)
     app.session_state["overview_market_detail"] = True
     app.run()
-    assert any("overview_0dte_gex_chart" in p.proto.id for p in app.get("plotly_chart"))
+    board = next(p.proto for p in app.get("component_instance") if p.proto.component_name.endswith(".market_board"))
+    payload = json.loads(board.json_args)["data"]
+    assert payload["nearestGamma"]["dte"] == 0 and payload["gammaFigure"]["data"]
     app.selectbox(key="desk_expiry_mode").set_value("Listed expiration").run()
     assert len(app.selectbox(key="desk_listed_SPY").options) == 5
     app.selectbox(key="desk_listed_SPY").set_value(DemoStore("SPY").expiries[1]).run()

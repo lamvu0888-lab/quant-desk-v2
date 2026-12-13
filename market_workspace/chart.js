@@ -1,300 +1,240 @@
-/* Session-only chart. All coordinates use minutes from the exchange open.
-   Never fill an absent minute or attach an option price to the cash axis. */
-function createChart({ $, num, fmt, money, sign, icon, notify, bubbles }) {
-  const zone = $('plot'), svg = $('drawing'), pointer = $('pointer');
-  const colors = {up:'#41d6ac', down:'#fc7081', grid:'#202a36', muted:'#94a6bc',
-                  fast:'#6ca9ff', slow:'#f4bf63', vwap:'#b29aff'};
-  const minutes = time => Number(time.slice(0,2))*60 + Number(time.slice(3,5));
-  const clock = at => [Math.floor(at/60),at%60].map(x=>String(x).padStart(2,'0')).join(':');
-  const clamp = (n, a, b) => Math.max(a, Math.min(b,n));
-  const clean = value => Math.round(value*100)/100;
-  let data, open, span, bars, flows, scope, state, active, geometry, hover, drag, renderId;
-  const settings = {period:1, line:false, fast:true, slow:true, vwap:true, cumulative:false};
-  const path = (d, color, width=1, dashed=false) =>
-    `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" ${dashed?'stroke-dasharray="4 4"':''}/>`;
-  const rect = (x,y,w,h,color,extra="") =>
-    `<rect x="${clean(x)}" y="${clean(y)}" width="${clean(w)}" height="${clean(h)}" fill="${color}" ${extra}/>`;
-  const line = (x,y,a,b,color,dashed=false) => path(`M${clean(x)} ${clean(y)}L${clean(a)} ${clean(b)}`,color,1,dashed);
-  const text = (x,y,value,color=colors.muted,anchor="middle") =>
-    `<text x="${clean(x)}" y="${clean(y)}" fill="${color}" text-anchor="${anchor}">${value}</text>`;
-  function makeBars() {
-    const p=settings.period;
-    let next=0, total=0, value=0, available=true;
-    const source=new Map();
-    for (const c of data.candles) {
-      const t=minutes(c.time)-open;
-      if(t!==next || !num(c.volume) || (c.volume>0 && !num(c.vwap))) available=false;
-      if(available){total+=c.volume;value+=(c.vwap||0)*c.volume;}
-      source.set(t,{...c,vwap:available && total>0 ? value/total : null});
-      next=t+1;
-    }
-    bars=[];
-    let last=null;
-    for(let t=0;t+p<=span;t+=p) {
-      const group=Array.from({length:p},(_,i)=>source.get(t+i));
-      if(group.some(c=>!c)){last=null; continue;}
-      const end=group.at(-1);
-      const b={t, open:group[0].open, close:end.close, vwap:end.vwap,
-        high:Math.max(...group.map(c=>c.high)),low:Math.min(...group.map(c=>c.low)),
-        volume:group.every(c=>num(c.volume))?group.reduce((s,c)=>s+c.volume,0):null};
-      // EMAs restart at gaps and need a complete seeding window.
-      b.count=(last?.count||0)+1;
-      for(const [key,n] of [['fast',9],['slow',21]]) {
-        if(b.count===n) b[key]=(bars.slice(1-n).reduce((sum,c)=>sum+c.close,0)+b.close)/n;
-        if(b.count>n) b[key]=last[key]+2/(n+1)*(b.close-last[key]);
-      }
-      bars.push(b);last=b;
-    }
+/* The full Price & large orders figure is the only price renderer. Keep pan,
+   zoom and legend interactions local and preserve the visible trading slots. */
+function createChart({$,buttons,bubbles,tradeKey,pick}) {
+  const chart=$('chart'), viewer=$('plot'), notice=$('notice'), legend=$('legendMenu');
+  const tool=a=>document.querySelector('.primary [data-action="'+a+'"]');
+  const follow=tool('follow');
+  let data,scope,view,active,current,rendered,updating=false,dirty=false;
+  const pair=v=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)&&v[1]>v[0];
+  const defaults=()=>current.priceFigure.layout.meta.initial_x.slice();
+  const latest=()=>defaults()[1];
+  const tail=width=>[latest()-width,latest()];
+  function readState(id){
+    let saved;
+    try { saved=JSON.parse(sessionStorage.getItem('qd:orders:'+id)); } catch {}
+    return {x:pair(saved?.x)?saved.x:null,y:pair(saved?.y)?saved.y:null,
+      last:Number.isFinite(saved?.last)?saved.last:null,follow:saved?.follow!==false,
+      series:saved?.series && typeof saved.series==='object'?saved.series:{}};
   }
-  function setData(snapshot, reset, pick) {
-    const previousSpan=span;
-    data=snapshot;
-    open=minutes(data.opened);
-    let total=0;
-    flows=data.flow.map(f=>({t:minutes(f.time)-open,net:f.net,total:total+=f.net}));
-    span=Math.max(1, ...data.candles.map(c=>minutes(c.time)-open+1), flows.at(-1)?.t||0,
-      ...data.prints.map(r=>minutes(r.time)-open+(r.time.endsWith(':00')?0:1)));
-    const key=[data.ticker,data.provider,data.session,data.mode,data.scope].join('/');
-    if(scope!==key || reset) {
-      state={size:null,offset:0}; scope=key; hover=null; drag=null;
-    } else if(state.size && state.offset) {
-      // Keep the viewed time range fixed while reading an earlier move.
-      state.offset=clamp(state.offset+span-previousSpan,0,Math.max(0,span-state.size));
-    }
-    active=pick;
-    makeBars(); draw();
+  function persist(){
+    follow.setAttribute('aria-pressed',String(view.follow));
+    try { sessionStorage.setItem('qd:orders:'+scope,JSON.stringify(view)); } catch {}
   }
-  function windowBounds() {
-    const width=Math.min(Math.max(16,settings.period*7,span),state.size??Infinity);
-    const end=Math.max(width,span-state.offset);
-    return [end-width,end];
-  }
-  function zoom(amount, pivot=1) {
-    const [a,b]=windowBounds();
-    const width=clamp(Math.round((b-a)*amount),Math.max(16,settings.period*7),Math.max(16,settings.period*7,span));
-    const right=clamp(Math.round(a+(b-a)*pivot+width*(1-pivot)),width,Math.max(span,width));
-    state={size:width>=span ? null:width,offset:Math.max(0,span-right)};
-    hover=null;draw();
-  }
-  function fit(){state={size:null,offset:0};hover=null;draw();}
-  function selection(pick) {
-    active=pick;
-    if(active?.time){
-      const t=minutes(active.time)-open;
-      const [a,b]=windowBounds();
-      if(t<a||t>=b)state.offset=clamp(Math.round(span-t-(b-a)*.5),0,Math.max(0,span-b+a));
-    }
-    hover=null;draw();
-  }
-  function readout(b, end) {
-    const caption={O:b?.open,H:b?.high,L:b?.low,C:b?.close};
-    $('ohlc').innerHTML=Object.entries(caption).map(([k,v])=>`<span>${k} <b>${fmt(v)}</b></span>`).join('');
-    const f=flows.findLast(r=>r.t<=end && end-r.t<5);
-    const value=settings.cumulative ? f?.total : f?.net;
-    $('binValue').textContent=money(value,true);
-    $('binValue').className=sign(value);
-    $('binValue').title=f ? `Through ${clock(open+f.t)} ET`:'No matching completed interval';
-  }
-  function controls(){
-    for(const b of document.querySelectorAll('[data-period]'))b.setAttribute('aria-pressed',+b.dataset.period===settings.period);
-    for(const b of document.querySelectorAll('[data-study]')){
-      const key=b.dataset.study, valid=bars.some(r=>num(r[key]));
-      b.setAttribute('aria-pressed',settings[key]&&valid);b.disabled=!valid;
-      b.title=valid ? `Toggle ${b.textContent} · session only` : key==='vwap'?'Requires contiguous minute VWAP and volume':'Needs more consecutive bars';
-    }
-    $('chartStyle').innerHTML=icon(settings.line?'candle':'line');
-    $('chartStyle').setAttribute('aria-label',settings.line?'Switch to candles':'Switch to line chart');
-    $('flowMode').innerHTML=(settings.cumulative?'Cumulative':'5m')+icon('swap');
-    $('flowMode').setAttribute('aria-label',settings.cumulative?'Use five-minute premium':'Use cumulative premium');
-    $('flowMode').disabled=!flows.length;
-    const [a,b]=windowBounds();
-    document.querySelector('[data-action="out"]').disabled=!state.size;
-    document.querySelector('[data-action="in"]').disabled=b-a<=Math.max(16,settings.period*7);
-    $('chartTime').textContent=`${clock(a+open)} – ${clock(Math.min(span,b)+open)} ET`;
-  }
-  function draw(){
-    if(!data)return;
-    const w=zone.clientWidth,h=zone.clientHeight;
-    if(w<80||h<100)return;
-    controls();
-    const [a,b]=windowBounds(),p=settings.period;
-    const visible=bars.filter(c=>c.t+p>a && c.t<b);
-    const subset=flows.filter(f=>f.t>a && f.t<=b);
-    const left=w<500?10:15,right=w-(data.spot>=1000?81:70);
-    const x=t=>left+(right-left)*(t-a)/(b-a);
-    const dx=(right-left)/(b-a), px=t=>x(t+p/2);
-    const tight=h<280;
-    const top=11,divider=Math.floor(h*(h<168 ? .58 : tight ? .62 : .68)),floor=h-(tight?19:24);
-    const vol=visible.some(c=>num(c.volume)&&c.volume>0),bottom=divider-(vol?Math.floor(h*.117):11);
-    const extrema=visible.flatMap(c=>[c.high,c.low]);
-    const atEnd=b>=span;
-    if(atEnd && num(data.spot) && visible.length) extrema.push(data.spot);
-    const pinned=active?.price;
-    if(num(pinned) && visible.length)extrema.push(pinned);
-    const low=extrema.length?Math.min(...extrema):0,high=extrema.length?Math.max(...extrema):1;
-    const pad=Math.max((high-low)*.07,high*.0001,.005);
-    const y=v=>top+(high+pad-v)/(high-low+pad*2)*(bottom-top);
-    const last=visible.at(-1);
-    const price=atEnd&&num(data.spot) ? data.spot:last?.close;
-    const priceHue=price>=last?.open ? colors.up:colors.down;
-    const bodyWidth=clamp(dx*p*.69,1,21);
-    const maxVol=Math.max(1,...visible.map(c=>c.volume||0));
-    const ticks=[1,2,3,5,10,15,20,30,60,90,120].find(step=>step*dx>(w<500?52:83))||120;
-    const markup=[`<defs><clipPath id="cut"><rect x="${left}" width="${right-left}" y="0" height="${divider}"/></clipPath>
-      <linearGradient id="fog" x2="0" y2="1"><stop stop-color="${colors.up}" stop-opacity=".18"/><stop offset="1" stop-color="${colors.up}" stop-opacity=".01"/></linearGradient></defs>`];
-    for(let t=Math.ceil(a/ticks)*ticks;t<=b;t+=ticks){
-      const at=x(t);
-      markup.push(line(at,top,at,floor,colors.grid));
-      if(at>=left-1&&at<=right) markup.push(text(Math.max(20,at),h-7,clock(t+open)));
-    }
-    const count=clamp(Math.floor((bottom-top)/(tight?26:34)),2,10);
-    for(let i=0;i<=count;i++){
-      const v=low+(high-low)*i/count,at=y(v);
-      markup.push(line(left,at,right,at,colors.grid));
-      if(visible.length && Math.abs(at-y(price))>15 && high!==low)markup.push(text(w-9,at+3.5,fmt(v),colors.muted,'end'));
-    }
-    markup.push(`<g clip-path="url(#cut)">`);
-    const curve=key=>{
-      let previous=-2*p;
-      return visible.map(c=>{
-        if(!num(c[key]))return '';
-        const cmd=previous+p===c.t?'L':'M';previous=c.t;
-        return cmd+clean(px(c.t))+' '+clean(y(c[key]));
-      }).join('');
-    };
-    if(settings.line && visible.length) {
-      const d=curve('close');
-      if(!d.slice(1).includes('M'))markup.push(`<path d="${d}L${px(last.t)} ${bottom}L${px(visible[0].t)} ${bottom}Z" fill="url(#fog)"/>`);
-      markup.push(path(d,colors.up,1.8));
-    }
-    for(const c of visible){
-      const cx=px(c.t),color=c.close>=c.open?colors.up:colors.down;
-      if(!settings.line){
-        markup.push(line(cx,y(c.high),cx,y(c.low),color),
-          rect(cx-bodyWidth/2,Math.min(y(c.open),y(c.close)),bodyWidth,Math.max(1,Math.abs(y(c.open)-y(c.close))),color));
-      }
-      if(c.volume>0){
-        const vh=(divider-bottom-5)*c.volume/maxVol;
-        markup.push(rect(cx-bodyWidth/2,divider-3-vh,bodyWidth,vh,color,'opacity=".47"'));
+  function autoscale(traces,x,pin){
+    let low=Infinity,high=-Infinity;
+    for(const t of traces){
+      if(t!==traces[0] && !t.name?.endsWith(' quote') && t.meta!=='large-orders')continue;
+      const lows=t.low||t.y,highs=t.high||t.y;
+      for(let i=0;i<t.x.length;i++)if(t.x[i]>=x[0] && t.x[i]<=x[1]){
+        low=Math.min(low,lows[i]);high=Math.max(high,highs[i]);
       }
     }
-    for(const key of ['vwap','slow','fast'])if(settings[key])markup.push(path(curve(key),colors[key],1.6,key==='vwap'));
-    if(visible.length) {
-      if(!num(pinned) && num(data.flip) && data.flip>low && data.flip<high && Math.abs(y(data.flip)-y(price))>22) {
-        const at=y(data.flip);
-        markup.push(line(left,at,right,at,colors.vwap,true),rect(left,at-9,51,18,'#26233d','rx="3"'),text(left+25,at+3.5,'Flip',colors.vwap));
-      }
-      if(num(pinned)){
-        const at=y(pinned);
-        markup.push(line(left,at,right,at,'#efc077',true),rect(left,at-9,73,18,'#41331d','rx="3"'),text(left+36,at+3.5,fmt(pinned),'#fdd687'));
-      }
-      markup.push(line(left,y(price),right,y(price),priceHue,true));
+    if(Number.isFinite(pin?.price)){
+      low=Math.min(low,pin.price);high=Math.max(high,pin.price);
     }
-    markup.push('</g>');
-    if(visible.length){
-      markup.push(rect(right,y(price)-10,w-right-4,20,priceHue,'rx="3"'),text((right+w-4)/2,y(price)+3.7,fmt(price),'#07131c'));
-    }
-    const time=active?.time;
-    if(time){
-      const t=minutes(time)-open+Number(time.slice(6))/60;
-      if(t>=a && t<=b){
-        markup.push(line(x(t),top,x(t),floor,'#edc478',true));
-        if(num(pinned)&&visible.length)markup.push(`<circle cx="${x(t)}" cy="${y(pinned)}" r="5" fill="#f7bf62" stroke="#10161f" stroke-width="2"/>`);
-      }
-    }
-    markup.push(line(0,divider,w,divider,'#293340'));
-    zone.querySelector('.flowLabel').style.top=(divider+(tight?2:5))+'px';
-    const v=f=>settings.cumulative?f.total:f.net;
-    const values=subset.map(v);
-    const max=Math.max(0,...values),min=Math.min(0,...values);
-    const ft=divider+(tight?22:28), range=max-min;
-    const fy=value=>range?ft+(floor-ft)*(max-value)/range:(ft+floor)/2;
-    const zero=fy(0);
-    markup.push(line(left,zero,right,zero,'#455164'));
-    if(subset.length){
-      if(floor-ft>=40 && zero-ft>14 && floor-zero>14)markup.push(text(w-9,zero+3.5,'0',colors.muted,'end'));
-      markup.push(text(w-9,ft+4,money(max),colors.muted,'end'));
-      if(floor-ft>=18 && range)markup.push(text(w-9,floor+2,money(min),colors.muted,'end'));
-      for(const f of subset){
-        const x0=x(Math.max(a,f.t-5)),x1=x(f.t);
-        const fw=Math.max(.9,(x1-x0)*.75);
-        markup.push(rect((x1+x0-fw)/2,Math.min(zero,fy(v(f))),fw,Math.max(.6,Math.abs(zero-fy(v(f)))),v(f)>=0?colors.up:colors.down,'opacity=".78" rx="1"'));
-      }
-    }
-    svg.innerHTML=markup.join('');
-    bubbles.draw({data,open,a,b,x,y,top,bottom,left,right,visible,period:p,active});
-    $('noBars').hidden=visible.length>0;
-    $('noBars').textContent=bars.length?'No completed candles in view':data.candles.length?'Waiting for a complete interval':data.health.bars.detail;
-    $('noFlow').hidden=subset.length>0;
-    $('noFlow').textContent='No completed 5m intervals in view';
-    geometry={a,b,w,h,left,right,top,bottom,x,y,dx,px,visible,low,high,pad};
-    inspect();
+    if(!Number.isFinite(low)||!Number.isFinite(high))return null;
+    const pad=Math.max((high-low)*.09,Math.abs(high)*.00015,.001);
+    return [low-pad,high+pad];
   }
-  function inspect() {
-    if(!geometry)return;
-    const {a,b,w,h,left,right,top,bottom,x,y,dx,px,visible,low,high,pad}=geometry;
-    const t=hover?.t;
-    const c=visible.find(r=>r.t===t);
-    pointer.replaceChildren();
-    if(!c){readout(visible.at(-1),b);return;}
-    const cx=px(t),cy=clamp(hover.cy??y(c.close),top,bottom);
-    const price=high+pad-(cy-top)/(bottom-top)*(high-low+2*pad);
-    const tooltipX=clamp(cx,32,right-5);
-    const dots=Object.keys(settings).filter(k=>settings[k]&&num(c[k])&&y(c[k])>=top&&y(c[k])<=bottom)
-      .map(k=>`<circle cx="${cx}" cy="${y(c[k])}" r="3.4" fill="${colors[k]}" stroke="#10161f" stroke-width="1.4"/>`).join('');
-    pointer.innerHTML=`<svg>${line(cx,top,cx,h-22,'#9eafc6',true)}${line(left,cy,right,cy,'#9eafc6',true)}
-        ${rect(right,cy-10,w-right-4,20,'#344358','rx="3"')}${text((right+w-4)/2,cy+4,fmt(price),'#fff')}
-        ${rect(tooltipX-30,h-21,60,20,'#344358','rx="3"')}${text(tooltipX,h-7,clock(t+open),'#fff')}${dots}</svg>`;
-    readout(c,t+settings.period);
+  function ticks(meta,x,width){
+    const visible=meta.bars.map((v,i)=>v>=x[0]&&v<=x[1]?i:-1).filter(i=>i>=0);
+    // Leave enough room for the day and time at the left edge.
+    const skip=Math.floor(visible.length*Math.min(.19,40/Math.max(1,width-60)));
+    visible.splice(0,skip);
+    const count=Math.min(visible.length,Math.max(2,Math.min(8,Math.floor((width-58)/96))));
+    const indices=Array.from({length:count},(_,i)=>visible[Math.round(i*(visible.length-1)/Math.max(1,count-1))]);
+    return {tickvals:indices.map(i=>meta.bars[i]),ticktext:indices.map(i=>meta.labels[i])};
   }
-  function inspectEvent(e){
-    const {left,dx,a,top,bottom}=geometry;
-    const box=zone.getBoundingClientRect();
-    const t=Math.floor((a+(e.clientX-box.left-left)/dx)/settings.period)*settings.period;
-    const cy=e.clientY-box.top;
-    hover={t,cy:cy>=top&&cy<=bottom ? cy:null};
-    inspect();
-  }
-  zone.addEventListener('pointermove',e=>{
-    if(!geometry)return;
-    if(!drag && e.target.closest('[data-bubble]')){hover=null;inspect();return;}
-    if(drag && state.size){
-      const amount=Math.round((e.clientX-drag.x)/geometry.dx);
-      state.offset=clamp(drag.offset+amount,0,Math.max(0,span-state.size));hover=null;
-      cancelAnimationFrame(renderId);renderId=requestAnimationFrame(draw);return;
+  function shiftLabels(layout,y,height){
+    if(!y)return;
+    const labels=(layout.annotations||[]).filter(a=>a.name==='price-level' && a.y>=y[0] && a.y<=y[1]).sort((a,b)=>a.y-b.y);
+    const pixels=(height-layout.margin.t-layout.margin.b)*(layout.yaxis.domain[1]-layout.yaxis.domain[0]);
+    const at=a=>(a.y-y[0])/(y[1]-y[0])*pixels;
+    const points=[];
+    for(const a of labels)points.push(Math.max(at(a),points.length?points.at(-1)+13:7));
+    let ceiling=pixels-7;
+    for(let i=labels.length-1;i>=0;i--){
+      points[i]=Math.min(points[i],ceiling);
+      labels[i].yshift=points[i]-at(labels[i]);
+      ceiling=points[i]-13;
     }
-    if(e.pointerType!=='touch'||drag)inspectEvent(e);
+  }
+  function renderLegend(traces){
+    legend.replaceChildren();
+    for(const t of traces){
+      if(!t.name||t.showlegend===false)continue;
+      const b=document.createElement('button'), i=document.createElement('i');
+      b.dataset.series=t.name;
+      b.setAttribute('aria-pressed',String(t.visible!==false));
+      const color=t.marker?.color||t.line?.color||t.increasing?.line.color||'#aabbd1';
+      i.style.color=color;
+      if(!t.marker?.symbol?.endsWith('open'))i.style.backgroundColor=color;
+      b.append(i,document.createTextNode(t.name));legend.append(b);
+    }
+  }
+  function hideLegend(){
+    legend.hidden=true;tool('legend').setAttribute('aria-expanded','false');
+  }
+  document.addEventListener('pointerdown',e=>{
+    if(!e.target.closest('#legendMenu,[data-action="legend"]'))hideLegend();
   });
-  zone.addEventListener('pointerdown',e=>{
-    if(!geometry||e.target.closest('button')||e.button!==0)return;
-    zone.setPointerCapture(e.pointerId);
-    drag={x:e.clientX,offset:state.offset};inspectEvent(e);
-  });
-  for(const event of ['pointerup','pointercancel','lostpointercapture'])zone.addEventListener(event,()=>{drag=null;});
-  zone.addEventListener('pointerleave',e=>{if(!drag&&e.pointerType!=='touch'){hover=null;inspect();}});
-  zone.addEventListener('dblclick',e=>{if(!e.target.closest('button'))fit();});
-  zone.addEventListener('keydown',e=>{
-    if(!geometry||e.target!==zone)return;
-    if(['+','=','-'].includes(e.key)){zoom(e.key==='-'?1.5:.68);return;}
-    if(e.key==='Home'){fit();return;}
-    if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
-    e.preventDefault();
-    const list=geometry.visible;
-    if(!list.length)return;
-    const i=list.findIndex(b=>b.t===hover?.t);
-    const bar=list[clamp(i<0?list.length-1:i+(e.key==='ArrowLeft'?-1:1),0,list.length-1)];
-    hover={t:bar.t};inspect();notify(`${clock(open+bar.t)} ET. Close ${fmt(bar.close)}.`);
-  });
-  const observer=new ResizeObserver(()=>{cancelAnimationFrame(renderId);renderId=requestAnimationFrame(draw);});
-  observer.observe(zone);
-  function action(a) {
-    if(a==='style')settings.line=!settings.line;
-    if(a==='flow')settings.cumulative=!settings.cumulative;
-    if(a==='fit')return fit();
-    if(a==='in'||a==='out')return zoom(a==='in'?.66:1.55);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')hideLegend();});
+  function pinLines(layout,row){
+    const v=row?.printX,price=active?.price;
+    const guide={color:'#f4bf63',dash:'dot',width:1.4};
+    if(Number.isFinite(v)){
+      layout.shapes.push({type:'line',x0:v,x1:v,y0:0,y1:1,xref:'x',yref:'paper',line:guide});
+    }
+    if(Number.isFinite(price) && (!active.time||Number.isFinite(v))){
+      layout.shapes.push({type:'line',x0:0,x1:1,y0:price,y1:price,xref:'paper',yref:'y',line:guide});
+    }
+  }
+  async function paint(){
+    const width=viewer.clientWidth,height=viewer.clientHeight;
+    if(!data||!width||!height)return;
+    const next=data.priceFigure;
+    const empty=!next?.layout?.meta?.bars?.length||!window.Plotly;
+    $('noBars').hidden=!empty;
+    for(const a of ['in','out','reset','legend','follow'])tool(a).disabled=empty;
+    if(empty){
+      if(chart.data)window.Plotly.purge(chart);
+      current=rendered=null;
+      legend.replaceChildren();hideLegend();notice.hidden=true;
+      bubbles.filter([],data,[0,0],-1,width);
+      $('noBars').textContent= !window.Plotly||next===undefined?'Chart update pending. Refresh the dashboard.':
+        'Waiting for completed '+data.interval+' candles';
+      return;
+    }
+    const parked=current && !view.follow && view.x &&
+      next.layout.meta.bars[0]>Math.max(view.x[0],current.priceFigure.layout.meta.bars[0]) &&
+      view.x[1]>=current.priceFigure.layout.meta.bars[0] && view.x[0]<current.priceFigure.layout.meta.bars.at(-1);
+    if(!parked)current=data;
+    const snapshot=current;
+    const {layout,data:traces}=structuredClone(snapshot.priceFigure);
+    let x=view.x||defaults();
+    if(view.follow&&view.last!==null&&latest()!==view.last)x=tail(x[1]-x[0]);
+    view.x=x;view.last=latest();persist();
+    const index=active?.time?snapshot.prints.findIndex(r=>tradeKey(r)===active.key):-1;
+    const row=snapshot.prints[index];
+    const outside=x[1]<layout.meta.bars[0]||x[0]>latest();
+    const info=outside?'Outside the available history. Reset zoom to return.':
+      parked?'Retained history · use Follow latest to return.':
+      active?.time&&!Number.isFinite(row?.printX)?'No matching candle in this interval.':'';
+    notice.hidden=!info;notice.textContent=info;
+    for(const t of traces)if(Object.hasOwn(view.series,t.name))t.visible=view.series[t.name];
+    renderLegend(traces);
+    const pin=active?.time&&!Number.isFinite(row?.printX)?null:active;
+    const y=view.y||autoscale(traces,x,pin);
+    const domain=layout.yaxis.domain;
+    bubbles.filter(traces,snapshot,x,index,width-(width<450?64:77),
+      (height-29)*(domain[1]-domain[0]),y);
+    const xt=ticks(layout.meta,x,width);
+    Object.assign(layout,{width,height,showlegend:false,autosize:false,dragmode:'pan',uirevision:scope,
+      plot_bgcolor:'#10161f',paper_bgcolor:'#10161f',margin:{l:12,r:width<450?52:65,t:8,b:21,pad:0}});
+    layout.font.size=width<460?10:11;
+    for(const [key,axis] of Object.entries(layout)){
+      if(/^xaxis\d*$/.test(key))Object.assign(axis,xt,{range:x,autorange:false,automargin:false});
+      if(/^yaxis\d*$/.test(key)){
+        Object.assign(axis,{gridcolor:'#253040',automargin:false,nticks:key==='yaxis'?(height<240?4:6):3});
+        if(key!=='yaxis')Object.assign(axis,{title:null,side:'right',nticks:height<210?2:3});
+      }
+    }
+    Object.assign(layout.yaxis,y?{range:y,autorange:false}:{autorange:true});
+    for(const label of layout.annotations||[]){
+      if(label.name==='price-level'){
+        // Reserve the latest bars for order markers. Only shift the text.
+        label.xanchor='left';label.x=width<480?.155:.12;
+        label.text=label.text.replace(/(Dark pool [0-9]+) /,'$1 · ');
+      }
+      if(label.name==='latest-price')label.visible=x[0]<=layout.meta.bars.at(-1)&&x[1]>=layout.meta.bars.at(-1);
+    }
+    shiftLabels(layout,y,height);
+    layout.shapes||=[];pinLines(layout,row);
+    const bind=!chart.data;
+    await Plotly.react(chart,traces,layout,{responsive:false,displaylogo:false,displayModeBar:false,
+      scrollZoom:true,doubleClick:false,showTips:false});
+    rendered=snapshot;
+    if(bind){
+      chart.on('plotly_relayout',changed);
+      chart.on('plotly_click',ev=>{
+        const point=ev.points.find(p=>p.data?.meta==='large-orders');
+        const row=rendered?.prints[point?.customdata?.[11]];
+        if(row && !updating)pick(row);
+      });
+    }
+  }
+  // A quote refresh and a resize can arrive in the same frame. Only paint
+  // the latest snapshot once the previous Plotly transaction completes.
+  async function draw(){
+    dirty=true;
+    if(updating)return;
+    updating=true;
+    try {while(dirty){dirty=false;await paint();}}
+    catch(error){
+      console.error('Price chart render failed',error);
+      notice.hidden=false;notice.textContent='Chart refresh failed. Reset zoom or reopen the workspace.';
+    } finally {updating=false;}
+  }
+  function changed(ev){
+    if(updating||!current||!chart._fullLayout)return;
+    const keys=Object.keys(ev);
+    const xChanged=keys.some(k=>/^xaxis\d*\.(range|autorange)/.test(k));
+    const yChanged=keys.some(k=>/^yaxis\.(range|autorange)/.test(k));
+    if(!xChanged&&!yChanged)return;
+    if(xChanged){
+      view.x=chart._fullLayout.xaxis.range.slice();
+      if(latest()-view.x[1]>Math.max(2,(view.x[1]-view.x[0])*.08))view.follow=false;
+    }
+    if(yChanged)view.y=ev['yaxis.autorange']?null:chart._fullLayout.yaxis.range.slice();
     draw();
   }
-  return {setData,selection,action,draw,
-    period(p){settings.period=p;makeBars();fit();},
-    study(key){settings[key]=!settings[key];draw();}};
+  function action(a){
+    if(!current)return;
+    if(a==='legend'){
+      legend.hidden=!legend.hidden;tool('legend').setAttribute('aria-expanded',String(!legend.hidden));return;
+    }
+    const x=view.x||defaults(),width=x[1]-x[0];
+    if(a==='reset'){current=data;view.x=defaults();view.y=null;view.follow=true;}
+    else if(a==='follow'){view.follow=!view.follow;if(view.follow){current=data;view.x=tail(width);view.y=null;}}
+    else if(a==='in'||a==='out'){
+      const n=Math.max(3,Math.min((latest()-current.priceFigure.layout.meta.bars[0]+1)*1.4,width*(a==='in'?.65:1/.65)));
+      const mid=(x[0]+x[1])/2;
+      view.x=view.follow?tail(n):[mid-n/2,mid+n/2];
+    }else return;
+    draw();
+  }
+  function selection(pin){
+    active=pin;
+    if(pin && current){
+      view.y=null;
+      const x=current.prints.find(r=>tradeKey(r)===pin.key)?.printX;
+      if(Number.isFinite(x)&&view.x&&(x<view.x[0]||x>view.x[1])){
+        const width=view.x[1]-view.x[0];
+        const end=Math.min(latest(),x+width*.5);
+        view.x=[end-width,end];view.follow=false;
+      }
+    }
+    draw();
+  }
+  function setData(d,reset,pin){
+    const id=[d.mode,d.provider,d.ticker,d.session,d.interval,d.scope].join('|');
+    if(reset||id!==scope){
+      current=null;scope=id;view=readState(id);hideLegend();bubbles.close();
+    }
+    data=d;active=pin;
+    buttons('period',d.interval);
+    draw();
+  }
+  viewer.addEventListener('keydown',e=>{
+    const a={'+':'in','=':'in','-':'out',Home:'reset'}[e.key];
+    if(a){e.preventDefault();action(a);}
+  });
+  legend.addEventListener('click',e=>{
+    const b=e.target.closest('[data-series]');
+    if(!b)return;
+    view.series[b.dataset.series]=b.getAttribute('aria-pressed')!=='true';
+    draw();
+  });
+  new ResizeObserver(draw).observe(viewer);
+  return {setData,selection,action,draw};
 }

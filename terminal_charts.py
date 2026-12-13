@@ -225,9 +225,10 @@ def order_traces(points, *, show_labels, max_size):
         detail = [[et_time(row["stamp"]), esc(row.get("contract") or option_type.upper()), row["premium_usd"],
                    amount(row.get("size"), 0), esc(row.get("expiry") or "—"), esc(row.get("kind") or "—"),
                    "Checked" if row.get("side_checked") is True else "Provisional" if row.get("side_checked") is False else "Unverified",
-                   row["spot_basis"], esc(row.get("condition") or "—"), amount(row.get("bid")), amount(row.get("ask"))] for row in orders]
+                   row["spot_basis"], esc(row.get("condition") or "—"), amount(row.get("bid")), amount(row.get("ask")),
+                   row.get("print_index")] for row in orders]
         traces.append(go.Scatter(
-            x=positions, y=[row["spot"] for row in orders], mode="markers+text", name=name, text=labels,
+            x=positions, y=[row["spot"] for row in orders], mode="markers+text", name=name, text=labels, meta="large-orders",
             textposition="top center" if show_labels else "middle center", textfont={"color": INK, "size": 10 if show_labels else 8},
             marker=dict(size=[max(12, max_size * sqrt(row["premium_usd"] / peak)) for row in orders], color=color,
                         line=dict(width=1.4, color=color), symbol=marker,

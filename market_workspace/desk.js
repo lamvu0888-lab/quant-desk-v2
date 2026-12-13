@@ -1,5 +1,5 @@
 /* This board has no network or trading capabilities. The parent supplies
-   a single, allowlisted display snapshot. Controls never trigger a rerun. */
+   a display snapshot. Only interval changes need a new figure from Python. */
 (() => {
   "use strict";
   const $=id=>document.getElementById(id), num=Number.isFinite, dash='—';
@@ -45,9 +45,8 @@
     document.querySelectorAll(`[data-${key}]`).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset[key]===selected)));
   }
   const notify=msg=>set('announce',msg);
-  const bubbles=createBubbles({$,num,fmt,money,strike,esc,tradeKey,buttons,
-    side:()=>tapeType,redraw:()=>chart.draw(),pick:row=>selectTrade(row,true)});
-  const chart=createChart({$,num,fmt,money,sign,icon,notify,bubbles});
+  const bubbles=createBubbles({$,money,buttons,side:()=>tapeType,redraw:()=>chart.draw()});
+  const chart=createChart({$,buttons,bubbles,tradeKey,pick:row=>selectTrade(row,true)});
   const studies=createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date});
   const embedded=window.parent!==window;
 
@@ -130,7 +129,7 @@
     const status=d.mode==='Preview'?'Synthetic preview':d.mode==='Paused'?'Paused':d.status==='OPEN'?d.provider:`${d.provider} · ${date(d.session)} close`;
     const delayed=h.bars.state==='Delayed'||h.quote.state==='Delayed';
     const state=delayed?'Delayed':d.priceBasis==='Last bar close'?'Last bar':d.priceBasis;
-    set('chartSource',[status,state,time&&time+' ET',h.bars.detail.includes('missing')?h.bars.detail:''].filter(Boolean).join(' · '));
+    set('chartSource',d.interval==='1D'?status+' · Daily candles · Intraday orders in table':[status,state,time&&time+' ET',h.bars.detail.includes('missing')?h.bars.detail:''].filter(Boolean).join(' · '));
     $('chartSource').className=delayed?'down':'';
     const labels={quote:'Underlying',bars:'Candles',gamma:'Gamma model',prints:'Option trades',flow:'Net premium',vol:'Implied volatility'};
     const late=Object.entries(labels).filter(([key])=>h[key].state==='Delayed').map(([,label])=>label.toLowerCase());
@@ -238,7 +237,7 @@
       <span class="side ${row.side==='Buy'?'up':row.side==='Sell'?'down':'muted'}">${row.side==='Unknown'?dash:esc(row.side)}</span>
       <span class="size">${fmt(row.size,0)}</span><span class="tradePrice">${fmt(row.price)}</span>
       <span class="gross" style="--pct:${row.premium*100/max}%;--tone:var(--${call?'green':'red'})">${money(row.premium)}</span></button>`;
-    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Advanced chart &amp; filters.');
+    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Price chart filters.');
     if(lastTape!==html){replaceRows('trades',html);lastTape=html;}
     set('shown',`${ordered.length} of ${data.prints.length} prints`);
   }
@@ -285,9 +284,14 @@
     const attr=b.dataset;
     if(b.id==='contextButton')return togglePanel('details');
     if(b.id==='healthButton')return togglePanel('health');
-    if(attr.symbol && offline)return render(offline[attr.symbol]);
-    if(attr.period)return chart.period(+attr.period);
-    if(attr.study)return chart.study(attr.study);
+    if(attr.symbol && offline)return render(offline[attr.symbol][data.interval]);
+    if(attr.period && attr.period!==data.interval){
+      if(offline)return render(offline[data.ticker][attr.period]);
+      // The server owns aggregation and daily history. Never relabel the
+      // old series with the requested interval before its snapshot arrives.
+      post('setComponentValue',{dataType:'json',value:{interval:attr.period,request:Date.now()}});
+      return;
+    }
     if(attr.near!==undefined){
       const price=Number(attr.near);
       return select({key:attr.key,price,title:b.title});
@@ -306,8 +310,8 @@
     if(filter||attr.sort) {
       if(filter)tapeType=filter;
       if(attr.sort){reverse=attr.sort!==sort||!reverse;sort=attr.sort;}
-      if(filter && pin?.time)select(null);
-      tape();$('trades').scrollTop=0;mark();chart.draw();return;
+      if(filter && pin?.time)pin=null;
+      tape();$('trades').scrollTop=0;mark();chart.selection(pin);return;
     }
     switch(attr.action){
       case 'focus':return focus(!$('desk').classList.contains('focus'));
@@ -340,6 +344,6 @@
     document.documentElement.classList.add('offline');
     $('demoNav').hidden=false;
     $('symbols').innerHTML=Object.keys(offline).map(t=>`<button data-symbol="${esc(t)}">${esc(t)}</button>`).join('');
-    render(offline.SPY);
+    render(offline.SPY['5m']);
   }
 })();

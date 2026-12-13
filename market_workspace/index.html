@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quant Desk · Market overview</title>
 <link rel="stylesheet" href="desk.css">
+<link rel="stylesheet" href="gamma.css">
 </head>
 <body>
 <main id="desk">
@@ -36,34 +37,31 @@
   <div class="upper">
     <section class="card primary">
       <div class="bar chartbar">
-        <h2><i data-icon="candle"></i>Price &amp; trades</h2>
-        <div id="periods" class="seg" role="group" aria-label="Candle interval">
-          <button data-period="1">1m</button><button data-period="3">3m</button><button data-period="5">5m</button><button data-period="15">15m</button>
-        </div>
+        <h2><i data-icon="candle"></i>Price &amp; large orders</h2>
         <div class="grow"></div>
-        <div class="tools">
-          <button class="icon" id="chartStyle" data-action="style" title="Switch chart style" aria-label="Switch to line chart"><i data-icon="line"></i></button>
-          <button class="icon" data-action="out" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
-          <button class="icon" data-action="in" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
-          <button class="icon" data-action="fit" title="Reset to session" aria-label="Reset to session"><i data-icon="reset"></i></button>
-          <button class="icon" data-action="focus" title="Expand chart" aria-label="Expand chart" aria-pressed="false"><i data-icon="expand"></i></button>
-        </div>
-      </div>
-      <div class="legend">
-        <div id="studies" role="group" aria-label="Chart overlays">
-          <button data-study="fast" style="--study:var(--blue)">EMA 9</button>
-          <button data-study="slow" style="--study:var(--gold)">EMA 21</button>
-          <button data-study="vwap" style="--study:var(--purple)">VWAP</button>
-        </div>
         <div class="bubbleControls">
-          <button id="bubbleToggle" aria-pressed="true" aria-controls="bubbles" title="Toggle large option trades">
+          <button id="bubbleToggle" aria-pressed="true" aria-controls="chart" title="Toggle large option trades">
             <svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="8" r="5" fill="var(--green)"/><circle cx="13" cy="5" r="3.5" stroke="var(--red)" stroke-width="1.5" fill="var(--surface)"/></svg>
             Bubbles <span id="bubbleCount"></span>
           </button>
           <button id="bubbleSettings" aria-label="Bubble settings and legend" aria-expanded="false" aria-controls="bubbleMenu"><i data-icon="down"></i></button>
         </div>
-        <div id="ohlc"></div>
+        <button data-action="legend" aria-expanded="false" aria-controls="legendMenu" title="Legend" aria-label="Legend"><i data-icon="layers"></i><span>Legend</span></button>
+        <button class="icon" data-action="focus" title="Expand chart" aria-label="Expand chart" aria-pressed="false"><i data-icon="expand"></i></button>
       </div>
+      <div class="chartTools">
+        <div id="periods" class="seg" role="group" aria-label="Candle interval">
+          <button data-period="1m">1m</button><button data-period="3m">3m</button><button data-period="5m">5m</button>
+          <button data-period="15m">15m</button><button data-period="1h">1h</button><button data-period="1D">1D</button>
+        </div>
+        <div class="tools">
+          <button class="icon" data-action="out" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+          <button class="icon" data-action="in" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+          <button class="icon" data-action="reset" title="Reset zoom" aria-label="Reset zoom"><i data-icon="reset"></i></button>
+          <button class="icon" data-action="follow" title="Follow latest" aria-label="Follow latest" aria-pressed="true"><i data-icon="target"></i><span>Follow latest</span></button>
+        </div>
+      </div>
+      <div id="legendMenu" class="card" hidden></div>
       <div id="bubbleMenu" class="card" hidden>
         <div class="bubbleChoice">Bubbles
           <div class="seg" role="group" aria-label="Bubble density">
@@ -79,24 +77,25 @@
           <span><b class="call buy">C</b>Call buy</span><span><b class="put buy">P</b>Put buy</span>
           <span><b class="call sell">C</b>Call sell</span><span><b class="put sell">P</b>Put sell</span>
         </div>
-        <p>Size follows premium. Gray marks an unverified side. A dashed rim marks a prior close.</p>
+        <p>Size follows premium. Diamonds mark midpoint or unknown sides. Tap a print for its price source.</p>
         <p id="bubbleScope"></p>
       </div>
-      <div id="plot" tabindex="0" role="group" aria-label="Price and net premium. Use arrows to inspect bars, plus and minus to zoom, Escape to clear.">
-        <svg id="drawing" aria-hidden="true"></svg>
-        <div id="bubbles" role="group" aria-label="Large option prints"></div>
-        <div id="bubbleTip" role="tooltip" hidden></div>
-        <div id="pointer" aria-hidden="true"></div>
-        <div class="flowLabel"><span>Options flow</span><button id="flowMode" data-action="flow" title="Switch between five-minute and cumulative premium">5m <i data-icon="swap"></i></button><b id="binValue"></b></div>
+      <div id="plot" role="group" aria-label="Price and large option orders" tabindex="0">
+        <div id="chart"></div>
         <div id="noBars" class="empty" hidden></div>
-        <div id="noFlow" hidden></div>
+        <div id="notice" role="status" hidden></div>
       </div>
-      <div class="plotFooter"><span id="chartSource"></span><button id="pin" data-action="clear" title="Clear selection" hidden></button><span class="grow"></span><span id="chartTime"></span></div>
+      <div class="plotFooter"><span id="chartSource"></span><button id="pin" data-action="clear" title="Clear selection" hidden></button></div>
     </section>
     <section class="card study nearest">
-      <div class="bar"><h2><i data-icon="histogram"></i>Gamma by strike</h2><span class="grow"></span><span id="nearExpiry"></span></div>
-      <div id="nearChart" role="group" aria-label="Nearest-expiry net gamma per 1% price move"></div>
-      <div id="nearInfo"></div>
+      <div class="bar"><h2><i data-icon="histogram"></i><span id="nearTitle">0DTE gamma</span></h2><span class="grow"></span><span id="nearExpiry"></span></div>
+      <div id="nearNote" hidden></div>
+      <div id="nearChart" role="group" aria-label="Net gamma exposure per 1% price move">
+        <div id="nearPlot" aria-hidden="true"></div>
+        <div id="nearTargets"></div>
+        <div id="nearEmpty" class="empty" hidden></div>
+      </div>
+      <div id="nearInfo" aria-live="polite"></div>
     </section>
       <section class="card study levels">
         <div class="bar"><h2><i data-icon="levels"></i>Key levels</h2><span class="grow"></span><span id="levelScope"></span></div>
@@ -148,6 +147,7 @@
   <div class="card" id="health" hidden></div>
   <div id="announce" class="sr" role="status"></div>
 </main>
+<script src="plotly.min.js"></script>
 <script src="bubbles.js"></script>
 <script src="chart.js"></script>
 <script src="studies.js"></script>
