@@ -210,7 +210,15 @@ def expiration_picker(ticker, now, preview, paused, store, schwab=None):
 def header(page):
     title = PAGES_LABEL[page][0]
     left, right = st.container(key="qd_page_header").columns([2.7, 1.2], vertical_alignment="bottom")
-    left.markdown(f'<div class="qd-page"><h1>{esc(title)}</h1></div>', unsafe_allow_html=True)
+    if page == "Overview":
+        preview = st.session_state.get("desk_mode") == "Preview"
+        paused = st.session_state.get("desk_paused") and not preview
+        badge = "Synthetic preview" if preview else "Paused" if paused else "Live workspace"
+        tone = "preview" if preview else "warn" if paused else ""
+        left.markdown(f'<div class="qd-page qd-overview"><h1>{esc(title)}</h1>{tag(badge, tone)}</div>',
+                      unsafe_allow_html=True)
+    else:
+        left.markdown(f'<div class="qd-page"><h1>{esc(title)}</h1></div>', unsafe_allow_html=True)
     with right.form("command_symbol", border=False):
         a, b = st.columns([2.7, 1], vertical_alignment="center")
         a.text_input("Ticker", placeholder="SPY, SPX, NVDA…", max_chars=12,
@@ -411,10 +419,13 @@ def main():
             listing = contract_expirations(ctx)
             ctx.dte = first_listed_dte(listing, ticker, ctx.session, ctx.now)
             ctx.expiry_waiting = ctx.dte is None
-        symbol_bar(ctx, show_scope=page != "Contracts")
-        if page == "Overview":
-            market_strip(ctx)
+        if page != "Overview":
+            symbol_bar(ctx, show_scope=page != "Contracts")
         PAGES[page](ctx)
+        if page == "Overview":
+            with st.expander("Quote details and index tape", key="overview_quote_detail"):
+                symbol_bar(ctx)
+                market_strip(ctx)
 
     workspace()
 

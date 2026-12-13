@@ -1,0 +1,35 @@
+# Market Overview
+
+The top chart and tables use the same session and filters as the existing Overview. Switch symbols with the sidebar or the ticker field. Times are Eastern. Use **Preview** to explore with synthetic data.
+
+## Read the chart
+
+- Choose **1m**, **3m**, **5m** or **15m**. Each candle requires every completed minute in the interval, starting from the regular open. Missing minutes leave gaps. The legend toggles blue EMA 9, gold EMA 21 and violet VWAP. The EMAs restart after gaps and seed with the first full window of closes.
+- Session VWAP requires consecutive minute data with volume and a VWAP for each positive-volume minute. Cash SPX has no native share volume. The chart leaves those studies unavailable for SPX. Open **Volume delta** for the separate proxy analysis.
+- Hover, tap or use the left and right arrows on the chart to inspect a candle. Use **+** or **−** to zoom, drag to pan and press **Home** to reset. The corner icon expands the chart. **Escape** restores the panels and clears the selection.
+- Switch **Net premium** between individual five-minute intervals and a cumulative sum. Only observed completed intervals contribute. The header total covers those intervals, including any outside the zoomed window. The price range covers available completed minutes.
+
+## Connect levels and trades
+
+Select a key level or strike to draw a horizontal line. **Near spot** scrolls to the closest available strike. Switch the ladder between call and put exposures or net exposure. Gamma is a model expressed in dollars per 1% underlying move.
+
+The large-trade table uses the last 250 matching prints at most. It inherits the expiration, large order markers, premium floor and type filters in **Detailed chart**. Use **Calls** or **Puts** for a quick filter on those rows, or sort by time or premium. **Premium mix** covers gross premium in the whole loaded sample, including buys and sells. It measures a different quantity from the signed five-minute net premium.
+
+Select a trade to see its details and mark its time. A dot requires an underlying price recorded with that print. When that price is unavailable the chart marks time alone. A dash under **Side** means the source did not verify the transaction side. Select the same row or the gold label under the chart to clear it.
+
+## Evidence and limits
+
+The setup line summarizes the current dashboard decision. Open it for the score and context. **Data sources** shows panel status, coverage and timestamps. The time of a large trade can precede the receipt of a fresh tape by many minutes. Delayed sources get a separate warning. Unavailable figures stay blank. After close, the last available completed bar can supply the labeled regular-session reference.
+
+Board controls run locally. They never send a trading instruction, change strategy rules or request new data. **Detailed chart**, **Gamma & levels**, **Options flow**, **Volume delta** and **Session changes** retain the underlying studies.
+
+## Verification and rollback
+
+Run the following from the repository root with the app dependencies installed. The optional browser check needs Playwright and Chromium in the test environment. Set `CHROMIUM_PATH` to use an existing browser executable.
+
+```sh
+python -m pytest -q tests/test_workspace_data.py tests/test_market_board.py tests/test_overview_viewport.py
+PYTHONPATH=. python tests/market_board_browser.py
+```
+
+Revert the Market Overview commit to restore the prior page. No service configuration, database migration or worker changes are required.

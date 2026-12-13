@@ -692,7 +692,7 @@ def show_session_changes(ctx, read, prints, prints_feed):
         snap["prints"] = (filter_key, stamp, current_ids)
     previous_changes = changes or previous_changes
     st.session_state[state_key] = (session_key, {**prior, **snap}, previous_changes)
-    with st.expander("What changed"):
+    with st.container(border=True):
         if previous_changes:
             for change in previous_changes:
                 st.write(change)
@@ -761,50 +761,70 @@ def cvd_panel(ctx, candles, feed):
 
 
 def overview(ctx):
+    from market_board import render_market_board
+    from workspace_data import workspace_payload
+
     read = read_workspace(ctx)
     decision, iv = dashboard_decision(ctx, read)
     quote = ctx.quote()
-    flow, regime = read["flow"], read["regime"]
+    flow = read["flow"]
     gamma, vol = read["gamma"], read["vol"]
     spot, change = positive(quote.get("price")), numeric(quote.get("change_pct"))
     net = net_sum(flow.rows, "net_premium_usd")
-    status = decision["status"]
-    watch = decision.get("movement_v3") or {}
-    reasons = decision["blocks"] or decision.get("data_reasons") or decision["missing"] or decision["evidence"]
-    reason = reasons[0] if reasons else (watch.get("reason") or "Waiting for a qualified setup.")
-    movement = str(watch.get("state") or "Unavailable").replace("_", " ").title()
-    setup = decision.get("setup") or "No active setup"
-    stance = "long" if status == "ENTER LONG" else "short" if status == "ENTER SHORT" else ""
-    st.markdown(
-        f'<section class="qd-command"><div class="qd-command-head"><div>'
-        f'<h2>{esc(setup)}</h2><p>{esc(reason)}</p></div>'
-        f'<strong class="qd-status {stance}">{esc(status)}</strong></div>'
-        f'<div class="qd-timeframes"><span>Movement <b>{esc(movement)}</b></span>'
-        f'<span>Volatility regime <b>{esc(regime["label"])}</b></span></div></section>',
-        unsafe_allow_html=True)
+
+    # Reserve the top slot, then reuse the chart's already filtered tape. All
+    # tabs render eagerly to keep controls, data requests and study state intact.
+    board = st.container(key="qd_workspace_slot")
     with st.container(horizontal=True, gap="small"):
         nav_button("Open Trade Plan", "Trade Plan", "overview_open_plan")
         nav_button("Open Movement Intelligence", "Movement Detector", "overview_open_movement")
-    prints, prints_feed = price_panel(ctx, read)
-    overview_gamma(ctx, read, spot)
-    panel_header("Cumulative flow & momentum", "net_flow", "overview_momentum", ctx.scope)
-    render_chart(flow_desk_figure(flow.rows, "5m"), "overview_flow_chart", flow)
-    feed_stamp("timeline", flow, ctx)
-    with st.container(border=True):
-        st.subheader("Dealer levels")
-        if read.get("gamma_issue"):
-            st.caption(f'Dealer levels unavailable · {read["gamma_issue"]}')
-        elif session_state(ctx.now)["status"] != "OPEN":
-            st.caption(f"Historical dealer levels · {ctx.session}")
-        level_list(gamma, spot)
-        feed_stamp("exposure", read["gamma_feed"], ctx)
-    with st.container(border=True):
-        panel_header("Session net flow", "net_flow", "overview_flow", "Cumulative directional premium")
-        render_chart(flow_figure(flow.rows, compact=True), "overview_flow_spark", flow)
+    chart, dealer, options, delta, changes = st.tabs(
+        ["Detailed chart", "Gamma & levels", "Options flow", "Volume delta", "Session changes"],
+        key="overview_studies",
+    )
+    with chart:
+        prints, prints_feed = price_panel(ctx, read)
+    payload = workspace_payload(
+        ctx, read, decision, prints, prints_feed,
+        premium=st.session_state.get(f"price_min_{ctx.ticker}"),
+        order_type=st.session_state.get("price_order_type"),
+    )
+    with board:
+        render_market_board(payload)
+    with dealer:
+        overview_gamma(ctx, read, spot)
+        with st.container(border=True):
+            st.subheader("Dealer levels")
+            if read.get("gamma_issue"):
+                st.caption(f'Dealer levels unavailable · {read["gamma_issue"]}')
+            elif session_state(ctx.now)["status"] != "OPEN":
+                st.caption(f"Historical dealer levels · {ctx.session}")
+            level_list(gamma, spot)
+            feed_stamp("exposure", read["gamma_feed"], ctx)
+    with options:
+        panel_header("Cumulative flow & momentum", "net_flow", "overview_momentum", ctx.scope)
+        render_chart(flow_desk_figure(flow.rows, "5m"), "overview_flow_chart", flow)
         feed_stamp("timeline", flow, ctx)
-    cvd_panel(ctx, read["candles"], read["bars"])
+        with st.container(border=True):
+            panel_header("Session net flow", "net_flow", "overview_flow", "Cumulative directional premium")
+            render_chart(flow_figure(flow.rows, compact=True), "overview_flow_spark", flow)
+            feed_stamp("timeline", flow, ctx)
+    with delta:
+        cvd_panel(ctx, read["candles"], read["bars"])
+    with changes:
+        show_session_changes(ctx, read, prints, prints_feed)
 
-    show_session_changes(ctx, read, prints, prints_feed)
+    with st.expander("Decision details", key="overview_decision_detail"):
+        summary = payload["decision"]
+        status = summary["status"]
+        stance = "long" if status == "ENTER LONG" else "short" if status == "ENTER SHORT" else ""
+        st.markdown(
+            f'<section class="qd-command"><div class="qd-command-head"><div>'
+            f'<h2>{esc(summary["setup"])}</h2><p>{esc(summary["reason"])}</p></div>'
+            f'<strong class="qd-status {stance}">{esc(status)}</strong></div>'
+            f'<div class="qd-timeframes"><span>Movement <b>{esc(summary["movement"])}</b></span>'
+            f'<span>Volatility regime <b>{esc(summary["regime"])}</b></span></div></section>',
+            unsafe_allow_html=True)
     with st.expander("Entry evidence and risk details", key="overview_entry_detail", on_change="rerun") as detail:
         if detail.open:
             command_panel(ctx, decision, iv, read["candles"], key="overview")
