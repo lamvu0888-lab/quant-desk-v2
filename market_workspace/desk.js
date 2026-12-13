@@ -284,7 +284,7 @@
   }
   $('desk').addEventListener('click',async e=>{
     const b=e.target.closest('button');if(!b||!data)return;
-    if(b.closest('#priceFilters,#filterToggle'))return;
+    if(b.closest('#priceFilters,#filterToggle,#profileReadout'))return;
     const attr=b.dataset;
     if(b.id==='contextButton')return togglePanel('details');
     if(b.id==='healthButton')return togglePanel('health');

@@ -7,7 +7,7 @@ import os
 from playwright.sync_api import sync_playwright
 from streamlit.testing.v1 import AppTest
 
-from market_board import INTERVALS, board_assets
+from market_board import INTERVALS, PROFILE_SWITCHES, board_assets
 
 
 def demo():
@@ -29,6 +29,13 @@ def demo():
             data = json.loads(board.json_args)["data"]
             assert (data["mode"], data["ticker"], data["interval"]) == ("Preview", ticker, interval)
             snapshots[ticker][interval] = data
+    for key in PROFILE_SWITCHES:
+        app.session_state[key] = True
+    app.session_state["overview_timeframe"] = "5m"
+    for symbol in ("SPY", "SPX"):
+        app.button(key="watch_" + symbol).click().run()
+        (board,) = (n.proto for n in app.get("component_instance") if n.proto.component_name.endswith(".market_board"))
+        snapshots[symbol]["profile"] = json.loads(board.json_args)["data"]
     return snapshots
 
 
@@ -191,6 +198,9 @@ def check_filter_submit(browser, path, data):
     menu = frame.locator("#priceFilters")
     frame.locator("#filterToggle").click()
     premium = menu.locator("[name=premium]")
+    menu.locator("#profilePicker summary").click()
+    for key in PROFILE_SWITCHES:
+        menu.locator(f"[name={key}]").check()
     premium.fill("500000")
     menu.locator("[name=price_order_type]").select_option("Puts")
     menu.locator("[name=price_ema]").check()
@@ -206,13 +216,26 @@ def check_filter_submit(browser, path, data):
     assert menu.is_hidden() and event["ticker"] == "SPY" and event["interval"] == "5m"
     expected = data["SPY"]["5m"]["chartControls"]
     assert event["filters"] == dict(expected["values"], premium=500000, price_ema=True,
-                                    price_order_type="Puts", studies=expected["choices"]["studies"][:1])
+                                    price_order_type="Puts", studies=expected["choices"]["studies"][:1],
+                                    **dict.fromkeys(PROFILE_SWITCHES, True))
     frame.locator("#filterToggle").click()
     premium.fill("1000000")
     menu.locator("#resetFilters").click()
     assert premium.input_value() == "250000"
     render(data["SPX"]["5m"])
     menu.wait_for(state="hidden")
+    assert page.evaluate("events.length") == 1
+    render(data["SPY"].pop("profile"))
+    for kind in ("Bin", "Level", "Zone", "Event"):
+        frame.locator("#profileOverlay .profile" + kind).first.wait_for(state="attached")
+    frame.locator("#profileReadout").click()
+    assert "VAH" in frame.locator("#profileDetail").inner_text()
+    page.keyboard.press("Escape")
+    assert frame.locator("#profileDetail").is_hidden()
+    render(data["SPX"].pop("profile"))
+    frame.wait_for_function("() => !document.querySelector('.profileBin') && document.querySelector('.profileEvent')")
+    render(data["SPY"]["1D"])
+    frame.locator("#profileReadout").wait_for(state="hidden")
     assert page.evaluate("events.length") == 1
     page.close()
 

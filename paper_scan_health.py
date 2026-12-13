@@ -426,6 +426,9 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            shadow = payload.get("_profile_shadow")
+            if "_profile_shadow" in payload:
+                payload = {k: v for k, v in payload.items() if k != "_profile_shadow"}
             attempts = payload.get("_paper_rank_attempts")
             if attempts:
                 payload = {k: v for k, v in payload.items() if k != "_paper_rank_attempts"}
@@ -452,6 +455,8 @@ def save(journal, rows):
                 ident = f"{EVENT}:{symbol}:{ts}"
                 audit_id = f"{RANK_ATTEMPT}:{symbol}:{ts}"
                 event = {**payload, "rank_attempt_id": audit_id} if attempts else payload
+                if shadow and payload.get("phase") == "evaluated":
+                    event = {**event, "profile_shadow": shadow}
                 if journal._insert(db, ident, symbol, EVENT, session, at, event) and attempts:
                     journal._insert(db, audit_id, symbol, RANK_ATTEMPT, session, at,
                                     {"scan_id": ident, "attempts": attempts})

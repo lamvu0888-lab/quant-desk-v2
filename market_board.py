@@ -1,4 +1,5 @@
 """Read-only Market Overview. Accept only validated chart display preferences."""
+from hashlib import sha256
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -13,18 +14,30 @@ from terminal_data import INDICES
 INTERVALS = ("1m", "3m", "5m", "15m", "1h", "1D")
 
 
+def _assets():
+    source = Path(__file__).with_name("market_workspace")
+    return sorted(f for f in source.iterdir() if f.suffix in {".js", ".css", ".html"})
+
+
+def _asset_revision():
+    # Streamlit can keep a cached component path across a front-end-only update.
+    digest = sha256()
+    for path in _assets():
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def board_assets(target):
     """Serve the two charts with a single copy of the installed Plotly runtime."""
-    source = Path(__file__).with_name("market_workspace")
-    for asset in source.iterdir():
-        if asset.suffix in {".js", ".css", ".html"}:
-            shutil.copyfile(asset, target / asset.name)
+    for asset in _assets():
+        shutil.copyfile(asset, target / asset.name)
     installed = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
     shutil.copyfile(installed, target / "plotly.min.js")
 
 
-@st.cache_resource(show_spinner=False)
-def _board():
+@st.cache_resource(show_spinner=False, max_entries=2)
+def _board(revision):
     assets = TemporaryDirectory(prefix="quantdesk-overview-")
     board_assets(Path(assets.name))
     return components.declare_component("market_board", path=assets.name), assets
@@ -41,6 +54,9 @@ _SWITCHES = {
     "overview_overlays": True, "price_show_orders": True, "price_order_labels": False,
     "price_more_levels": False, "price_ema": False, "price_gamma_markers": True, "price_kli_zones": True,
 }
+PROFILE_SWITCHES = ("profile_histogram", "profile_prior", "profile_current",
+                    "profile_lvn", "profile_structure", "profile_sweeps")
+_SWITCHES.update(dict.fromkeys(PROFILE_SWITCHES, False))
 _PREMIUM = dict(min=25_000, max=100_000_000, step=25_000)
 
 
@@ -108,6 +124,6 @@ def _chart_changed():
 
 def render_market_board(payload):
     # The stable key preserves the current pan/zoom when a quote refreshes.
-    render, _ = _board()
+    render, _ = _board(_asset_revision())
     render(data=payload, key="overview_board", on_change=_chart_changed,
            default=None, height=900, tab_index=0)

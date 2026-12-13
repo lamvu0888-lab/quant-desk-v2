@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="desk.css">
 <link rel="stylesheet" href="gamma.css">
 <link rel="stylesheet" href="filters.css">
+<link rel="stylesheet" href="profile.css">
 </head>
 <body>
 <main id="desk">
@@ -79,6 +80,18 @@
               <label class="switch" data-intraday><input type="checkbox" name="price_kli_zones">Key Level Intelligence</label>
               <label class="switch"><input type="checkbox" name="price_ema">EMA 9 and 21</label>
             </div>
+            <details id="profilePicker" data-intraday hidden>
+              <summary>Volume profile &amp; structure<span id="profileCount"></span></summary>
+              <div class="filterRow">
+                <label class="switch"><input type="checkbox" name="profile_histogram">Volume by price</label>
+                <label class="switch"><input type="checkbox" name="profile_lvn">Low-volume zones</label>
+                <label class="switch"><input type="checkbox" name="profile_current">Session VAH, POC, VAL</label>
+                <label class="switch"><input type="checkbox" name="profile_prior">Prior VAH, POC, VAL</label>
+                <label class="switch"><input type="checkbox" name="profile_structure">BOS &amp; CHoCH</label>
+                <label class="switch"><input type="checkbox" name="profile_sweeps">Liquidity sweeps</label>
+              </div>
+              <p>Tap the readout below the chart for levels, data quality and confirmed 1m swings. Zoom in for overlapping markers.</p>
+            </details>
             <details id="studyPicker">
               <summary>Price overlays<span id="studyCount"></span></summary>
               <div id="studyList"></div>
@@ -129,10 +142,18 @@
       </div>
       <div id="plot" role="group" aria-label="Price and large option orders" tabindex="0">
         <div id="chart"></div>
+        <svg id="profileOverlay" aria-hidden="true" hidden></svg>
         <div id="noBars" class="empty" hidden></div>
         <div id="notice" role="status" hidden></div>
       </div>
-      <div class="plotFooter"><span id="chartSource"></span><button id="pin" data-action="clear" title="Clear selection" hidden></button></div>
+      <div id="profileDetail" class="card" tabindex="0" role="region" aria-label="Volume profile and market structure" hidden></div>
+      <div class="plotFooter">
+        <span id="chartSource"></span>
+        <button id="profileReadout" aria-expanded="false" aria-controls="profileDetail" hidden>
+          <span id="profileSource"></span><b id="profilePoint"></b><span id="profileMove"></span><i data-icon="down"></i>
+        </button>
+        <button id="pin" data-action="clear" title="Clear selection" hidden></button>
+      </div>
     </section>
     <section class="card study nearest">
       <div class="bar"><h2><i data-icon="histogram"></i><span id="nearTitle">0DTE gamma</span></h2><span class="grow"></span><span id="nearExpiry"></span></div>
@@ -196,6 +217,7 @@
 </main>
 <script src="plotly.min.js"></script>
 <script src="bubbles.js"></script>
+<script src="profile.js"></script>
 <script src="chart.js"></script>
 <script src="studies.js"></script>
 <script src="filters.js"></script>

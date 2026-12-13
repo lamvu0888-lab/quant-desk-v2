@@ -701,7 +701,7 @@ def overview_delta(ctx, proxy):
 
 
 def overview(ctx):
-    from market_board import render_market_board
+    from market_board import PROFILE_SWITCHES, render_market_board
     from workspace_data import workspace_payload
 
     read = read_workspace(ctx)
@@ -716,6 +716,13 @@ def overview(ctx):
         interval=timeframe, price_options=price_options,
     )
     payload["chartControls"] = controls
+    if (ctx.ticker in ("SPY", "QQQ", "SPX") and timeframe != "1D"
+            and any(settings.get(key) for key in PROFILE_SWITCHES)):
+        try:
+            from profile_shadow import chart_study
+            payload["profileStudy"] = chart_study(ctx, read, price_options, timeframe, payload["priceFigure"])
+        except Exception:
+            payload["profileStudy"] = {"coverage": "Profile study unavailable for this snapshot."}
     payload["changes"] = session_changes(ctx, read, prints, prints_feed, payload)
     with st.container(key="qd_workspace_slot"):
         render_market_board(payload)

@@ -2,6 +2,7 @@
    zoom and legend interactions local and preserve the visible trading slots. */
 function createChart({$,buttons,bubbles,tradeKey,pick}) {
   const chart=$('chart'), viewer=$('plot'), notice=$('notice'), legend=$('legendMenu');
+  const profile=createProfileLayer($);
   const tool=a=>document.querySelector('.primary [data-action="'+a+'"]');
   const follow=tool('follow');
   let data,scope,view,active,current,rendered,updating=false,dirty=false;
@@ -97,6 +98,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     $('noBars').hidden=!empty;
     for(const a of ['in','out','reset','legend','follow'])tool(a).disabled=empty;
     if(empty){
+      profile.update(data,0);
       if(chart.data)window.Plotly.purge(chart);
       current=rendered=null;
       legend.replaceChildren();hideLegend();notice.hidden=true;
@@ -110,6 +112,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
       view.x[1]>=current.priceFigure.layout.meta.bars[0] && view.x[0]<current.priceFigure.layout.meta.bars.at(-1);
     if(!parked)current=data;
     const snapshot=current;
+    const profileWidth=profile.update(snapshot,width);
     const {layout,data:traces}=structuredClone(snapshot.priceFigure);
     let x=view.x||defaults();
     if(view.follow&&view.last!==null&&latest()!==view.last)x=tail(x[1]-x[0]);
@@ -126,11 +129,11 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     const pin=active?.time&&!Number.isFinite(row?.printX)?null:active;
     const y=view.y||autoscale(traces,x,pin);
     const domain=layout.yaxis.domain;
-    bubbles.filter(traces,snapshot,x,index,width-(width<450?64:77),
+    bubbles.filter(traces,snapshot,x,index,width-(width<450?64:77)-profileWidth,
       (height-29)*(domain[1]-domain[0]),y);
-    const xt=ticks(layout.meta,x,width);
+    const xt=ticks(layout.meta,x,width-profileWidth);
     Object.assign(layout,{width,height,showlegend:false,autosize:false,dragmode:'pan',uirevision:scope,
-      plot_bgcolor:'#10161f',paper_bgcolor:'#10161f',margin:{l:12,r:width<450?52:65,t:8,b:21,pad:0}});
+      plot_bgcolor:'#10161f',paper_bgcolor:'#10161f',margin:{l:12,r:(width<450?52:65)+profileWidth,t:8,b:21,pad:0}});
     layout.font.size=width<460?10:11;
     for(const [key,axis] of Object.entries(layout)){
       if(/^xaxis\d*$/.test(key))Object.assign(axis,xt,{range:x,autorange:false,automargin:false});
@@ -140,10 +143,14 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
       }
     }
     Object.assign(layout.yaxis,y?{range:y,autorange:false}:{autorange:true});
+    const baseLabelX=width<480 ? .155 : .12;
+    const priceWidth=Math.max(1,width-layout.margin.l-layout.margin.r);
+    const minLabelX=Math.min(.35,(snapshot.ticker==='SPX'?52:45)/priceWidth);
+    const labelX=$('profileReadout').hidden?baseLabelX:Math.max(baseLabelX,minLabelX);
     for(const label of layout.annotations||[]){
       if(label.name==='price-level'){
         // Reserve the latest bars for order markers. Only shift the text.
-        label.xanchor='left';label.x=width<480?.155:.12;
+        label.xanchor='left';label.x=labelX;
         label.text=label.text.replace(/(Dark pool [0-9]+) /,'$1 · ');
       }
       if(label.name==='latest-price')label.visible=x[0]<=layout.meta.bars.at(-1)&&x[1]>=layout.meta.bars.at(-1);
@@ -154,8 +161,10 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     await Plotly.react(chart,traces,layout,{responsive:false,displaylogo:false,displayModeBar:false,
       scrollZoom:true,doubleClick:false,showTips:false});
     rendered=snapshot;
+    profile.draw(chart,profileWidth);
     if(bind){
       chart.on('plotly_relayout',changed);
+      chart.on('plotly_relayouting',profile.suspend);
       chart.on('plotly_click',ev=>{
         const point=ev.points.find(p=>p.data?.meta==='large-orders');
         const row=rendered?.prints[point?.customdata?.[11]];
@@ -180,7 +189,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     const keys=Object.keys(ev);
     const xChanged=keys.some(k=>/^xaxis\d*\.(range|autorange)/.test(k));
     const yChanged=keys.some(k=>/^yaxis\.(range|autorange)/.test(k));
-    if(!xChanged&&!yChanged)return;
+    if(!xChanged&&!yChanged){profile.resume();return;}
     if(xChanged){
       view.x=chart._fullLayout.xaxis.range.slice();
       if(latest()-view.x[1]>Math.max(2,(view.x[1]-view.x[0])*.08))view.follow=false;
