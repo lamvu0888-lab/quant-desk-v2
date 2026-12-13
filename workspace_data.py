@@ -4,6 +4,7 @@ Never fetch a chain, refresh the tape, or infer positions from a print. Each
 panel is independently usable. Only allowlisted fields reach the browser.
 """
 
+import json
 import re
 from dataclasses import replace
 
@@ -12,8 +13,9 @@ from dealer_integrity import validate_exposure
 from desk_analytics import FIVE_MINUTES, MINUTE, mark_orders, share_cvd
 from instrument_universe import INDEX_SYMBOLS, OCC, root_matches
 from market_session import ET, rth_bounds, session_state
-from terminal_data import (closed_flow_rows, expiration_date, numeric, positive, source_stamp,
-                           time_or_none, valid_date)
+from terminal_charts import exposure_figure, price_figure
+from terminal_data import (chart_buckets, closed_flow_rows, display_exposure_unit, expiration_date,
+                           interval_length, numeric, positive, source_stamp, time_or_none, valid_date)
 from v3_provenance import display_only, display_plan
 
 
@@ -77,6 +79,17 @@ def _candles(ctx, read, opened, closed):
                            vwap=positive(row.get("vwap")) if shares else None)
     times = sorted(bars.keys() - duplicates)
     return [bars[at] for at in times], times[-1] + MINUTE if times else None
+
+
+def price_minutes(ctx, read):
+    """Keep historical backscroll and use the same verified session as the tape."""
+    opened, closed = rth_bounds(ctx.session)
+    current, _ = _candles(ctx, read, opened, closed)
+    if not read.get("bars_usable") or not _receipt(ctx, read.get("bars"), cash=True):
+        return []
+    prior = [row for row in read["candles"] if (stamp := time_or_none(row.get("time_utc")))
+             and stamp < opened and _clean(row, ctx) and not row.get("forming") and row.get("closed") is not False]
+    return prior + current
 
 
 def _quote(ctx, candles, last_close, opened, closed):
@@ -216,7 +229,7 @@ def futures_delta(ctx, root, *, leg=None, feed=None, source):
 def _tape(ctx, prints, feed, opened, closed, floor, order_type, candles):
     receipt = _receipt(ctx, feed)
     if not receipt or ctx.expiry_waiting:
-        return [], None, None
+        return [], None, None, []
     selected = {"Calls": "call", "Puts": "put"}.get(order_type)
     rows = []
     for row in prints:
@@ -242,19 +255,45 @@ def _tape(ctx, prints, feed, opened, closed, floor, order_type, candles):
         rows.append((at, dict(time=_clock(at), strike=strike, type=right.title(), side=side or "Unknown",
                               checked=checked, premium=premium, expiry=str(expiry), price=positive(row.get("price")),
                               size=positive(row.get("size")), spot=positive(row.get("spot")), bid=bid, ask=ask,
-                              bubblePrice=None, bubbleBasis=None,
-                              classification=str(kind or "Other").title()[:24])))
+                              bubblePrice=None, bubbleBasis=None, printX=None,
+                              classification=str(kind or "Other").title()[:24]), row))
     rows.sort(key=lambda pair: pair[0])
     rows = rows[-250:]
     # Match by row index so simultaneous prints retain their own contracts and
     # prices. Only the chart may use a labeled, immediately preceding close.
     # The original spot and time-only tape pins must stay unchanged.
-    orders = [dict(index=i, stamp=at, spot=row["spot"], premium_usd=row["premium"])
-              for i, (at, row) in enumerate(rows)]
-    for mark in mark_orders(orders, candles, len(orders)):
-        row = rows[mark["index"]][1]
+    orders = [dict(print_index=i, stamp=at, spot=row["spot"], premium_usd=row["premium"],
+                   type=row["type"].lower(), strike=row["strike"], expiry=row["expiry"],
+                   size=row["size"], bid=row["bid"], ask=row["ask"], contract=source.get("contract"),
+                   kind=source.get("kind"), condition=source.get("condition"), side_checked=source.get("side_checked"),
+                   side_label=source.get("side_label") if row["checked"] and source.get("side_label")
+                   in ("Bought", "Sold", "Mid") else "Unknown")
+              for i, (at, row, source) in enumerate(rows)]
+    marks = mark_orders(orders, candles, len(orders))
+    for mark in marks:
+        row = rows[mark["print_index"]][1]
         row.update(bubblePrice=mark["spot"], bubbleBasis=mark["spot_basis"])
-    return [row for _, row in rows], rows[-1][0] if rows else None, receipt
+    return [row for _, row, _ in rows], rows[-1][0] if rows else None, receipt, marks
+
+
+def _price_chart(ctx, candles, interval, options, tape, marks, labels):
+    if options is None:
+        if interval == "1D":
+            return None  # Never synthesize daily history from intraday snapshots.
+        minutes = interval_length(interval) // MINUTE
+        options = dict(bars=chart_buckets(candles, minutes), quote=ctx.chart_quote)
+    if not options["bars"]:
+        return None
+    fig = price_figure(ticker=ctx.ticker, timeframe=interval, orders=marks if interval != "1D" else (),
+                       order_labels=labels, **options)
+    chart = json.loads(fig.to_json())
+    # Reuse the figure's exact sub-candle coordinate, including market gaps.
+    # Unmatched and daily rows keep their table entries without a chart pin.
+    for trace in chart["data"]:
+        if trace.get("meta") == "large-orders":
+            for x, details in zip(trace["x"], trace["customdata"]):
+                tape[details[11]]["printX"] = x
+    return chart
 
 
 def _decision(ctx, read, decision):
@@ -271,7 +310,8 @@ def _decision(ctx, read, decision):
 
 
 def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None, order_type=None,
-                      nearest=None, delta=None, orders_enabled=True):
+                      nearest=None, delta=None, orders_enabled=True, interval="5m",
+                      price_options=None, order_labels=False):
     """Project existing snapshots only. Candle labels mark starts, flow labels mark closes."""
     opened, closed = rth_bounds(ctx.session)
     candles, last_close = _candles(ctx, read, opened, closed)
@@ -280,9 +320,16 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
     gamma, strikes = ({}, []) if ctx.expiry_waiting else _dealer(ctx, read.get("gamma_feed"), ctx.expiry)
     walls = gamma.get("levels") if isinstance(gamma.get("levels"), dict) else {}
     floor = positive(premium)
-    tape, print_at, tape_received = ([], None, None)
+    tape, print_at, tape_received, marks = ([], None, None, [])
     if orders_enabled:
-        tape, print_at, tape_received = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type, candles)
+        tape, print_at, tape_received, marks = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type, candles)
+    chart = _price_chart(ctx, candles, interval, price_options, tape, marks, order_labels)
+    near = _nearest_gamma(ctx, nearest)
+    gamma_chart = None
+    if near["rows"]:
+        fig = exposure_figure(near["rows"], "strike", display_exposure_unit(nearest[2].obj),
+                              quote["spot"], near["flip"], compact=True, focus_radius_pct=0.006)
+        gamma_chart = json.loads(fig.to_json())
     vol = read.get("vol")
     surface = (vol.obj if _receipt(ctx, vol) and source_stamp("volatility", vol) == ctx.session else {})
     iv_rank, iv_30 = numeric(surface.get("iv_rank")), positive(surface.get("atm_iv_30d"))
@@ -323,7 +370,8 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
         delta = _share_delta(ctx, candles)
     for bar in candles:
         bar["time"] = _clock(bar.pop("time_utc"), minute=True)
-    return dict(nearestGamma=_nearest_gamma(ctx, nearest), delta=delta, changes=[],
+    return dict(nearestGamma=near, gammaFigure=gamma_chart, delta=delta, changes=[],
+                priceFigure=chart, interval=interval, orderLabels=order_labels,
                 ticker=ctx.ticker, provider="Preview" if ctx.preview else ctx.price_provider,
                 mode="Preview" if ctx.preview else "Paused" if ctx.paused else "Live",
                 status=session_state(ctx.now)["status"], session=str(ctx.session), scope=ctx.scope,

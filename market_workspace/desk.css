@@ -21,8 +21,8 @@ i[data-icon],.head button i{display:inline-flex;align-items:center;justify-conte
 i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 .grow{flex:1 1 0}.up{color:var(--green)}.down{color:var(--red)}.muted{color:var(--muted)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}
-#demoNav,.brand,.navTitle,.preview,.bar,h2,.tools,.seg,.legend,#studies,.instrument .name,.val,
-.quote,.context,.plotFooter,.statusbar,footer,footer button,#healthButton,#contextButton,.flowLabel,.icon{display:flex;align-items:center}
+#demoNav,.brand,.navTitle,.preview,.bar,h2,.tools,.seg,.instrument .name,.val,
+.quote,.context,.plotFooter,.statusbar,footer,footer button,#healthButton,#contextButton,.icon{display:flex;align-items:center}
 #demoNav{min-height:52px;gap:18px}
 .brand{gap:10px;font-size:19px;letter-spacing:-.65px;font-weight:680;white-space:nowrap}
 .brand svg{width:30px;height:30px}
@@ -35,7 +35,7 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 #summary>.stat{border-left:1px solid var(--edge)}
 .name{gap:9px;line-height:17px}
 .name b{font-weight:700;font-size:16px;letter-spacing:.2px}
-.name span,.stat label,.stat small,.val span,.bar>span:not(.grow),#reason,footer,.plotFooter,.statusbar,.flowLabel{color:var(--muted);font-size:12px}
+.name span,.stat label,.stat small,.val span,.bar>span:not(.grow),#reason,footer,.plotFooter,.statusbar{color:var(--muted);font-size:12px}
 .name span,#setup,#reason,.bar>span:not(.grow),#pin,#chartSource,footer>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .quote{gap:10px;margin-top:4px;flex-wrap:wrap;line-height:1.1}
 .quote strong{font-size:clamp(23px,2.15vw,33px);font-weight:640;letter-spacing:-1px}
@@ -78,30 +78,11 @@ h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 .seg button[aria-pressed=true]{background:#273345;color:white;box-shadow:0 1px 3px #0002}
 #symbols button[aria-pressed=true],#periods button[aria-pressed=true]{color:#78ebca;background:#173a36}
 .icon{width:28px;height:28px;border-radius:5px;justify-content:center;color:var(--muted)}
-.tools{gap:1px}.tools .icon:first-child{margin-right:7px;position:relative}
-.tools .icon:first-child:after{content:"";position:absolute;right:-4px;top:6px;bottom:6px;width:1px;background:var(--edge)}
 .primary{grid-area:price;display:flex;flex-direction:column;min-height:0}
-.chartbar{gap:10px;height:39px}
-.legend{min-height:25px;justify-content:space-between;gap:1px 8px;flex-wrap:wrap;padding:2px var(--pad)}
-#studies{gap:14px}
-#studies button{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--soft);height:22px}
-#studies button:before{content:"";width:14px;height:2px;background:var(--study);border-radius:2px}
-#studies button[aria-pressed=false]{opacity:.52;text-decoration:line-through}
-#ohlc,.flowLabel b,.tradeRow,.strikeRow,.levelPrice,.distance{font:var(--num)/1.3 var(--mono);font-variant-numeric:tabular-nums}
-#ohlc{font-size:11px;color:var(--muted);display:flex;gap:9px;letter-spacing:-.18px}
-#ohlc b{font-weight:500;color:var(--soft)}
-#plot{position:relative;flex:auto;min-height:0;overflow:hidden;user-select:none;touch-action:pan-y;cursor:crosshair}
-#drawing,#pointer,#pointer svg{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:hidden}
-#drawing text,#pointer text{font:11px var(--mono)}
-#pointer{pointer-events:none;z-index:1}
-.flowLabel{position:absolute;left:var(--pad);font-size:11px;gap:8px;top:74%;pointer-events:none}
-.flowLabel button{pointer-events:auto;font-size:11px;color:var(--soft);display:flex;align-items:center;gap:4px;border-radius:4px;background:#212d3c;padding:2px 5px}
-.flowLabel i svg{width:12px;height:12px}.flowLabel b{font-size:11px}
-.empty,#noFlow{display:grid;text-align:center;place-items:center;padding:12px;color:var(--muted);font-size:12px;height:100%}
-#noBars,#noFlow{position:absolute;width:100%;pointer-events:none}
-#noBars{top:0;height:67%}#noFlow{bottom:6%;height:14%}
+.tradeRow,.strikeRow,.levelPrice,.distance{font:var(--num)/1.3 var(--mono);font-variant-numeric:tabular-nums}
+.empty{display:grid;text-align:center;place-items:center;padding:10px;color:var(--muted);font-size:12px;height:100%}
 .plotFooter,footer{border-top:1px solid var(--line);padding:0 var(--pad);min-height:23px;font-size:10.5px;gap:6px}
-#chartTime{white-space:nowrap}#pin{font-size:11px;color:var(--gold);max-width:51%}
+#pin{font-size:11px;color:var(--gold);max-width:51%}
 #levels{display:grid;grid-auto-rows:1fr;flex:auto;padding:3px 0}
 .levelRow{display:grid;grid-template-columns:minmax(0,1fr) auto 58px;align-items:center;gap:8px;line-height:1.1;padding:0 var(--pad);min-height:0;text-align:right}
 .levelRow:hover,.tradeRow:hover:not(.head),.strikeRow:hover:not(.head){background-color:#1a2330}
@@ -157,21 +138,8 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
 .study .bar{height:33px}
 .study .bar>span{font-size:10.5px}
 #nearExpiry{color:var(--purple);font-variant-numeric:tabular-nums}
-#nearChart{display:flex;flex-direction:column;flex:1;min-height:0;padding:6px var(--pad) 0}
-.histogram{position:relative;display:flex;flex:1;background:linear-gradient(transparent 49.5%,#475366 49.5% 50.5%,transparent 50.5%)}
-.histogram:before,.histogram:after{content:"";position:absolute;top:25%;width:100%;border-top:1px dashed #212d39;pointer-events:none}
-.histogram:after{top:75%}
-.histogram button{flex:1;position:relative;z-index:1}
-.histogram button i{position:absolute;left:14%;width:72%;background:currentColor;bottom:50%;border-radius:2px 2px 0 0}
-.histogram button i.down{top:50%;border-radius:0 0 2px 2px}
-.histogram button:hover,.histogram button[aria-pressed=true]{background:#ffffff15}
-.histogram button[aria-pressed=true] i{color:var(--gold)}
-.histogram .ref{position:absolute;top:0;bottom:0;z-index:2;border-left:1.5px dashed white;pointer-events:none}
-.histogram .ref.flip{border-color:var(--gold)}
-.axis,.subline,#nearInfo,#deltaRead,#changes>div{display:flex;align-items:center;justify-content:space-between;gap:4px}
-.axis,.subline,#nearInfo,#deltaUnit{font-size:11px;color:var(--muted)}
-.axis{font-family:var(--mono);position:relative;height:16px;flex-shrink:0}
-.axis span{position:absolute;top:2px;transform:translateX(-50%)}
+.subline,#nearInfo,#deltaRead,#changes>div{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.subline,#nearInfo,#deltaUnit{font-size:11px;color:var(--muted)}
 #nearInfo,.subline{padding:4px var(--pad) 7px}
 #nearInfo span:last-child{color:var(--soft)}.gold,#nearInfo .gold{color:var(--gold)}
 #deltaRead{padding:6px var(--pad) 0;justify-content:flex-start;gap:6px}
@@ -186,16 +154,16 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
 #recent{border-top:1px solid var(--edge);padding:3px var(--pad);font-size:11px;color:var(--gold);overflow-y:auto;max-height:24%}
 #desk.focus .study,#desk.focus .lower{display:none}
 #desk.focus .upper{grid-template-columns:minmax(0,1fr);grid-template-areas:"price";grid-template-rows:1fr;height:clamp(440px,calc(var(--room) - 120px),970px)}
-#desk.focus .tools button:last-child{color:var(--green);background:#173a36}
+#desk.focus [data-action="focus"]{color:var(--green);background:#173a36}
 @media(min-width:1450px){
   :root{--num:13px;--row:30px;--gap:10px;--pad:16px}
   h2{font-size:14px}.levelName,.levelPrice,#changes>div,#changes b{font-size:14px}
-  .levelRow{grid-template-columns:1fr auto 78px}.distance,.head,.seg button,.stat label,.bar>span:not(.grow),#studies button{font-size:12px}
+  .levelRow{grid-template-columns:1fr auto 78px}.distance,.head,.seg button,.stat label,.bar>span:not(.grow){font-size:12px}
 }
 @media(max-width:1290px){
   :root{--pad:10px}.seg button{padding:3px 7px}.stat small{display:none}
   .levelRow{gap:5px;grid-template-columns:minmax(0,1fr) auto 50px}.distance{font-size:10.5px}
-  #studies{gap:9px}.tradeRow{gap:5px}.strikeRow{padding:0 4px}.strikeRow span{padding:0 4px}
+  .tradeRow{gap:5px}.strikeRow{padding:0 4px}.strikeRow span{padding:0 4px}
   .mixLegend>div{gap:4px}.mixLegend>div span:last-child{min-width:28px}
   .mixLegend b{font-size:12px}.val svg{width:46px}
   .ring{flex-basis:32%}.ring b{font-size:16px}
@@ -205,7 +173,6 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .quote{gap:5px}.quote strong{font-size:21px}#change{font-size:11.5px}
   .val svg{max-width:31%}.levelPrice,.levelName{font-size:11.5px}
   .bar{gap:5px}.levelName{gap:5px}
-  #ohlc{font-size:10px;gap:5px}.chartbar h2{display:none}
   .tradeRow .tradePrice,.tradeRow .size{display:none}.tradeRow{grid-template-columns:1fr 2fr .8fr 1.15fr}
   #mix{flex-direction:column;gap:4px;padding:5px var(--pad)}
   .ring{flex:0 0 auto;width:clamp(54px,calc(var(--rows-height) - 32px),104px)}
@@ -217,16 +184,15 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .levelRow{grid-template-columns:1fr auto}.levelPrice{font-size:12px}
   .levelName{font-size:11px}.bar h2{font-size:12px}.study .bar>span{font-size:10px}
   .upper{grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) minmax(0,1fr)}
-  #ohlc{flex-basis:100%;justify-content:space-between}.legend{padding:0 var(--pad) 3px}
   .val b{font-size:17px}.range{font-size:12px}.tools{gap:0}
-  #chartTime{display:none}.tools .icon{width:25px}.tools .icon:first-child{margin-right:3px}
+  .tools .icon{width:25px}.tools .icon:first-child{margin-right:3px}
   .mixLegend small{font-size:10px}.lower{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
   .mix{grid-column:1/-1;order:3;flex-direction:row;align-items:center}.mix .bar{border:0;gap:8px}
   #mix{flex-direction:row;padding:4px var(--pad);gap:12px;justify-content:flex-end}
   .ring{width:38px}.ring small{display:none}.ring b{font-size:10px}
   .mixLegend{display:flex;max-width:none;gap:14px;flex:0 1 auto;width:auto}
   .mixLegend small{border:0;padding:0;white-space:nowrap}
-  .axis,#nearInfo,.subline,#deltaUnit{font-size:10px}
+  #nearInfo,.subline,#deltaUnit{font-size:10px}
   #changes{font-size:11px}#changes b{font-size:11px}
   #deltaValue{font-size:16px}#deltaRead{padding-top:3px}
 }
@@ -234,8 +200,7 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   :root{--board-height:clamp(406px,calc(var(--room) - 105px),676px);--row:29px;--rows-height:174px}
   .upper{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:1.66fr 1fr;
     grid-template-areas:"price price price price" "gamma levels delta changes"}
-  .legend{padding:2px var(--pad)}#ohlc{flex-basis:auto;gap:8px}
-  .chartbar h2{display:flex}.tools .icon{width:31px}
+  .tools .icon{width:31px}
   .navTitle,#rangeBox{display:none}
   #summary{grid-template-columns:1.35fr 1fr 1fr .76fr}
   #health{grid-template-columns:1fr 1fr}
@@ -266,23 +231,16 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   #contextButton{margin-left:auto;min-width:18px;height:24px}
   #signal{font-size:9px;padding:3px 5px}#signal:before{display:none}
   #setup{max-width:35%}
-  .chartbar h2{display:none}.chartbar{height:35px;padding:0 7px}
+  .chartbar{height:35px;padding:0 7px}
   .seg button{font-size:11px}.tools .icon{width:30px;height:30px}
-  #studies{gap:11px}#studies button{font-size:10.5px;height:20px}
-  .legend{min-height:21px;padding:0 var(--pad)}
-  #ohlc{font-size:9.5px;gap:3px}
-  #drawing text,#pointer text{font-size:10px}
   .plotFooter{min-height:19px;font-size:10px;gap:4px}
   #pin{max-width:68%;font-size:10px}
-  .flowLabel,.flowLabel b,.flowLabel button{font-size:10px}.flowLabel{gap:7px}
-  .flowLabel button{padding-block:1px}
   #nearInfo,.subline{padding:2px var(--pad) 4px}
   #deltaValue{font-size:15px}#changes{padding-block:1px 2px}
   #health{grid-template-columns:1fr}.statusbar{font-size:10px;flex-wrap:wrap;gap:4px;padding-block:4px}
   .rows button{min-height:28px}
 }
 @media(max-width:480px){
-  #ohlc{display:none}#plot:focus-within{outline-offset:-2px}
   .study .bar{height:26px}.bar{gap:3px}
   .study .bar h2{font-size:11.5px}.levelRow,.levelPrice,.levelName,#changes,#changes b{font-size:11px}
   #demoNav{gap:4px}#symbols button{padding:4px 7px}.preview{font-size:10px}
@@ -314,7 +272,6 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .tiny #summary{padding-block:4px}
   .tiny .context{min-height:28px;padding-block:1px}
   .tiny .chartbar{height:32px}
-  .tiny .legend,.tiny #studies button{min-height:18px;height:18px}
   .tiny .study .bar{height:23px}
   .tiny .empty{padding:4px;font-size:10.5px}
   .tiny #deltaValue{font-size:13px}
@@ -327,70 +284,69 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .short .context{min-height:31px}
 }
 
-/* Large option prints share the price pane's coordinate system. */
-.primary{position:relative}
-.bubbleControls,.bubbleControls button,.bubbleChoice,.bubbleLegend span{display:flex;align-items:center}
-.bubbleControls{gap:2px;margin-right:auto;white-space:nowrap}
-.bubbleControls button{font-size:11px;color:var(--soft);gap:4px;height:22px}
+
+/* The detailed chart owns the price pane at every width. */
+.primary{position:relative;container-type:inline-size}
+.chartbar,.chartTools,.bubbleControls,.bubbleControls button,.chartbar button,.bubbleChoice,.bubbleLegend span{
+  display:flex;align-items:center;gap:5px
+}
+.chartbar{height:35px;padding:0 var(--pad)}
+.chartbar h2 i{color:var(--green)}
+.chartbar button,.tools button{height:27px;color:var(--muted);font-size:11px}
+.chartbar button:hover,.tools button:hover{background:#1d2a39;color:var(--ink)}
+.chartbar [aria-expanded=true],.tools [aria-pressed=true],#bubbleToggle[aria-pressed=true]{color:var(--green)}
+.chartTools{justify-content:space-between;padding:3px var(--pad);flex:none}
+.tools{gap:2px}.tools button,.chartbar button{border-radius:5px}
+.tools button span{margin-left:4px}
+.tools [data-action=follow]{width:auto;padding:0 5px}
+.chartbar [data-action=legend]{padding:0 6px}
+.bubbleControls{gap:0}
+#bubbleToggle{padding:0 4px}
 #bubbleToggle svg{width:17px;height:14px}
-#bubbleToggle[aria-pressed=false]{opacity:.66;text-decoration:line-through}
-#bubbleCount{font:10.5px var(--mono);color:var(--muted)}
-#bubbleSettings{justify-content:center;width:18px}
-#bubbleSettings i svg{height:13px;width:13px}
-#bubbleMenu{max-height:calc(100% - 64px);overflow-y:auto;position:absolute;left:var(--pad);top:62px;z-index:8;width:min(282px,calc(100% - 2 * var(--pad)));padding:10px;background:#17212e;border-color:#3b4a61;box-shadow:0 8px 28px #0008;font-size:12px}
+#bubbleCount{font:11px var(--mono)}
+#bubbleSettings{width:22px}
+#bubbleSettings i svg{width:13px}
+#plot{position:relative;flex:1;min-height:0;overflow:hidden}
+#chart,#noBars{position:absolute;inset:0}
+#notice{position:absolute;top:0;width:100%;text-align:center;padding:4px;background:#332a1df0;color:var(--gold);font-size:11px}
+#pin{margin-left:auto}
+#bubbleMenu,#legendMenu{max-height:calc(100% - 39px);overflow-y:auto;position:absolute;right:5px;top:33px;z-index:8;width:min(302px,calc(100% - 10px));padding:10px;background:#17212e;border-color:#3b4a61;box-shadow:0 8px 28px #0008;font-size:12px}
+#legendMenu{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:min(365px,calc(100% - 10px))}
+#legendMenu button{display:flex;align-items:center;text-align:left;gap:6px;padding:5px;min-height:25px;font-size:11px}
+#legendMenu button[aria-pressed=false]{opacity:.65;text-decoration:line-through}
+#legendMenu i{border:1px solid;width:9px;height:9px;border-radius:50%;flex:none}
 .bubbleChoice{justify-content:space-between;gap:10px}
 .bubbleChoice+.bubbleChoice{margin-top:5px}
 #bubbleMenu .seg button{padding:3px 9px}
 #bubbleMenu p{margin:6px 0 0;font-size:11px;line-height:1.32;color:var(--muted)}
-#bubbleScope{color:var(--soft)!important}
+#bubbleMenu #bubbleScope{color:var(--soft)}
 .bubbleLegend{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0;border-block:1px solid #303e50;margin-top:8px}
 .bubbleLegend span{gap:7px;color:var(--soft);font-size:11px}
-#bubbles{position:absolute;inset:0;pointer-events:none;z-index:2}
-#bubbles button,.bubbleLegend b{
-  --tint:var(--muted);display:grid;place-items:center;width:var(--size,15px);height:var(--size,15px);
-  border-radius:50%;font:700 clamp(8px,calc(var(--size,15px) * .57),11px)/1 var(--sans);
-  border:1.5px solid var(--tint);color:var(--tint);background:#10161fef;
+.bubbleLegend b{--tint:var(--red);display:grid;place-items:center;width:15px;height:15px;border-radius:50%;font:700 9px var(--sans);border:1.5px solid var(--tint);color:var(--tint)}
+.bubbleLegend .call.buy,.bubbleLegend .put.sell{--tint:var(--green)}
+.bubbleLegend .buy{background:var(--tint);color:#0a1018}
+@container (max-width:550px){
+  .chartbar,.chartTools{padding-inline:7px;gap:3px}
+  .chartbar h2{font-size:12px;gap:5px}
+  .chartbar{height:30px}
+  .chartbar [data-action=legend] span,.tools [data-action=follow] span{display:none}
+  .tools .icon,.chartbar .icon{width:26px}
+  #periods button{padding:2px 7px;font-size:11px}
+  .chartTools{padding-block:1px}
+  #bubbleMenu{padding:6px 9px}
+  #bubbleMenu p{font-size:10.5px;margin-top:4px}
+  .bubbleLegend{gap:4px;padding-block:5px}
+  #plot .hoverlayer{font-size:10px}
 }
-:is(#bubbles,.bubbleLegend) .call.buy,:is(#bubbles,.bubbleLegend) .put.sell{--tint:var(--green)}
-:is(#bubbles,.bubbleLegend) .put.buy,:is(#bubbles,.bubbleLegend) .call.sell{--tint:var(--red)}
-:is(#bubbles,.bubbleLegend) .buy{background:var(--tint);color:#0a1018}
-#bubbles button{pointer-events:auto;position:absolute;transform:translate(-50%,-50%);box-shadow:0 0 0 1px #07121ed9;opacity:.92}
-#bubbles button.unknown{color:#d1dce8;border-color:#9aa9bc}
-#bubbles button.estimate{outline:1px dashed var(--gold);outline-offset:2px}
-#bubbles button:hover,#bubbles button:focus-visible,#bubbles button[aria-pressed=true]{opacity:1;outline:1.5px solid white;outline-offset:1px;z-index:3}
-#bubbles button[aria-pressed=true]{outline-color:var(--gold)}
-#bubbleTip{position:absolute;z-index:4;pointer-events:none;top:5px;right:9px;background:#121b28f7;border:1px solid #3e5065;border-radius:7px;padding:8px 10px;box-shadow:0 5px 20px #0006;color:var(--soft);font-size:11px;line-height:1.5;min-width:197px}
-#bubbleTip.onLeft{right:auto;left:9px}
-#bubbleTip>div{display:flex;justify-content:space-between;gap:9px}
-#bubbleTip>div:first-child{font-size:12px;color:var(--ink)}
-#bubbleTip .basis{margin-top:4px;padding-top:4px;border-top:1px solid var(--edge);color:var(--gold)}
-#bubbleTip b{font-variant-numeric:tabular-nums}
-@media(min-width:806px) and (max-width:1250px), (max-width:640px){
-  .legend #ohlc{display:none}
-  .primary:has(#pointer svg) #ohlc{display:flex;position:absolute;bottom:0;left:0;right:0;z-index:3;
-    background:var(--surface);padding-inline:var(--pad);justify-content:space-between;min-height:19px;align-items:center;pointer-events:none}
-  .primary:has(#pin:not([hidden])) #ohlc{display:none}
+@container (max-width:360px){
+  .chartbar h2 i,#bubbleToggle svg{display:none}
+  #periods button{padding-inline:5px;font-size:10.5px}
+  .tools{gap:0}.tools .icon,.chartbar .icon{width:24px}
+  .chartbar,.chartTools{padding-inline:4px}
+  #bubbleToggle{font-size:10.5px}#bubbleCount{font-size:10px}
 }
-@media(max-width:980px){
-  .bubbleControls{margin:0 0 0 auto}
-  #bubbleSettings{width:22px}
-  .bubbleControls button{font-size:10.5px;height:21px}
-}
-@media(max-width:680px){
-  #bubbleMenu{top:53px;max-height:calc(100% - 54px);padding:7px 9px}
-  #bubbleMenu .seg button{padding-block:2px}
-  #bubbleMenu p{margin-top:4px;font-size:10.5px}
-  .bubbleLegend{padding-block:6px;margin-top:5px;gap:4px}
-  #bubbleTip{font-size:10px;padding:6px 8px;min-width:172px;line-height:1.36}
-  #bubbleTip>div:first-child{font-size:11px}
-  #bubbles button:before{content:"";position:absolute;inset:-5px;border-radius:50%}
-}
-@media(max-width:390px){
-  #studies{gap:8px}#studies button{gap:3px}#studies button:before{width:10px}
-  .bubbleControls button{gap:3px}#bubbleSettings{width:18px}
-}
-@media(max-width:346px){
-  #bubbleToggle svg{display:none}.legend{gap:0 4px}
-  #bubbleCount{font-size:9px}
-  .bubbleControls button,#studies button{font-size:10px}
+@container (max-width:304px){
+  #periods button{padding-inline:4px}
+  #bubbleSettings{width:16px}
+  .chartbar h2{font-size:11px}
 }

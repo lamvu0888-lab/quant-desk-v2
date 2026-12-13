@@ -24,6 +24,6 @@ def overview_spec():
 
     def figure(app):
         component = next(node.proto for node in app.get("component_instance")
-                         if node.proto.component_name.endswith(".market_price_viewport"))
-        return json.loads(json.loads(component.json_args)["figure"])
+                         if node.proto.component_name.endswith(".market_board"))
+        return json.loads(component.json_args)["data"]["priceFigure"]
     return figure

@@ -10,7 +10,7 @@ from market_session import rth_bounds
 from terminal_demo import DEMO_AT, DemoStore
 from terminal_views import Desk, read_workspace
 from tradytics_feed import Feed, FeedError, Snapshot
-from workspace_data import futures_delta, spy_delta, workspace_payload
+from workspace_data import futures_delta, price_minutes, spy_delta, workspace_payload
 
 
 @pytest.mark.parametrize("ticker", ["SPX", "SPY", "QQQ"])
@@ -86,6 +86,7 @@ def test_bad_feed_provenance_cannot_cross_panels(fault):
         read[source] = corrupt(read[source])
     p = workspace_payload(ctx, read, decision, tape, corrupt(feed))
     assert all(not p[k] for k in ("candles", "gamma", "flow", "prints"))
+    assert not price_minutes(ctx, read) and p["priceFigure"] is None and p["gammaFigure"] is None
     assert p["spot"] is p["ivRank"] is p["gex"] is None
     assert all(v["state"] != "Live" for v in p["health"].values())
 
@@ -149,11 +150,15 @@ def test_nearest_model_independent_of_scope_must_match_session_expiry_and_ticker
     assert payload["gamma"][0]["net"] == 0
     assert payload["nearestGamma"] == dict(dte=3, expiry="2026-11-30", time="09:35:00", flip=7102,
                                            rows=[dict(strike=7090, net=-50), dict(strike=7105, net=100)])
+    exposure, = payload["gammaFigure"]["data"]
+    assert exposure["x"] == [7090, 7105] and exposure["y"] == [-50, 100]
+    assert {line["x0"] for line in payload["gammaFigure"]["layout"]["shapes"]} == {7100, 7102}
     for fault in (dict(expiry="2026-11-27"), dict(symbol="SPY"), dict(synthetic=True),
                   dict(time=(ctx.now + MINUTE).isoformat())):
         nearest = Feed(Snapshot({**model, **fault}, {}, ctx.now))
-        assert project()["nearestGamma"]["rows"] == []
-        assert project()["gamma"]
+        rejected = project()
+        assert rejected["nearestGamma"]["rows"] == [] and rejected["gammaFigure"] is None
+        assert rejected["gamma"]
 
 
 def test_share_cvd_uses_only_valid_completed_minutes_and_keeps_gaps():
@@ -235,6 +240,35 @@ def test_bubble_basis_uses_only_recorded_spot_or_adjacent_prior_close():
     regular, crossed = p["prints"][1:3]
     assert (regular["bid"], regular["ask"]) == (3.05, 3.15)
     assert crossed["bid"] is crossed["ask"] is None
+    assert p["priceFigure"] is None and all(r["printX"] is None for r in p["prints"])
+    one = workspace_payload(ctx, read, decision, tape, feed, interval="1m")
+    assert [i for i, r in enumerate(one["prints"]) if r["printX"] is not None] == [1, 2]
+    trace, = [t for t in one["priceFigure"]["data"] if t.get("meta") == "large-orders"]
+    assert trace["x"][0] == trace["x"][1] and trace["y"] == [7100.25, 7099]
+    assert [(row[11], row[7]) for row in trace["customdata"]] == [
+        (1, "Underlying at print"), (2, "Prior completed minute close")]
+
+
+def test_price_figure_preserves_the_full_verified_tape_before_display_filters():
+    ctx, read, decision, tape, feed = frozen()
+    opened, _ = rth_bounds(ctx.session)
+    tape[:] = [dict(tape[0], stamp=opened + MINUTE * (i / 60), spot=7100, premium_usd=300000+i,
+                    side_label="Bought" if i % 2 else "Sold") for i in range(251)]
+    payload = workspace_payload(ctx, read, decision, tape, feed, interval="5m", order_labels=True)
+    table, fig = payload["prints"], payload["priceFigure"]
+    x0 = fig["layout"]["meta"]["bars"][0]
+    assert payload["orderLabels"] and len(table) == 250
+    assert table[0]["time"] == "09:30:01"
+    seen = []
+    for trace in fig["data"]:
+        if trace.get("meta") != "large-orders":
+            continue
+        for x, detail in zip(trace["x"], trace["customdata"]):
+            index = detail[11]
+            seen.append(index)
+            assert x == table[index]["printX"] == pytest.approx(x0 + .8 * (index+1)/300 - .4, abs=1e-8)
+            assert detail[2] == table[index]["premium"]
+    assert sorted(seen) == list(range(250))
 
 
 def test_disabled_tape_and_missing_candles_never_emit_bubbles():

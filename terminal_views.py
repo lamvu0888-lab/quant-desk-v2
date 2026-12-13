@@ -25,7 +25,6 @@ from desk_analytics import (FIVE_MINUTES, MINUTE, candles_on, flow_read, mark_or
                             realized_regime, replay_setups, session_window, setup_read, share_cvd, signed_moves)
 from dealer_heatmap import heatmap_view, level_name, nearby_levels, read_column, spot_reference
 from ema_trend import ema_trend
-from price_viewport import render_price_chart
 from market_session import ET, active_session, rth_bounds, session_state
 from movement_detector import early_price_move
 from movement_ui import nav_button
@@ -33,7 +32,7 @@ from monte_carlo import forecast, walk_forward
 from option_quotes import age_text, option_rows, quote_age, quote_status, sample_exposure, spread_fraction
 from schwab_feed import quote_status as schwab_quote_status
 from terminal_charts import (bubble_figure, cvd_figure, dark_figure, exposure_figure, flow_desk_figure, flow_figure,
-                             forecast_figure, futures_activity_figure, money_map_figure, price_figure, series_figure)
+                             forecast_figure, futures_activity_figure, money_map_figure, series_figure)
 from terminal_data import closed_dark_flow, eastern_display, eastern_timestamp
 from terminal_data import (INDICES, chart_buckets, completed_boundary, display_exposure_unit, et_time, expiration_date,
                            feed_has_delay, filter_expiration, first_listed_dte, interval_length, numeric, positive, price_bars, quote_row,
@@ -536,49 +535,43 @@ def nearest_chart_levels(levels, rows, show_all):
 
 
 def price_panel(ctx, read):
-    with st.container(border=True):
+    from market_board import INTERVALS
+    from workspace_data import price_minutes
+
+    with st.expander("Price chart filters", expanded=False, key="overview_price_study"):
         panel_header("Price & large orders", "price", "overview_price", "Completed candles · New York time")
-        timeframe = st.segmented_control("Candle timeframe", ["1m", "3m", "5m", "15m", "1h", "1D"], default="5m",
-                                           key="overview_timeframe", label_visibility="collapsed") or "5m"
+        timeframe = st.segmented_control("Candle timeframe", INTERVALS, default="5m",
+                                         key="overview_timeframe", label_visibility="collapsed") or "5m"
         daily = timeframe == "1D"
-        with st.expander("Price chart filters"):
-            overlays = st.toggle("Levels & VWAP", value=True, key="overview_overlays", disabled=daily)
-            a, b, c = st.columns(3)
-            show_orders = a.toggle("Large order markers", value=True, key="price_show_orders")
-            premium = b.number_input("Minimum premium ($)", min_value=25_000, max_value=100_000_000,
-                                     value=default_premium(ctx.ticker), step=25_000, key=f"price_min_{ctx.ticker}")
-            option_type = c.selectbox("Show contracts", ["Calls & puts", "Calls", "Puts"], key="price_order_type")
-            a, b, c = st.columns(3)
-            labels = a.toggle("Show strike and premium labels", key="price_order_labels", disabled=daily)
-            more_levels = b.toggle("Show more levels", key="price_more_levels", disabled=daily)
-            show_ema = c.toggle("EMA 9 and 21", value=True, key="price_ema")
-            show_gamma = a.toggle("Gamma brake / amplifier", value=True, key="price_gamma_markers", disabled=daily)
-            show_kli = a.toggle("Key Level Intelligence", value=True, key="price_kli_zones", disabled=daily)
-            chart_type = st.selectbox("Price chart style", ["Candles", "Hollow up candles", "OHLC bars", "Close line", "Heikin-Ashi"],
-                                      key="chart_price_style")
-            options = [BANDS, PIVOTS] if daily else [OPENING, ANCHOR, PIVOTS, BANDS]
-            if timeframe in ("1m", "3m"):
-                options.append(MTF)
-            studies = st.multiselect("Price overlays", options,
-                                     key="chart_daily_studies" if daily else "chart_session_studies")
-            oscillator = st.selectbox("Momentum pane", ["Off", RSI, MACD], key="chart_oscillator")
-        candles, feed = ctx.history(daily=True) if daily else (read["candles"], read["bars"])
+        overlays = st.toggle("Levels & VWAP", value=True, key="overview_overlays", disabled=daily)
+        a, b, c = st.columns(3)
+        show_orders = a.toggle("Large order markers", value=True, key="price_show_orders")
+        premium = b.number_input("Minimum premium ($)", min_value=25_000, max_value=100_000_000,
+                                 value=default_premium(ctx.ticker), step=25_000, key=f"price_min_{ctx.ticker}")
+        option_type = c.selectbox("Show contracts", ["Calls & puts", "Calls", "Puts"], key="price_order_type")
+        a, b, c = st.columns(3)
+        labels = a.toggle("Show strike and premium labels", key="price_order_labels", disabled=daily)
+        more_levels = b.toggle("Show more levels", key="price_more_levels", disabled=daily)
+        show_ema = c.toggle("EMA 9 and 21", value=False, key="price_ema")
+        show_gamma = a.toggle("Gamma brake / amplifier", value=True, key="price_gamma_markers", disabled=daily)
+        show_kli = a.toggle("Key Level Intelligence", value=True, key="price_kli_zones", disabled=daily)
+        chart_type = st.selectbox("Price chart style", ["Candles", "Hollow up candles", "OHLC bars", "Close line", "Heikin-Ashi"],
+                                  key="chart_price_style")
+        options = [BANDS, PIVOTS] if daily else [OPENING, ANCHOR, PIVOTS, BANDS]
+        if timeframe in ("1m", "3m"):
+            options.append(MTF)
+        studies = st.multiselect("Price overlays", options,
+                                 key="chart_daily_studies" if daily else "chart_session_studies")
+        oscillator = st.selectbox("Momentum pane", ["Off", RSI, MACD], key="chart_oscillator")
+        candles, feed = ctx.history(daily=True) if daily else (price_minutes(ctx, read), read["bars"])
         using_webull = ctx.price_provider == "Webull" and not daily
-        rows = candles if daily else chart_buckets(candles, {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60}[timeframe],
+        rows = candles if daily else chart_buckets(candles, interval_length(timeframe) // MINUTE,
                                                    estimate_vwap=using_webull)
         levels, _ = level_inputs(ctx, read, show_expected=more_levels) if overlays and not daily else ([], Feed())
         prints, prints_feed = ([], Feed())
-        # The Overview stays intraday when the optional chart shows daily bars.
-        # Both views consume this one filtered tape.
+        # The same filtered tape supplies the intraday markers and the table.
         if show_orders:
             prints, prints_feed = ctx.tape(min_premium=premium, type={"Calls": "call", "Puts": "put"}.get(option_type))
-        marks = []
-        if not daily and rows and prints:
-            visible = rows[-105:]
-            start = utc(visible[0]["time_utc"])
-            end = utc(visible[-1]["time_utc"]) + interval_length(timeframe)
-            marks = mark_orders([order for order in prints if start <= order["stamp"] < end],
-                                candles_on(candles, ctx.session), 14 if labels else 32)
         chart_levels = nearest_chart_levels(levels, rows, more_levels)
         if show_gamma and not daily and not ctx.expiry_waiting and rows:
             column = read_column(ctx, "gamma", ctx.expiry, read["gamma_feed"])
@@ -604,17 +597,18 @@ def price_panel(ctx, read):
             elif read["bars_ready"]:
                 from kli_levels import discover_levels
                 kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
-        fig = (price_figure(rows, ctx.ticker, timeframe, levels=chart_levels, studies=studies, kli_zones=kli_zones,
-                            oscillator=oscillator, levels_by_close=levels_by_close, chart_type=chart_type,
-                            five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
-                            overlays=overlays and not daily, orders=marks, order_labels=labels, paper_positions=paper_positions or (),
-                            quote=ctx.chart_quote if not daily else None, show_ema=show_ema) if rows else None)
-        if not daily:
-            chart_quote_caption(ctx)
-        if fig is None:
-            empty(feed, "Waiting for completed candles in this timeframe.")
+        price_options = dict(
+            bars=rows, levels=chart_levels, studies=studies, kli_zones=kli_zones, oscillator=oscillator,
+            levels_by_close=levels_by_close, chart_type=chart_type, overlays=overlays and not daily,
+            five_minute_ema=completed_five_minute_ema(candles, ctx.session, ctx.now) if MTF in studies else None,
+            paper_positions=paper_positions or (), quote=ctx.chart_quote if not daily else None, show_ema=show_ema,
+        )
+        if daily:
+            st.caption("Daily candles show price history. Large orders remain in the intraday trade table.")
         else:
-            render_price_chart(fig, ctx.ticker, timeframe, preview=ctx.preview, provider=ctx.price_provider)
+            chart_quote_caption(ctx)
+        if not rows:
+            empty(feed, "Waiting for completed candles in this timeframe.")
         with st.expander("Chart sources, studies and candle download"):
             if not daily:
                 if ctx.paused or feed.error or feed_has_delay(feed):
@@ -634,22 +628,23 @@ def price_panel(ctx, read):
             if show_gamma and not daily and not ctx.expiry_waiting:
                 st.caption(f"Gamma markers · {ctx.scope} · latest usable exposure snapshot. Brake may slow a move; "
                            "amplifier may extend it in either direction. See Dealer Positioning → Heat map for all levels.")
-            if daily and feed.snapshot and feed.snapshot.meta.get("source") == "Schwab":
+            if daily:
+                source = (feed.snapshot.meta.get("source") if feed.snapshot else None) or ("Preview" if ctx.preview else "Broker")
                 last = time_or_none(rows[-1]["time_utc"]).date() if rows else "—"
-                st.caption(f"Schwab {ctx.ticker} · latest completed daily candle {last}")
+                st.caption(f"{source} {ctx.ticker} · latest completed daily candle {last}")
             elif using_webull or ctx.price_provider == "Schwab":
                 close = read["minute_close"]
                 st.caption(f"{ctx.price_provider} · latest completed minute {et_time(close)} · {age_text(quote_age(close, ctx.now))} old.")
             else:
                 feed_stamp("bars", feed, ctx)
             if show_orders and not daily:
-                st.caption(f"Orders · session {ctx.session} · {ctx.scope} · {compact(premium, currency=True)}+ · {len(marks)} matched prints")
-                if not marks:
-                    st.info("No large option prints match this chart and filter. Check the session, select All DTE, or lower Minimum premium in Price chart filters. The options feed may also be empty before the open.")
+                st.caption(f"Orders · session {ctx.session} · {ctx.scope} · {compact(premium, currency=True)}+")
+                if not prints:
+                    st.info("No large option prints returned. Check the session, expiration and minimum premium.")
                 feed_stamp("flow", prints_feed, ctx)
             if rows:
                 csv_export(rows, ctx.title(f"{timeframe}_candles.csv"), "export_price_candles")
-        return prints, prints_feed
+        return prints, prints_feed, timeframe, price_options
 
 
 def show_session_changes(ctx, read, prints, prints_feed, payload):
@@ -786,10 +781,9 @@ def overview(ctx):
     with st.container(horizontal=True, gap="small"):
         nav_button("Open Trade Plan", "Trade Plan", "overview_open_plan")
         nav_button("Open Movement Intelligence", "Movement Detector", "overview_open_movement")
-    with st.expander("Advanced chart & filters", expanded=False, key="overview_price_study"):
-        prints, prints_feed = price_panel(ctx, read)
+    prints, prints_feed, timeframe, price_options = price_panel(ctx, read)
     with st.expander("Gamma & levels", expanded=True, key="overview_gamma_study"):
-        nearest = overview_gamma(ctx, read, spot)
+        nearest = overview_gamma(ctx, read)
         with st.container(border=True):
             st.subheader("Dealer levels")
             if read.get("gamma_issue"):
@@ -813,6 +807,8 @@ def overview(ctx):
         premium=st.session_state.get(f"price_min_{ctx.ticker}"),
         order_type=st.session_state.get("price_order_type"),
         orders_enabled=st.session_state.get("price_show_orders", True),
+        interval=timeframe, price_options=price_options,
+        order_labels=st.session_state.get("price_order_labels", False),
     )
     with st.expander("Session changes", expanded=True, key="overview_changes_study"):
         payload["changes"] = show_session_changes(ctx, read, prints, prints_feed, payload)
@@ -842,7 +838,7 @@ def overview(ctx):
                   metric("IV rank", ratio_pct(vol.obj.get("iv_rank")), f"30D ATM IV {ratio_pct(vol.obj.get('atm_iv_30d'))}")])
 
 
-def overview_gamma(ctx, read, spot):
+def overview_gamma(ctx, read):
     # Independently request 0DTE; fall forward only when the current expiry
     # has no usable, fresh gamma data. Do not alter the workspace DTE setting.
     with st.container(border=True):
@@ -853,38 +849,36 @@ def overview_gamma(ctx, read, spot):
         from terminal_data import listed_dtes
         listing = contract_expirations(ctx)
         dtes = listed_dtes(listing, ctx.session) if first_listed_dte(listing, ctx.ticker, ctx.session, ctx.now) is not None else []
+        loading = listing.loading and not listing.snapshot
         for dte in dtes[:3]:
             requested_expiry = expiration_date(ctx.session, dte)
-            candidate_feed = ctx.get("exposure", symbol=ctx.ticker, greek="gamma",
-                                     by="strike", expiry=requested_expiry)
+            candidate_feed = (read["gamma_feed"] if requested_expiry == ctx.expiry
+                              else ctx.get("exposure", symbol=ctx.ticker, greek="gamma",
+                                           by="strike", expiry=requested_expiry))
             candidate, _ = validate_exposure(ctx, "gamma", requested_expiry, candidate_feed, display=True)
-            rows = candidate.get("rows", [])
-            usable = [r for r in (rows or []) if isinstance(r, dict)
-                      and numeric(r.get("strike")) is not None and numeric(r.get("net")) is not None]
-            # A fetch in progress is not evidence that 0DTE is absent. Allow
-            # the preferred request to finish before labeling a later expiry.
+            # Do not fall through to a later expiry while the preferred model loads.
             if candidate_feed.loading and not candidate_feed.snapshot:
+                loading = True
                 break
-            if usable:
-                selected = (dte, requested_expiry, candidate_feed, candidate, usable)
+            if any(positive(r.get("strike")) and numeric(r.get("net")) is not None
+                   for r in candidate.get("rows", [])):
+                selected = (dte, requested_expiry, candidate_feed)
                 break
         if selected:
-            dte, selected_expiry, zero_feed, zero, zero_rows = selected
+            dte, selected_expiry, zero_feed = selected
             if session_state(ctx.now)["status"] == "OPEN":
                 st.caption(f"Showing {dte}DTE · expiration {selected_expiry} · "
                            + ("0DTE available" if dte == 0 else "0DTE unavailable · nearest valid expiration"))
             else:
                 st.caption(f"Historical gamma · {ctx.session} · {dte}DTE · expiration {selected_expiry}")
-            chart = exposure_figure(zero_rows, "strike", display_exposure_unit(zero), spot,
-                                    positive((zero.get("levels") or {}).get("flip")), split=False,
-                                    focus_radius_pct=0.006)
-            render_chart(chart, "overview_0dte_gex_chart", zero_feed)
-            st.caption("Nearby strikes around spot (±0.6%). Net gamma exposure is a provider model estimate, "
-                       "not observed dealer inventory. Open Dealer Positioning for the wider view.")
+            st.caption("The chart shows nearby strikes around spot (±0.6%). Net gamma exposure is a model estimate. "
+                       "Open Dealer Positioning for the wider view.")
             feed_stamp("exposure", zero_feed, ctx)
-            return dte, selected_expiry, zero_feed
+            return selected
+        if loading:
+            st.info("Loading the nearest listed gamma exposure…")
         else:
-            st.info("No fresh gamma exposure found for 0DTE or the next seven calendar days.")
+            st.info("No verified gamma exposure for 0DTE or the next available expirations.")
 
 
 def tape_table(rows, threshold=None):

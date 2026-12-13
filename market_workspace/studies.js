@@ -4,65 +4,102 @@ function createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date}) {
   const minute=s=>Number(s.slice(0,2))*60+Number(s.slice(3,5));
   const short=s=>s?.slice(0,5) || '';
   const small=n=>num(n)?money(n,true).replace('$',''):'—';
-  let nearRows=[],normalInfo='',chartHTML='';
+  const plot=$('nearPlot'), targets=$('nearTargets'), panel=$('nearChart');
+  let nearRows=[], normalInfo='', figure, lastPlot='';
   const empty=reason=>`<div class="empty">${esc(reason)}</div>`;
 
   function highlight(key){
     const row=nearRows.find(r=>r.key===key);
-    if(row) {
-      $('nearInfo').innerHTML=`<b class="gold">${strike(row.strike)}</b> <span>Net GEX</span> <b class="${sign(row.net)}">${money(row.net,true)}</b>`;
-    } else $('nearInfo').innerHTML=normalInfo;
+    $('nearInfo').innerHTML=row?
+      `<b class="gold">${strike(row.strike)}</b><span>Net GEX</span><b class="${sign(row.net)}">${money(row.net,true)}</b>`:
+      normalInfo;
   }
 
-  function gamma(d){
-    const g=d.nearestGamma, plot=$('nearChart');
-    const usable=g?.rows?.filter(r=>num(r.net)&&num(r.strike))||[];
-    set('nearExpiry',usable.length?`${g.dte}DTE`:'—');
-    $('nearExpiry').title=usable.length?`Nearest valid expiry · ${g.expiry} · ${g.time||'Time unknown'} ET`:'';
-    const radius=Math.max(5,d.spot*.006);
-    let rows=num(d.spot)?usable.filter(r=>Math.abs(r.strike-d.spot)<=radius):usable;
-    if(rows.length<6 && num(d.spot)) {
-      rows=[...usable].sort((a,b)=>Math.abs(a.strike-d.spot)-Math.abs(b.strike-d.spot)).slice(0,6).sort((a,b)=>a.strike-b.strike);
+  function unavailable(message){
+    figure=null;
+    nearRows=[];
+    lastPlot=normalInfo=panel.title=$('nearExpiry').title='';
+    targets.replaceChildren();
+    if(plot.data)window.Plotly?.purge(plot);
+    plot.hidden=$('nearNote').hidden=$('nearInfo').hidden=true;
+    $('nearEmpty').hidden=false;
+    set('nearEmpty',message);
+    set('nearTitle','0DTE gamma');
+    set('nearExpiry','');
+  }
+
+  // Preserve the detailed chart's strikes and reference lines. Move annotation
+  // labels into the footer and use the full vertical range on small screens.
+  async function drawGamma(){
+    const width=panel.clientWidth, height=panel.clientHeight;
+    if(!figure || !width || !height)return;
+    const signature=JSON.stringify([figure,width,height]);
+    if(lastPlot===signature)return;
+    lastPlot=signature;
+    const margin={l:width<200?40:46,r:16,t:5,b:17,pad:0,autoexpand:false};
+    const x=figure.data[0].x, middle=Math.floor(x.length/2);
+    const step=x.length>1?Math.min(...x.slice(1).map((v,i)=>v-x[i])):1;
+    const range=[x[0]-step/2,x.at(-1)+step/2];
+    const ticks=x.length===1?x:width>=185 && x.length>=4?[x[0],x[middle],x.at(-1)]:[x[0],x.at(-1)];
+    const axis={fixedrange:true,automargin:false,tickfont:{size:width<200?9:10,color:'#a5b5c8'},
+      ticks:'',gridcolor:'#263242',showline:false};
+    const layout={...structuredClone(figure.layout),width,height,margin,autosize:false,
+      paper_bgcolor:'transparent',plot_bgcolor:'transparent',annotations:[],bargap:.19,
+      xaxis:{...axis,range,tickmode:'array',tickvals:ticks,ticktext:ticks.map(strike),showgrid:false},
+      yaxis:{...axis,tickformat:'$~s',nticks:height<105?3:4,rangemode:'tozero',showticklabels:height>=48,
+        zeroline:true,zerolinecolor:'#506077'}};
+    Object.assign(targets.style,{left:margin.l+'px',right:margin.r+'px',top:margin.t+'px',bottom:margin.b+'px'});
+    // Keyboard and touch controls span the full height of each strike, even
+    // if its bar is zero. Use real distances between unevenly listed strikes.
+    const boundaries=[range[0],...x.slice(1).map((v,i)=>(v+x[i])/2),range[1]];
+    const percent=v=>(v-range[0])/(range[1]-range[0])*100;
+    for(const [i,button] of Array.from(targets.children).entries()){
+      button.style.left=percent(boundaries[i])+'%';
+      button.style.right=(100-percent(boundaries[i+1]))+'%';
     }
-    nearRows=rows.map(r=>({...r,key:`near/${g.expiry}/${r.strike}`}));
-    if(!nearRows.length) {
-      chartHTML='';
-      plot.title='';
-      plot.innerHTML=empty('No verified near-expiry gamma');
-      normalInfo='';
+    try{
+      await window.Plotly.react(plot,structuredClone(figure.data),layout,{staticPlot:true,displayModeBar:false});
+    }catch{
+      if(lastPlot===signature)unavailable('Gamma chart unavailable');
+    }
+  }
+  new ResizeObserver(drawGamma).observe(panel);
+
+  function gamma(d){
+    const g=d.nearestGamma, trace=d.gammaFigure?.data?.[0];
+    if(!g?.rows?.length || !Number.isInteger(g.dte) || g.dte<0 ||
+       Date.parse(g.expiry)-Date.parse(d.session)!==g.dte*86400000){
+      unavailable(d.mode==='Paused'?'Gamma feed paused':'No verified 0DTE or later expiry');
       return;
     }
-    const cap=Math.max(...rows.map(r=>Math.abs(r.net)));
-    const lo=rows[0].strike,hi=rows.at(-1).strike;
-    // Interpolate markers between neighboring listed strikes, including uneven spacing.
-    function marker(price,kind) {
-      if(!num(price)||price<lo||price>hi)return '';
-      const right=rows.findIndex(r=>r.strike>=price);
-      const gap=right>0?rows[right].strike-rows[right-1].strike:0;
-      const pos=right+.5-(gap?(rows[right].strike-price)/gap:0);
-      return `<i class="ref ${kind}" style="left:${100*pos/rows.length}%"></i>`;
+    if(!window.Plotly || !Array.isArray(trace?.x) || !trace.x.length || !Array.isArray(trace.y) ||
+       trace.x.length!==trace.y.length ||
+       !trace.x.every((v,i)=>num(v) && v>0 && (!i || v>trace.x[i-1]) && num(trace.y[i]))){
+      unavailable('Gamma chart unavailable');
+      return;
     }
-    const bars=nearRows.map(row=>{
-      const tip=`${strike(row.strike)} · Net GEX ${money(row.net,true)} · ${date(g.expiry)}`;
-      const height=Math.abs(row.net)*48/(cap||1);
-      return `<button type="button" data-near="${row.strike}" data-key="${esc(row.key)}" aria-label="${esc(tip)}" title="${esc(tip)}"><i class="${sign(row.net)}" style="height:${height}%"></i></button>`;
-    }).join('');
-    const mid=Math.floor(rows.length/2);
-    const ticks=rows.map((r,i)=>{
-      if(i!==0 && i!==rows.length-1 && !(rows.length>3 && i===mid))return '';
-      const at=(i+.5)/rows.length*100;
-      return `<span style="left:clamp(18px,${at}%,calc(100% - 18px))">${strike(r.strike)}</span>`;
-    }).join('');
-    const html=`<div class="histogram">${bars}${marker(g.flip,'flip')}${marker(d.spot,'spot')}</div>
-      <div class="axis">${ticks}</div>`;
-    if(chartHTML!==html){
-      const focus=plot.contains(document.activeElement)?document.activeElement.dataset.key:null;
-      plot.innerHTML=html;
-      chartHTML=html;
-      if(focus)Array.from(plot.querySelectorAll('button')).find(b=>b.dataset.key===focus)?.focus({preventScroll:true});
+    figure=d.gammaFigure;
+    const title=`${g.dte}DTE gamma`;
+    set('nearTitle',title);
+    set('nearExpiry',date(g.expiry));
+    $('nearExpiry').title=`Expiration ${g.expiry} · Session ${d.session} · ${g.time||'—'} ET`;
+    $('nearNote').hidden=g.dte===0;
+    set('nearNote',g.dte?'0DTE unavailable':'');
+    $('nearEmpty').hidden=true;
+    plot.hidden=$('nearInfo').hidden=false;
+    panel.title=`${title} · ${g.expiry} · Estimated net exposure per 1% move`;
+    nearRows=trace.x.map((v,i)=>({key:`near/${g.expiry}/${v}`,strike:v,net:trace.y[i]}));
+    // Keep buttons mounted across identical updates so keyboard focus survives.
+    for(const [i,row] of nearRows.entries()){
+      const button=targets.children[i]||targets.appendChild(document.createElement('button'));
+      button.dataset.near=row.strike;
+      button.dataset.key=row.key;
+      button.title=`${strike(row.strike)} · Net GEX ${money(row.net,true)} · ${date(g.expiry)}`;
+      button.setAttribute('aria-label',button.title);
     }
+    while(targets.children.length>nearRows.length)targets.lastElementChild.remove();
     normalInfo=`<span class="gold">Flip ${strike(g.flip)}</span><span>Spot ${strike(d.spot)}</span>`;
-    plot.title=`Net GEX per 1% move · ${date(g.expiry)} · Largest magnitude ${money(cap)}`;
+    drawGamma();
   }
 
   function delta(d){

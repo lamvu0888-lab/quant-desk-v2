@@ -191,6 +191,9 @@ def test_overview_price_chart_owns_ema_overlays(monkeypatch, overview_spec):
     def chart_spec():
         return overview_spec(app)
 
+    assert not app.toggle(key="price_ema").value
+    assert all(not trace["name"].startswith("EMA ") for trace in chart_spec()["data"])
+    app.toggle(key="price_ema").set_value(True).run()
     for timeframe in ("1m", "3m", "5m"):
         app.segmented_control(key="overview_timeframe").set_value(timeframe).run()
         assert not app.exception
