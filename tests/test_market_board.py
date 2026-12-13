@@ -75,15 +75,27 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch, cha
         row["type"] == "Put" and row["premium"] >= 500000 for row in filtered["prints"]
     )
     assert filtered["decision"] == initial["decision"]
+    from market_board import PROFILE_SWITCHES
+    assert "profileStudy" not in initial and not any(controls["values"][k] for k in PROFILE_SWITCHES)
+    reads.clear()
+    _, overlay = board(**dict.fromkeys(PROFILE_SWITCHES, True))
+    study = overlay["profileStudy"]
+    assert study["current"]["minutes"] == 166 and study["prior"]["minutes"] == 390
+    assert study["current"]["bins"] and study["events"]
+    assert all(e["x"] in overlay["priceFigure"]["data"][0]["x"] for e in study["events"])
+    assert overlay["decision"] == filtered["decision"] and overlay["prints"] == filtered["prints"]
+    assert reads.count(("exposure", "SPY", initial["session"])) == 1
+    assert len(calls) == 3 and calls[-1] == calls[-2]
     _, daily = board(interval="1D")
+    assert "profileStudy" not in daily
     assert daily["interval"] == "1D"
     assert all(t.get("meta") != "large-orders" for t in daily["priceFigure"]["data"])
     assert all(row["printX"] is None for row in daily["prints"])
     assert daily["prints"] == [dict(row, printX=None) for row in filtered["prints"]]
     assert daily["candles"] == initial["candles"]
-    assert len(calls) == 3 and calls[-1] == calls[-2]
+    assert len(calls) == 4 and calls[-1] == calls[-2]
     _, hidden = board(price_show_orders=False)
-    assert len(calls) == 3 and hidden["prints"] == [] and hidden["candles"] == initial["candles"]
+    assert len(calls) == 4 and hidden["prints"] == [] and hidden["candles"] == initial["candles"]
     assert not hidden["ordersEnabled"] and hidden["health"]["prints"]["state"] == "Disabled"
     board(interval="5m")
 
@@ -94,6 +106,7 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch, cha
     assert index["ticker"] == "SPX" and index["changes"] == []
     assert index["delta"]["symbol"] == "ES" and index["delta"]["points"] == []
     assert index["nearestGamma"]["rows"]
+    assert index["profileStudy"]["current"] is None and index["profileStudy"]["events"]
     reads.clear()
     _, proxy = board(proxy="SPY")
     assert proxy["delta"]["symbol"] == "SPY" and proxy["delta"]["points"] == initial["delta"]["points"]
@@ -119,7 +132,7 @@ def test_chart_filters_validate_whole_form_and_ignore_stale_events():
 
     state = {"desk_ticker": "SPY"}
     event = dict(ticker="SPY", interval="5m")
-    for invalid in ({"desk_mode": "Live"}, {"price_show_orders": 0}, {"premium": 0}, {"premium": 30001},
+    for invalid in ({"profile_lvn": "yes"}, {"desk_mode": "Live"}, {"price_show_orders": 0}, {"premium": 0}, {"premium": 30001},
                     {"premium": 100025000}, {"proxy": "ES"}, {"studies": [MTF]}, {"studies": [[BANDS]]},
                     {"price_order_type": "All"}, {"chart_price_style": "unknown"}, {"chart_oscillator": []}):
         apply_chart_change(state, dict(event, filters={"price_ema": True, **invalid}))
@@ -130,3 +143,13 @@ def test_chart_filters_validate_whole_form_and_ignore_stale_events():
     apply_chart_change(state, dict(event, filters={"premium": 500000, "price_ema": True, "studies": [BANDS]}))
     assert state == {"desk_ticker": "SPY", "price_min_SPY": 500000, "price_ema": True,
                      "chart_session_studies": [BANDS]}
+
+def test_board_cache_key_tracks_asset_contents(tmp_path, monkeypatch):
+    import market_board
+    script = tmp_path/"profile.js"
+    monkeypatch.setattr(market_board, "_assets", lambda: [script])
+    script.write_text("old")
+    old = market_board._asset_revision()
+    assert market_board._asset_revision() == old
+    script.write_text("new")
+    assert market_board._asset_revision() != old

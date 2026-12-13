@@ -222,7 +222,7 @@ def session_report(db, sql, symbol, session):
         delay = (at-bar_at).total_seconds() if bar_at and bar_at <= at else None
         timelines.append({"family": TRACKS[family], "queued_et": _et(at), "state": state["phase"],
                           "ledger": state.get("position_state"), "reason": state["blocker"],
-                          "filled_et": _et(ts), "contract": state.get("contract") or stage.get("contract"),
+                          "filled_et": _et(ts), "closed_et": _et(trade.get("closed")), "contract": state.get("contract") or stage.get("contract"),
                           "first_book_et":_et(first.get("quote_at")),
                           "first_book_venue":first.get("source") if first.get("source") in ("Webull","Schwab") else None,
                           "first_book_gate":first.get("gate") if first.get("gate") in (
@@ -251,8 +251,15 @@ def session_report(db, sql, symbol, session):
                             "confirmed_subset_net": round(sum(p for passed, p in known if passed), 2) if known else None,
                             "excluded_winners": sum(not passed and p > 0 for passed, p in known),
                             "excluded_losers": sum(not passed and p < 0 for passed, p in known)})
+    from profile_review import review
+    try:
+        research = review(symbol, session, scans, timelines)
+    except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError):
+        # A malformed optional study must never block the existing session review.
+        research = None
+    latest = {k: v for k,v in scans[-1][1].items() if k != "profile_shadow"} if scans else None
     return {"rankings": _ranking_rows(db, sql, symbol, args, rank_refs), "opening": opening,
-            "latest_scan": scans[-1][1] if scans else None, "setups": setup_review(scans), "scan_count": len(scans), "first_scan_et": _et(scans[0][0]) if scans else None,
+            "latest_scan": latest, "profile_research": research, "setups": setup_review(scans), "scan_count": len(scans), "first_scan_et": _et(scans[0][0]) if scans else None,
             "last_scan_et": _et(scans[-1][0]) if scans else None, "candidates": candidates, "intents": timelines,
             "phases": [{"family": TRACKS[f], "phase": p, "scans": n} for (f,p), n in counts.items()],
             "gates": [{"family": TRACKS[f], "gate": g, "scans": n} for (f,g), n in gates.most_common()],
@@ -381,6 +388,8 @@ def review_panel(connect, symbol, day):
                    f"refresh {_et(last.get('scan_watchlist_refreshed_at')) or '—'}")
         if last.get("session_profile"):
             st.json(last["session_profile"], expanded=False)
+    from profile_review import panel
+    panel(st, report.get("profile_research"))
     if not report["scan_count"]:
         st.caption("Full scan history unavailable. Previously saved standalone candidates can still be inspected.")
     if report["rankings"]:

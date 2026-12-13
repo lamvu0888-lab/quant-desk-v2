@@ -28,6 +28,8 @@ function createPriceFilters({$,post}){
   function count(){
     const n=$('studyList').querySelectorAll(':checked').length;
     $('studyCount').textContent=n?String(n):'Off';
+    const m=$('profilePicker').querySelectorAll(':checked').length;
+    $('profileCount').textContent=m?String(m):'Off';
   }
   function fill(values){
     for(const [key,value] of Object.entries(values)){
@@ -46,6 +48,8 @@ function createPriceFilters({$,post}){
     $('applyFilters').hidden=$('resetFilters').hidden=readOnly;
     $('proxyField').hidden=!choices.proxy;
     form.querySelectorAll('[data-intraday]').forEach(label=>label.hidden=current.interval==='1D');
+    $('profilePicker').hidden=current.interval==='1D'||!Object.hasOwn(values,'profile_histogram')||
+      !['SPY','SPX','QQQ'].includes(current.ticker);
     Object.assign(fields.premium,premiumBounds);
     for(const [name,options] of Object.entries(choices)){
       if(name==='studies'){
@@ -61,7 +65,7 @@ function createPriceFilters({$,post}){
       }
     }
     fill(values);
-    $('studyPicker').open=$('filterSources').open=false;
+    $('profilePicker').open=$('studyPicker').open=$('filterSources').open=false;
     form.hidden=false;
     toggle.setAttribute('aria-expanded','true');
     form.querySelector('.filterBody').scrollTop=0;
@@ -71,6 +75,7 @@ function createPriceFilters({$,post}){
   $('closeFilters').addEventListener('click',()=>close(true));
   $('resetFilters').addEventListener('click',()=>fill(current.chartControls.defaults));
   $('studyList').addEventListener('change',count);
+  $('profilePicker').addEventListener('change',count);
   $('filterSources').addEventListener('toggle',()=>{if($('filterSources').open)showSources();});
   $('filterCsv').addEventListener('click',()=>{
     const {csv,fileName}=current.chartControls;

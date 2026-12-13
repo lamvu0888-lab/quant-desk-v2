@@ -9,6 +9,8 @@ The first screen combines **Price & large orders**, **0DTE gamma**, key levels, 
 - Tap or hover over candles to inspect prices. Use **+** or **−** to zoom, drag to pan and press **Home** to reset. **Follow latest** returns to the most recent candle. **Legend** controls visible series. The corner icon expands the chart. **Escape** restores the panels and clears the selection.
 - Five-minute flow appears in **Session changes**. Open **Research tools → Flow & Bubbles** in the sidebar for cumulative flow and momentum.
 
+Open **Price & large orders ▾ → Volume profile & structure** for the six optional [volume profile and structure overlays](PROFILE_STRUCTURE.md). Apply the changes and tap the readout below the chart for levels, volume quality and confirmed swings. These layers start off and do not affect trading decisions.
+
 ## Read trade bubbles
 
 - Large option prints appear on the intraday price chart by default. Each bubble marks the print time in ET and its underlying price. **C** means call and **P** means put. Larger bubbles indicate higher premiums. A filled bubble means buy, a hollow bubble means sell and gray indicates an unverified side. Green marks call buys or put sells. Red marks put buys or call sells.

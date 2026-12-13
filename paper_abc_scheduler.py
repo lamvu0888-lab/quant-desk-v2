@@ -442,6 +442,16 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         except Exception as exc:
                             profile = {"coverage": "Profile capture unavailable"}
                             print(f"Paper profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                    if phase == "evaluated" and symbol in SYMBOLS and read and still_allowed():
+                        try:
+                            from profile_shadow import observe
+                            gate = next((a for a in attempts if a.get("source") == source), {})
+                            payload["_profile_shadow"] = observe(ctx, read, plan, gate, clock=now_fn)
+                        except Exception as exc:
+                            # Research failures must never suppress normal scan or rank evidence.
+                            payload["_profile_shadow"] = {"symbol": symbol, "at": now.isoformat(),
+                                                          "coverage": "Research capture unavailable"}
+                            print(f"Shadow profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
                         if rank_attempts:
