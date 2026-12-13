@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="gamma.css">
 <link rel="stylesheet" href="filters.css">
 <link rel="stylesheet" href="profile.css">
+<link rel="stylesheet" href="flow.css">
 </head>
 <body>
 <main id="desk">
@@ -182,6 +183,34 @@
     </section>
   </div>
   <div class="lower">
+    <section class="card tape" aria-label="Smart Money Flow">
+      <div class="bar">
+        <h2><i data-icon="tape"></i>Smart Money Flow</h2><div class="grow"></div>
+        <div class="seg" role="group" aria-label="Flow universe">
+          <button data-scope="ticker" id="flowTicker">Current</button>
+          <button data-scope="focus" title="Top 10 companies plus SPX, QQQ and SPY. Loads additional tapes.">Top 10 + 3</button>
+        </div>
+      </div>
+      <div id="flowWindows" aria-label="Bullish and bearish premium estimates"></div>
+      <div class="flowTools">
+        <div class="seg" role="group" aria-label="Filter large trades">
+          <button data-type="All">All</button><button data-type="Call">Calls</button><button data-type="Put">Puts</button>
+        </div>
+        <div class="grow"></div>
+        <button data-sort="time">Time <i></i></button><button data-sort="premium">Premium <i></i></button>
+      </div>
+      <div id="locateStatus" role="status" hidden></div>
+      <div class="rows" id="trades" role="group" aria-label="Select a print to locate it on the chart"></div>
+      <div id="printDetail" hidden></div>
+      <details class="flowNotes">
+        <summary><span id="tapeSource"></span><span id="shown"></span></summary>
+        <div id="flowCoverage"></div>
+        <p>Green and red estimate bullish and bearish pressure from checked trades at the ask or bid.
+          Gray includes uncertain sides, complex trades and quote conflicts. Trades may hedge another position.</p>
+        <p>Totals use matching prints in the loaded sample. A star marks a sweep or block at least twice
+          the minimum premium. Repeats count the same contract and direction, including this print.</p>
+      </details>
+    </section>
       <section class="card mix">
         <div class="bar"><h2><i data-icon="donut"></i>Premium mix</h2><div class="grow"></div><span id="printCount"></span></div>
         <div id="mix"></div>
@@ -197,19 +226,7 @@
       <div class="rows" id="strikes" role="group" aria-label="Select a strike to mark it on the chart"></div>
       <footer><span id="gammaSource"></span><button data-action="center" id="center"><i data-icon="target"></i> Near spot</button></footer>
     </section>
-    <section class="card tape">
-      <div class="bar"><h2><i data-icon="tape"></i>Large option trades</h2><div class="grow"></div>
-        <div class="seg" role="group" aria-label="Filter large trades">
-          <button data-type="All">All</button><button data-type="Call">Calls</button><button data-type="Put">Puts</button>
-        </div>
-      </div>
-      <div class="head tradeRow">
-        <button data-sort="time">Time <i></i></button><span>Contract</span><span class="side">Side</span><span class="size">Size</span><span class="tradePrice">Price</span><button data-sort="premium">Premium <i></i></button>
-      </div>
-      <div class="rows" id="trades" role="group" aria-label="Select a print to locate it on the chart"></div>
-      <div id="printDetail" hidden></div>
-      <footer><span id="tapeSource"></span><span id="shown"></span></footer>
-    </section>
+
   </div>
   <div class="statusbar"><button id="healthButton" aria-expanded="false" aria-controls="health"><i data-icon="pulse"></i><span id="healthLabel"></span><i data-icon="down"></i></button><div class="grow"></div><span id="tradingDay"></span></div>
   <div class="card" id="health" hidden></div>
@@ -221,5 +238,6 @@
 <script src="chart.js"></script>
 <script src="studies.js"></script>
 <script src="filters.js"></script>
+<script src="flow.js"></script>
 <script src="desk.js"></script>
 </body></html>

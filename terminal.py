@@ -382,6 +382,12 @@ def main():
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
     fast_open = fast_quotes and session_state(datetime.now(UTC))["status"] == "OPEN"
     refresh_seconds = (1 if fast_open else 4 if session_state(datetime.now(UTC))["status"] == "OPEN" else 60) if not preview and not paused else None
+    # Briefly drain the opt-in peer queue after close without waiting one
+    # minute per batch. The feed store still enforces each endpoint's TTL.
+    closed_overview = page == "Overview" and refresh_seconds == 60
+    warming = closed_overview and st.session_state.get("flow_warming", False)
+    if warming:
+        refresh_seconds = 2
 
     @st.fragment(run_every=refresh_seconds)
     def workspace():
@@ -408,6 +414,8 @@ def main():
         if page != "Overview":
             symbol_bar(ctx, show_scope=page != "Contracts")
         PAGES[page](ctx)
+        if closed_overview and warming != st.session_state.get("flow_warming", False):
+            st.rerun(scope="app")
 
     workspace()
 

@@ -715,6 +715,8 @@ def overview(ctx):
         orders_enabled=settings["price_show_orders"], order_labels=settings["price_order_labels"],
         interval=timeframe, price_options=price_options,
     )
+    from smart_flow import flow_view
+    payload["smartFlow"] = flow_view(st.session_state, ctx, payload, prints_feed, default_premium)
     payload["chartControls"] = controls
     if (ctx.ticker in ("SPY", "QQQ", "SPX") and timeframe != "1D"
             and any(settings.get(key) for key in PROFILE_SWITCHES)):

@@ -119,7 +119,13 @@ def apply_chart_change(state, change):
 
 
 def _chart_changed():
-    apply_chart_change(st.session_state, st.session_state.get("overview_board"))
+    change = st.session_state.get("overview_board")
+    if isinstance(change,dict) and "action" in change:
+        from smart_flow import handle_action
+        from ticker_workspace import select
+        handle_action(st.session_state,change,select)
+        return
+    apply_chart_change(st.session_state,change)
 
 
 def render_market_board(payload):

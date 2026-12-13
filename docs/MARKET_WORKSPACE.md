@@ -28,9 +28,17 @@ Open **Price & large orders ▾ → Volume profile & structure** for the six opt
 
 Select a key level or strike to draw a horizontal line. **Near spot** scrolls to the closest available strike. Switch the ladder between call and put exposures or net exposure. Gamma is a model expressed in dollars per 1% underlying move.
 
-The large-trade table uses the last 250 matching prints at most. It respects the workspace expiration. Set **Large order markers**, **Minimum premium ($)** and **Show contracts** under **Price chart filters**. These control the table even when daily bars are selected. Use **Calls** or **Puts** for a quick filter on those rows, or sort by time or premium. **Premium mix** covers gross premium in the whole loaded sample, including buys and sells. It measures a different quantity from the signed five-minute net premium.
+## Smart Money Flow
 
-Select a trade to see its details and mark its time. The gold price pin requires an underlying price recorded with that print. If only an estimated underlying price is available, the pin marks time only. No pin is drawn without a matching interval. A dash under **Side** means the source did not verify the transaction side. Select the same row or the gold label under the chart to clear it.
+The default panel reuses the current ticker's large prints. Choose **Top 10 + 3** to combine SPX, QQQ and SPY with ten S&P 500 companies. The list uses [SPY holdings](https://stockanalysis.com/etf/spy/holdings/) from December 11, 2026, grouped by company. Alphabet appears once as GOOGL. This is a fixed list in `focus_universe.py`. Changing the displayed ticker does not grant worker permissions.
+
+- Open the footer for coverage by symbol, premium filters, the common expiration scope and ET cutoff. To see contracts across different expirations, use **All DTE**. A stock may have no contracts for the chart's selected expiration.
+- Set **Large order markers**, **Minimum premium ($)** and **Show contracts** under **Price chart filters**. Each ticker keeps its own premium floor. The quick **Calls** and **Puts** controls also filter the totals. Sort by time or premium.
+- Green estimates bullish pressure from calls bought at the ask or puts sold at the bid. Red estimates bearish pressure from puts bought at the ask or calls sold at the bid. Only checked sides consistent with a two-sided quote count. A trade may hedge another position. Gray indicates uncertainty, including midpoint, complex and conflicting prints. A star flags a reported sweep or block worth at least twice the ticker's minimum. Repeat counts include the current print and earlier matching contracts in the same direction.
+- The 5, 15 and 30 minute totals use up to 250 matching regular-session prints per symbol through the current time or the session close, whichever comes first. Tapes over two minutes behind that cutoff are excluded. The list displays up to 250 additional prints across other symbols combined. **Premium mix** and chart bubbles always refer to the chart ticker. The signed flow in **Session changes** is calculated separately.
+- Select a trade to open its ticker and mark its time on the intraday chart. A gold price pin requires an underlying price recorded with that print. A missing underlying price leaves a time marker. A missing interval or daily chart cannot show the intraday pin. Clear a selection by tapping its row again or the gold label. A print that drops out of the new chart's sample cannot be substituted with a similar trade.
+
+In Live mode the combined view uses the existing dashboard feed cache. It starts up to two additional tape reads per second per viewer and rotates through tickers, normally at most once per minute per peer during the session or every five minutes after hours for the same filters. Leaving the panel on the current ticker avoids extra reads. Preview uses synthetic data. The panel never places an order, sends an alert or authorizes a paper entry.
 
 ## Evidence and limits
 
@@ -43,8 +51,8 @@ Zoom, chart selection and quick filters run locally. The chart header has one in
 Run the following from the repository root with the app dependencies installed. The optional browser check needs Playwright and Chromium in the test environment. Set `CHROMIUM_PATH` to use an existing browser executable.
 
 ```sh
-python -m pytest -q tests/test_workspace_data.py tests/test_market_board.py tests/test_overview_viewport.py
+python -m pytest -q tests/test_smart_flow.py tests/test_workspace_data.py tests/test_market_board.py tests/test_overview_viewport.py
 PYTHONPATH=. python tests/market_board_browser.py
 ```
 
-Revert the chart filter change to restore the separate controls and lower sections. No service configuration, database migration or worker changes are required.
+To roll back the combined release, redeploy the previous dashboard and paper worker revisions together. No database migration or new credentials are required.

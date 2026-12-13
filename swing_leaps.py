@@ -4,10 +4,14 @@ import json
 import math
 import re
 
+from data_utils import DataError
+from focus_universe import AS_OF, eligible_symbols
+from instrument_universe import root_matches
 from market_session import ET, active_session, calendar, rth_bounds
 from openai_intelligence import IntelligenceError, policy, structured
 from terminal_data import time_or_none
 from tradytics_feed import FeedError
+from v3_provenance import display_only
 
 UTC = timezone.utc
 SCAN = "swing_scan_v1"
@@ -53,38 +57,51 @@ def rows(snap):
     return [x for x in snap.data if isinstance(x, dict)]
 
 
-def candidate(row, mode, scan_day, *, benchmark=None, sector_return=None):
+def candidate(row, mode, scan_day, *, benchmark=None, sector_return=None, blocks=None):
+    def reject(reason):
+        if blocks is not None:
+            blocks[sym] = reason
+        return None
+
     sym, kind = str(row.get("symbol", "")), str(row.get("kind", "")).lower()
     if not SYMBOL.fullmatch(sym) or kind not in {"stock", "etf", "adr"} or day(row.get("date")) != scan_day:
-        return None
+        return reject("Unsupported security or mismatched session")
     price, hi, lo, atr = (num(row.get(k)) for k in ("price", "high", "low", "average_true_range"))
-    if not (all(v and v > 0 for v in (price, hi, lo, atr)) and lo <= price <= hi and
-            price >= 8 and num(row.get("average_dollar_volume_usd"), 0) >= 20_000_000):
-        return None
+    liquidity = num(row.get("average_dollar_volume_usd"))
+    if None in (price,hi,lo,atr,liquidity):
+        return reject("Missing price range, ATR or dollar volume")
+    if min(price,hi,lo,atr)<=0 or not lo<=price<=hi or price<8 or liquidity<20_000_000:
+        return reject("Price range, ATR or dollar volume outside limits")
     sma50, sma200, rs = (num(row.get(k)) for k in ("vs_sma_50_pct", "vs_sma_200_pct", "relative_strength"))
     rvol = num(row.get("relative_volume"), 0)
     flow = num(row.get("options_net_premium_5d_pct"))
     ret = num(row.get("return_1m_pct"))
     vs_spy = ret - benchmark if ret is not None and benchmark is not None else None
     vs_sector = ret - sector_return if ret is not None and sector_return is not None else None
-    if sma50 is None or sma200 is None or rs is None or sma50 <= 0 or sma200 <= 0 or rs < 60:
-        return None
+    if None in (sma50,sma200,rs):
+        return reject("Missing trend or relative strength data")
+    if sma50 <= 0 or sma200 <= 0 or rs < 60:
+        return reject("Trend or relative strength below requirements")
     fundamental = {k: num(row.get(k)) for k in ("pe_ratio", "operating_margin_pct", "free_cash_flow_yield_pct", "return_6m_pct")}
     if mode == "Swing":
+        if num(row.get("relative_volume")) is None:
+            return reject("Missing relative volume")
         if rvol < 1.10 or not -0.1 <= (hi-price)/atr <= 0.85:
-            return None
+            return reject("Relative volume or distance from high outside limits")
         setup, stop = "Daily high breakout and hold", min(lo, hi - .85*atr)
     else:
-        if (kind not in {"stock", "adr"} or fundamental["return_6m_pct"] is None or
-                fundamental["return_6m_pct"] <= 0 or rs < 70 or
+        if (fundamental["return_6m_pct"] is None or
+                fundamental["operating_margin_pct"] is None and fundamental["free_cash_flow_yield_pct"] is None):
+            return reject("Missing six-month return or profitability data")
+        if (kind not in {"stock", "adr"} or fundamental["return_6m_pct"] <= 0 or rs < 70 or
                 not any(fundamental[k] is not None and fundamental[k] > 0 for k in ("operating_margin_pct", "free_cash_flow_yield_pct"))):
-            return None
+            return reject("Requires a stock with positive six-month return, strength and profitability")
         setup, stop = "Longer-term trend continuation", min(lo, hi - 2*atr)
     trigger = round(hi + .01, 2)
     stop = round(max(.01, stop), 2)
     risk = trigger-stop
     if risk <= 0 or risk / trigger > .15:
-        return None
+        return reject("Invalid structural risk or risk over 15%")
     score = min(100, max(0, round(rs*.60 + min(rvol, 3)*7 + (5 if (flow or 0)>0 else 0)
                                 + (5 if (vs_spy or 0)>0 else 0) + (5 if (vs_sector or 0)>0 else 0))))
     return dict(symbol=sym, name=clip(row.get("name"),80), mode=mode, kind=kind, setup=setup,
@@ -116,6 +133,19 @@ def news_for(items, symbol, start, now):
     return sorted(result,key=lambda x:x["time"],reverse=True)[:12]
 
 
+def _matches_call(match, symbol, row):
+    # Preserve exact roots for older observations. A condensed class symbol
+    # (BRKB for BRK.B) also requires broker-verified standard share terms.
+    return (match and not display_only(row) and not row.get("adjusted")
+            and row.get("type","call")=="call" and row.get("standard",True) is True
+            and row.get("multiplier",100)==100 and root_matches(match[1],symbol,row)
+            and (row.get("deliverable_symbol") in (None,symbol))
+            and (row.get("verified_root") in (None,match[1]))
+            and (match[1]==symbol or (row.get("symbol")==symbol and row.get("standard") is True
+                                       and row.get("multiplier")==100))
+            and int(match[3])>0 and row.get("strike",int(match[3])/1000)==int(match[3])/1000)
+
+
 def option_ideas(items, symbol, scan_day, trigger, mode="LEAPS"):
     """Research ranking only; actual paper fills require newer broker quotes."""
     out = []
@@ -125,13 +155,15 @@ def option_ideas(items, symbol, scan_day, trigger, mode="LEAPS"):
         m = OCC.fullmatch(code)
         expiry = day(x.get("expiry"))
         bid, ask, delta, strike = (num(x.get(k)) for k in ("bid","ask","delta","strike"))
-        if (not m or m[1]!=symbol or not expiry or expiry.strftime("%y%m%d")!=m[2] or
+        if (not _matches_call(m,symbol,x) or not expiry or expiry.strftime("%y%m%d")!=m[2] or
                 not min_dte <= (expiry-scan_day).days <= max_dte or
                 not (bid and ask and 0 < bid <= ask and min_delta <= (delta or 0) <= max_delta and strike and
-                     abs(int(m[3])/1000-strike)<.001 and num(x.get("open_interest"),0)>=50 and (ask-bid)/ask<=.15)):
+                     num(x.get("open_interest"),0)>=50 and (ask-bid)/ask<=.15)):
             continue
         out.append(dict(code=code, expiry=str(expiry), bid=bid, ask=ask, delta=delta, strike=strike, iv=num(x.get("iv")), vega=num(x.get("vega")),
                         open_interest=num(x.get("open_interest")), spread=round((ask-bid)/ask,4),
+                        **{key:x[key] for key in ("source","updated_at","received_at","symbol","standard","multiplier",
+                                                  "deliverable_symbol","verified_root") if x.get(key)},
                         breakeven=round(strike+ask,2), cost=round(100*ask+FEE,2)))
     out.sort(key=lambda x:(x["spread"],abs(x["delta"]-.72),x["expiry"],x["code"]))
     if not out:
@@ -148,10 +180,21 @@ def option_ideas(items, symbol, scan_day, trigger, mode="LEAPS"):
     return dict(call=call, spread=spread, alternatives=out[1:5])
 
 
+def _listed_source(client, name, **params):
+    """Only use native endpoints if the client still offers them."""
+    if name not in getattr(client, "endpoints", (name,)):
+        raise FeedError("BROKER REQUIRED", "Configure a supported price and options reader.")
+    return client.get(name, **params)
+
+
 def option_research(client, symbol, scan_day, trigger, mode):
-    lo,hi,dl,dh=OPTION_WINDOW[mode]
-    return option_ideas(rows(client.get("chain",symbol=symbol,type="call",min_dte=lo,max_dte=hi,
-                                      min_delta=dl,max_delta=dh,limit=500)),symbol,scan_day,trigger,mode)
+    if hasattr(client,"research_calls"):
+        items=client.research_calls(symbol,scan_day,trigger,mode)
+    else:
+        lo,hi,dl,dh=OPTION_WINDOW[mode]
+        items=rows(_listed_source(client,"chain",symbol=symbol,type="call",min_dte=lo,max_dte=hi,
+                                  min_delta=dl,max_delta=dh,limit=500))
+    return option_ideas(items,symbol,scan_day,trigger,mode)
 
 
 def completed_15m(data, start, end, now):
@@ -247,10 +290,13 @@ def data_status(fetch, *args, **kwargs):
         return result, "available"
     except FeedError as exc:
         return None, exc.status
+    except DataError:
+        return None, "DATA UNAVAILABLE"
 
 
 def weekly_trend(client, sym, scan_day):
-    snap=client.get("bars",symbol=sym,timeframe="1w",limit=28)
+    snap=(client.weekly_bars(sym,scan_day) if hasattr(client,"weekly_bars") else
+          _listed_source(client,"bars",symbol=sym,timeframe="1w",limit=28))
     if snap.meta.get("symbol",sym)!=sym:
         return None
     # Use only prior fully completed weeks; a weekly candle is labeled by its Monday.
@@ -283,6 +329,24 @@ def scan(client, now, scan_day, symbol=None):
         base=reference=rows(client.get("screener",**common))
         if not any(day(x.get("date"))==scan_day for x in base):
             raise FeedError("WAIT FOR SCAN", "Tradytics has not published this session's completed scan.")
+    # Retain the reference sample only for the original sector/benchmark calculation.
+    # Rank only the configured universe, recovering a missing name by exact symbol.
+    universe = getattr(client,"universe",()) if not symbol else ()
+    coverage = {}
+    if universe:
+        eligible = eligible_symbols("Swing",universe)
+        observed = {r["symbol"]:r for r in base if r.get("symbol") in eligible and day(r.get("date"))==scan_day}
+        for sym in eligible:
+            if sym in observed:
+                continue
+            extra,_ = data_status(lambda:rows(client.get("screener",**{**common,"symbol":sym,"limit":1})))
+            exact = [r for r in extra or [] if r.get("symbol")==sym and day(r.get("date"))==scan_day]
+            if len(exact)==1:
+                observed[sym]=exact[0]
+        if not observed:
+            raise FeedError("WAIT FOR SCAN", "No current focus symbols in the published screener.")
+        base=list(observed.values())
+        coverage=dict(universe=list(universe),universe_as_of=AS_OF,observed_symbols=list(observed),scan_blocks={})
     benchmark=None
     benchmark_row,_=data_status(lambda:rows(client.get("screener",symbol="SPY",fields="symbol,date,return_1m_pct",limit=1)))
     for x in benchmark_row or []:
@@ -303,11 +367,21 @@ def scan(client, now, scan_day, symbol=None):
             by_symbol.setdefault(item["symbol"],[]).append(dict(
                 time=at.isoformat(),side=clip(item.get("type"),12),pattern=clip(item.get("pattern") or item.get("source"),60)))
     watch=[]
+    weekly=dict(checked=0,unavailable=0,passed=0)
     for mode in ("Swing","LEAPS"):
         ranked={}
+        blocks={}
+        if universe:
+            blocks={sym: "Missing current screener row" for sym in universe if sym not in observed}
+            blocks["SPX"]="Cash index · flow only, no stock screener setup"
+            if mode=="LEAPS":
+                blocks.update(dict.fromkeys(("SPY","QQQ"),"ETF · LEAPS requires stock fundamentals"))
+            coverage["scan_blocks"][mode]=blocks
         for row in base:
+            if universe and mode=="LEAPS" and row["symbol"] in ("SPY","QQQ"):
+                continue
             peers=sectors.get(row.get("sector"),[])
-            p=candidate(row,mode,scan_day,benchmark=benchmark,sector_return=sum(peers)/len(peers) if len(peers)>=5 else None)
+            p=candidate(row,mode,scan_day,blocks=blocks,benchmark=benchmark,sector_return=sum(peers)/len(peers) if len(peers)>=5 else None)
             if p:
                 p["signals"]=by_symbol.get(p["symbol"],[])[:5]
                 p["signals_status"]=signal_status
@@ -316,11 +390,21 @@ def scan(client, now, scan_day, symbol=None):
                     p["score"]=max(0,min(100,p["score"]+max(-4,min(4,balance*2))))
                 ranked.setdefault(p["symbol"],p)
         ordered=sorted(ranked.values(),key=lambda p:(-p["score"],p["symbol"]))
+        if universe:
+            for p in ordered:
+                blocks[p["symbol"]]="Outside the five highest ranked qualifiers"
         if mode=="LEAPS":
             chosen=[]
             for p in ordered[:TOP*2]:
                 trend,_=data_status(weekly_trend,client,p["symbol"],scan_day)
+                weekly["checked"]+=1
+                if trend is None:
+                    weekly["unavailable"]+=1
+                    blocks[p["symbol"]]="Weekly trend data unavailable"
+                elif not trend:
+                    blocks[p["symbol"]]="Weekly trend did not confirm"
                 if trend:
+                    weekly["passed"]+=1
                     p["weekly_trend"]="Above rising 20-week average"
                     chosen.append(p)
                 if len(chosen)==TOP:
@@ -328,6 +412,9 @@ def scan(client, now, scan_day, symbol=None):
             watch.extend(chosen)
         else:
             watch.extend(ordered[:TOP])
+        for p in watch:
+            if p["mode"]==mode:
+                blocks.pop(p["symbol"],None)
     news_cache={}
     for p in watch:
         sym=p["symbol"]
@@ -340,7 +427,8 @@ def scan(client, now, scan_day, symbol=None):
     facts=next(({k:x.get(k) for k in ("symbol","sector","price","relative_volume","relative_strength","vs_sma_50_pct",
         "vs_sma_200_pct","return_1m_pct","return_6m_pct","pe_ratio","operating_margin_pct",
         "free_cash_flow_yield_pct","next_earnings_date")} for x in base if symbol and day(x.get("date"))==scan_day),None)
-    return dict(session=str(scan_day), created=now.isoformat(), candidates=watch, screened=len(base), research=bool(symbol),facts=facts)
+    return dict(session=str(scan_day), created=now.isoformat(), candidates=watch, screened=len(base),
+                weekly_coverage=weekly, research=bool(symbol),facts=facts,**coverage)
 
 
 def earnings_events(client, today):
@@ -463,16 +551,47 @@ def can_fill_option(q, now, after, *, max_age=30):
                 and ask>=bid>0 and (ask-bid)/ask<=.15 and (size is None or size>=1))
 
 
-def entry_quote_usable(q, now, after):
-    return bool(can_fill_option(q, now, after) and q.get("multiplier", 100) == 100
-                and not q.get("adjusted"))
+def _verified_bid(q, now, after, code=None):
+    if (not q or display_only(q) or q.get("adjusted") or q.get("multiplier", 100)!=100
+            or q.get("delay_minutes",0)!=0 or q.get("delayed") or q.get("stale")
+            or q.get("realtime") is False or q.get("source","Webull") not in ("Webull","Schwab")
+            or (code and q.get("contract",code)!=code) or num(q.get("bid"),0)<=0
+            or (q.get("ask") is not None and num(q["ask"],0)<q["bid"])):
+        return False
+    at=time_or_none(q.get("at"))
+    if not at or not after<=at<=now or (now-at).total_seconds()>30:
+        return False
+    # Both real quote readers include a receipt timestamp. Unsized or
+    # contradictory broker books must not take precedence over a valid alternate.
+    if "received_at" in q or "source" in q:
+        received=time_or_none(q.get("received_at"))
+        size=num(q.get("bid_size"),0)
+        if not received or not at<=received<=now or size<1 or not size.is_integer():
+            return False
+    return True
+
+
+def entry_quote_usable(q, now, after, code=None):
+    if not _verified_bid(q, now, after, code) or not can_fill_option(q, now, after):
+        return False
+    size=num(q.get("ask_size"),0)
+    return "received_at" not in q or (size>=1 and size.is_integer())
+
+
+def _book_evidence(q):
+    received=time_or_none(q.get("received_at"))
+    return dict(source=q.get("source","Webull") if received else None,
+                received_at=received.isoformat() if received else None,
+                bid=q["bid"], ask=q.get("ask"), bid_size=q.get("bid_size"), ask_size=q.get("ask_size"))
 
 
 def next_exit(p,candles):
     after=time_or_none(p["opened"])
     for candle in candles:
         at,_,_,_,close=candle
-        if at < after:
+        # Only the close triggers exits. A fill inside this bar is already
+        # exposed when the close occurs. A bar ending at the fill is not.
+        if at+timedelta(minutes=15) <= after:
             continue
         if close<=p["stop"] or close>=p["target"]:
             return at+timedelta(minutes=15),"Invalidated" if close<=p["stop"] else "Target"
@@ -480,12 +599,14 @@ def next_exit(p,candles):
 
 
 class Worker:
-    def __init__(self,journal,client,get,option_quotes=None,now_fn=None,*,entry_option_quotes=None):
+    def __init__(self,journal,client,get,option_quotes=None,now_fn=None,*,entry_option_quotes=None,
+                 exit_option_quotes=None):
         self.journal,self.client,self.get=journal,client,get
         self.book=Book(journal)
         self.book.start()
         self.option_quotes=option_quotes
         self.entry_option_quotes=entry_option_quotes
+        self.exit_option_quotes=exit_option_quotes
         self.now=now_fn or (lambda:datetime.now(UTC))
         self.earnings={}
         self.option_context={}
@@ -493,8 +614,11 @@ class Worker:
         self.prev=None
 
     def get_bars(self,symbol,opening,close,now):
-        snap=self.client.get("bars",symbol=symbol,timeframe="15m",
-                             **{"from":opening.isoformat(),"to":min(now,close).isoformat(),"limit":72})
+        if hasattr(self.client,"bars_15m"):
+            snap=self.client.bars_15m(symbol,opening,close,now)
+        else:
+            snap=_listed_source(self.client,"bars",symbol=symbol,timeframe="15m",
+                                **{"from":opening.isoformat(),"to":min(now,close).isoformat(),"limit":72})
         if snap.meta.get("symbol",symbol)!=symbol or (num(snap.meta.get("delay_minutes"),0)>0):
             return []
         return completed_15m(rows(snap),opening,close,now)
@@ -509,6 +633,15 @@ class Worker:
         news=news_for(incoming or [],key,scan_at,now)
         self.context[key]=now,news,status
         return news,status
+
+    def _entry_candidates(self, batch):
+        # Previously published scans remain immutable. Restrict new entries only,
+        # so existing positions outside the focus list retain exit management.
+        candidates=(batch or {}).get("candidates",[])
+        scope=getattr(self.client,"universe",())
+        if not scope:
+            return candidates
+        return [p for p in candidates if p.get("symbol") in eligible_symbols(p["mode"],scope)]
 
     def poll(self):
         now=self.now()
@@ -528,7 +661,7 @@ class Worker:
                 if not self.journal.insert(f"swing-scan:{scan_day}","DESK",SCAN,str(scan_day),now,payload):
                     payload=latest_scan(self.journal,scan_day)
             if payload and scan_day==today:
-                advisory(self.journal,self.get,payload["candidates"],now,"close")
+                advisory(self.journal,self.get,self._entry_candidates(payload),now,"close")
             return
         if now < opened+timedelta(minutes=15):
             return
@@ -538,13 +671,14 @@ class Worker:
             self.context.clear()
             self.earnings.clear()
             self.option_context.clear()
-        needed=plan_batch and now <= opened+timedelta(hours=2)
+        candidates=self._entry_candidates(plan_batch)
+        needed=bool(candidates) and now <= opened+timedelta(hours=2)
         active=self.book.items("OPEN")
         if not active and not needed:
             return
-        candles={}
-        for symbol in sorted({p["symbol"] for p in active}|({p["symbol"] for p in plan_batch["candidates"]} if needed else set())):
-            candles[symbol],_=data_status(self.get_bars,symbol,opened,closed,now)
+        candles,bar_status={},{}
+        for symbol in sorted({p["symbol"] for p in active}|({p["symbol"] for p in candidates} if needed else set())):
+            candles[symbol],bar_status[symbol]=data_status(self.get_bars,symbol,opened,closed,now)
         self.exits(active,candles,opened,now,today)
         if not needed:
             return
@@ -557,7 +691,7 @@ class Worker:
         if not scan_at:
             return
         checks=[]
-        for p in plan_batch["candidates"]:
+        for p in candidates:
             def note(result,reason,variants=("Baseline","News filtered"),**facts):
                 for variant in variants:
                     ident=f"{today}:{p['mode']}:{variant}:{p['symbol']}"
@@ -567,7 +701,9 @@ class Worker:
 
             series=candles.get(p["symbol"]) or []
             if not series:
-                note("Waiting for bars","No usable completed 15-minute candles were available.")
+                reason=bar_status.get(p["symbol"])
+                cause=f" ({reason})" if reason and reason!="available" else ""
+                note("Waiting for bars",f"No usable completed 15-minute candles were available{cause}.")
                 continue
             news,status=self.context_news(p,scan_at,now)
             meaningful,gap=material_change(p,series,news,scan_at,opened)
@@ -614,6 +750,7 @@ class Worker:
                          (variant,),confirmed_at=record["confirmed_at"],option_code=record["option_code"],
                          option_check=record["option_check"],option_entry=record["option_entry"],
                          option_opened=record["option_opened"],option_expiry=record["option_expiry"],
+                         entry_book=record["entry_book"],
                          option_strike=record["option_strike"],loss_budget_usd=record["loss_budget_usd"],
                          loss_budget_source=record["loss_budget_source"])
                 elif fill_status=="capacity":
@@ -628,7 +765,9 @@ class Worker:
 
     def fill(self,p,variant,entry,trigger_at,now,today,active,shared_quote):
         scope=p["mode"],variant,p["symbol"]
-        if any((x["mode"],x["variant"],x["symbol"])==scope and x["state"]=="OPEN" for x in active):
+        # Historical share-only experiments do not occupy option slots.
+        if any((x["mode"],x["variant"],x["symbol"])==scope and x["state"]=="OPEN"
+               and x.get("option_code") for x in active):
             return "duplicate",None
         same_track=[x for x in active if (x["mode"],x["variant"])==scope[:2]
                     and x["state"]=="OPEN" and x.get("option_code")]
@@ -643,20 +782,24 @@ class Worker:
         if not p["trigger"]<=entry[4]<=p["max_entry"]:
             return "The underlying moved outside the permitted entry range.",None
         ideas=p.get("contracts") or {}
-        if "contract_status" not in p:
-            # The previous worker saved Swing scans without contracts. Bridge that
-            # snapshot without editing history or repeatedly fetching the chain.
+        if not ideas.get("call") and p.get("contract_status") != "available":
+            # Bridge a failed/retired listing source once per confirmed setup.
+            # Keep the original frozen levels, successful empty scans and journal intact.
             key=(p["session"],p["mode"],p["symbol"])
             if key not in self.option_context:
                 self.option_context[key]=data_status(option_research,self.client,p["symbol"],today,p["trigger"],p["mode"])
-            ideas=self.option_context[key][0] or {}
+            ideas,status=self.option_context[key]
+            if status!="available":
+                return f"Call discovery unavailable ({status}).",None
+            ideas=ideas or {}
         ordered=[c for c in [ideas.get("call"),*(ideas.get("alternatives") or [])] if c and c.get("code")]
         codes=[]
         for idea in ordered:
             code=idea["code"]
             root=OCC.fullmatch(code)
             expiry=day(idea.get("expiry"))
-            if root and root[1]==p["symbol"] and expiry and expiry.strftime("%y%m%d")==root[2] and expiry>today:
+            if (_matches_call(root,p["symbol"],idea) and expiry
+                    and expiry.strftime("%y%m%d")==root[2] and expiry>today):
                 if code not in codes:
                     codes.append(code)
         if not codes:
@@ -679,9 +822,12 @@ class Worker:
         # Without a fresh, usable recommendation, retain the existing conservative
         # maximum per-position loss. Debit is the full long-call loss ceiling.
         contract_budget=min(buying_power,1000 if loss_budget is None else loss_budget)
-        valid=[(c,shared_quote[c]) for c in codes if entry_quote_usable(shared_quote[c],now,after)]
+        now=self.now()
+        if not 0 <= (now-trigger_at).total_seconds() <= 22*60 or now>=close:
+            return "The option entry window ended during the budget check.",None
+        valid=[(c,shared_quote[c]) for c in codes if entry_quote_usable(shared_quote[c],now,after,c)]
         if not valid:
-            return "The exact contract quotes did not pass freshness or spread checks.",None
+            return "No verified exact contract quote passed time, size and spread checks.",None
         selected=next(((c,q) for c,q in valid if q["ask"]*100+FEE<=contract_budget),None)
         if not selected:
             if all(q["ask"]*100+FEE>buying_power for _,q in valid):
@@ -700,6 +846,7 @@ class Worker:
                     entry_session=str(today),scan_session=p["session"],deadline=str(deadline),
                     trigger=p["trigger"],stop=p["stop"],target=p["target"],confirmed_at=trigger_at.isoformat(),
                     opened=filled_at,option_code=code,option_entry=q["ask"],option_opened=filled_at,
+                    entry_book=_book_evidence(q),
                     option_strike=int(OCC.fullmatch(code)[3])/1000,option_expiry=str(expiry),
                     option_check="The exact contract quote passed; a call was simulated.",
                     option_debit=round(q["ask"]*100+FEE,2),loss_budget_usd=1000 if loss_budget is None else loss_budget,
@@ -713,10 +860,10 @@ class Worker:
     def exits(self,active,candles,opening,now,today):
         for p in active:
             series=candles.get(p["symbol"]) or []
-            if not series:
-                continue
+            # An already confirmed exit or an elapsed deadline does not
+            # require another underlying bar before checking the exact bid.
             signal,reason=next_exit(p,series)
-            if not signal and today>=day(p["deadline"]):
+            if today>=day(p["deadline"]):
                 signal,reason=opening,"Time limit"
             pending=p.get("exit_signal_at")
             if pending:
@@ -729,11 +876,20 @@ class Worker:
             if not options_only and "share_exit" not in p and exit_bar:
                 p.update(share_exit=sim_price(exit_bar[1],False),share_closed=exit_bar[0].isoformat(),
                          share_return_pct=round((sim_price(exit_bar[1],False)/p["share_entry"]-1)*100,3))
-            if p.get("option_code") and "option_exit" not in p and self.option_quotes and (options_only or "share_exit" in p):
-                q=(data_status(self.option_quotes,[p["option_code"]])[0] or {}).get(p["option_code"])
-                if q and time_or_none(q.get("at")) and time_or_none(q["at"])>=signal and 0<=(
-                        self.now()-time_or_none(q["at"])).total_seconds()<=30 and num(q.get("bid"),0)>0:
-                    p.update(option_exit=q["bid"],option_closed=q["at"].isoformat(),
+            code=p.get("option_code")
+            if (code and "option_exit" not in p and (self.exit_option_quotes or self.option_quotes)
+                    and (options_only or "share_exit" in p)):
+                if self.exit_option_quotes:
+                    quotes,_=data_status(self.exit_option_quotes,[code],
+                                         lambda row: _verified_bid(row,self.now(),signal,code))
+                else:
+                    quotes,_=data_status(self.option_quotes,[code])
+                q=(quotes or {}).get(code)
+                checked_at=self.now()
+                if (_verified_bid(q,checked_at,signal,code) and checked_at<rth_bounds(today)[1]
+                        and time_or_none(q["at"])>=opening):
+                    p.update(option_exit=q["bid"],option_closed=time_or_none(q["at"]).isoformat(),
+                             exit_book=_book_evidence(q),
                              option_pnl=round((q["bid"]-p["option_entry"])*100-2*FEE,2),
                              option_return_pct=round(((q["bid"]*100-FEE)/(p["option_entry"]*100+FEE)-1)*100,3))
             if (options_only and "option_exit" in p) or (not options_only and "share_exit" in p

@@ -237,6 +237,29 @@ def check_filter_submit(browser, path, data):
     render(data["SPY"]["1D"])
     frame.locator("#profileReadout").wait_for(state="hidden")
     assert page.evaluate("events.length") == 1
+    # The component may request a published print ID, never an arbitrary symbol.
+    spy, qqq = data["SPY"]["5m"], data["QQQ"]["5m"]
+    render(spy)
+    frame.locator('[data-scope="focus"]').click()
+    page.wait_for_function("() => events.length === 2")
+    event = page.evaluate("events[1]")
+    assert event["action"]=="scope" and event["watch"] and event["ticker"]=="SPY"
+    target = next(r for r in qqq["prints"] if r["printX"] is not None)
+    key = target["flowId"]
+    focus = dict(spy["smartFlow"], watch=True, names=["SPY","QQQ"], ready=["SPY","QQQ"],
+                 floors={"SPY":250000,"QQQ":250000}, others=[target])
+    render(dict(spy,smartFlow=focus))
+    frame.locator(f'button[data-key="{key}"]').click()
+    page.wait_for_function("() => events.length === 3")
+    event=page.evaluate("events[2]")
+    assert event["action"]=="locate" and event["ticker"]=="SPY" and event["flowId"]==key
+    render(dict(qqq,smartFlow=dict(qqq["smartFlow"],watch=True,pin=key)))
+    frame.locator(f'button[data-key="{key}"][aria-pressed="true"]').wait_for()
+    assert frame.locator("#pin").is_visible()
+    assert frame.locator("#flowTicker").inner_text()=="QQQ"
+    render(dict(qqq,smartFlow=dict(qqq["smartFlow"],watch=True,pin="no-longer-available")))
+    frame.locator("#locateStatus").wait_for()
+    assert page.evaluate("events.length")==3
     page.close()
 
 
