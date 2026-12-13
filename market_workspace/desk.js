@@ -23,6 +23,8 @@
   const date=s=>new Date(s+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
   const paths={
     candle:'M5 3v4m0 10v4M3 7h4v10H3zM12 2v3m0 9v5M10 5h4v9h-4zM19 7v4m0 8v3M17 11h4v8h-4z',
+    histogram:'M3 13h18M5 13v6h2v-6M11 13v3h2v-3M17 13V5h2v8',
+    changes:'M4 17l6-6 4 4 6-9M14 6h6v6',
     line:'M3 4v16h18M5 15l5-6 4 3 6-8',
     expand:'M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5',
     shrink:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
@@ -43,8 +45,34 @@
     document.querySelectorAll(`[data-${key}]`).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset[key]===selected)));
   }
   const notify=msg=>set('announce',msg);
-  const chart=createChart({$,num,fmt,money,sign,icon,notify});
+  const bubbles=createBubbles({$,num,fmt,money,strike,esc,tradeKey,buttons,
+    side:()=>tapeType,redraw:()=>chart.draw(),pick:row=>selectTrade(row,true)});
+  const chart=createChart({$,num,fmt,money,sign,icon,notify,bubbles});
+  const studies=createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date});
   const embedded=window.parent!==window;
+
+  // The Streamlit iframe sizes itself to its contents. Use the available
+  // screen height, never the height we just sent to the host.
+  function fitBoard(){
+    const hosted=embedded&&!$('sampleData');
+    let height=window.innerHeight;
+    if(hosted) {
+      try { height=parent.visualViewport?.height || parent.innerHeight; }
+      catch { height=Math.min(screen.availHeight||800,900); }
+    }
+    const width=document.documentElement.clientWidth;
+    // Leave clearance for Streamlit's header and the floating phone toolbar.
+    const available=height-(hosted?(width<=680?Math.max(134,Math.min(183,height-562)):139):72);
+    const root=document.documentElement;
+    root.style.setProperty('--room',Math.round(available)+'px');
+    root.classList.toggle('short',available<680);
+    root.classList.toggle('tiny',available<530);
+  }
+  fitBoard();
+  window.addEventListener('resize',fitBoard);
+  try {
+    if(embedded)parent.visualViewport?.addEventListener('resize',fitBoard);
+  } catch { /* Cross-origin hosts use the conservative height above. */ }
   let data, identity, levels=[], ordered=[], pin, gammaView='split', tapeType='All', sort='time', reverse=true;
   let offline=null, lastLadder='',lastTape='', lastLevels='';
   const empty=message=>`<div class="empty">${esc(message)}</div>`;
@@ -117,6 +145,8 @@
     }).join('');
     set('tradingDay',`${date(d.session)}, ${d.session.slice(0,4)} · ${d.status==='OPEN'?'Regular session':'Historical session'} · ET`);
     set('levelScope',d.scope);
+    $('levelScope').title=d.scope;
+    $('chartSource').title=$('chartSource').textContent;
     set('gammaSource',`Model · $ per 1% move${h.gamma.time?' · '+h.gamma.time+' ET':''}`);
     set('tapeSource',`${money(d.premium,false,0)}+ · ${d.orderType||'All types'} · ${d.scope}`);
   }
@@ -176,7 +206,18 @@
     if(html!==lastLadder){const first=!$('strikes').querySelector('button');replaceRows('strikes',html);lastLadder=html;if(first||reset)center();}
   }
   function tradeKey(row){
-    return [row.time,row.expiry,row.strike,row.type,row.size,row.price,row.premium,row.spot,row.side,row.classification].join('/');
+    return [row.time,row.expiry,row.strike,row.type,row.size,row.price,row.premium,row.spot,row.side,row.classification,row.bubblePrice,row.bubbleBasis].join('/');
+  }
+  function selectTrade(row,fromChart=false){
+    const key=tradeKey(row);
+    const button=Array.from($('trades').children).find(b=>b.dataset.key===key);
+    if(!button)return;
+    const title=`${row.time} ET · ${strike(row.strike)} ${row.type} · ${money(row.premium)}`;
+    select({key,time:row.time,price:row.spot,detail:button.title,title:title+(num(row.spot)?'':' · time only')});
+    if(fromChart && pin){
+      const list=$('trades');
+      list.scrollTop+=button.getBoundingClientRect().top-list.getBoundingClientRect().top-(list.clientHeight-button.offsetHeight)/2;
+    }
   }
   function tape(){
     buttons('type',tapeType);
@@ -197,12 +238,13 @@
       <span class="side ${row.side==='Buy'?'up':row.side==='Sell'?'down':'muted'}">${row.side==='Unknown'?dash:esc(row.side)}</span>
       <span class="size">${fmt(row.size,0)}</span><span class="tradePrice">${fmt(row.price)}</span>
       <span class="gross" style="--pct:${row.premium*100/max}%;--tone:var(--${call?'green':'red'})">${money(row.premium)}</span></button>`;
-    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Detailed chart.');
+    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Advanced chart &amp; filters.');
     if(lastTape!==html){replaceRows('trades',html);lastTape=html;}
     set('shown',`${ordered.length} of ${data.prints.length} prints`);
   }
   function mark(){
     for(const b of document.querySelectorAll('[data-key]'))b.setAttribute('aria-pressed',!!pin&&b.dataset.key===pin.key);
+    studies.highlight(pin?.key);
     $('pin').hidden=!pin;
     $('printDetail').hidden=!pin?.time;
     set('printDetail',pin?.detail||'');
@@ -215,11 +257,16 @@
   function render(newData) {
     const key=[newData.ticker,newData.provider,newData.mode,newData.session,newData.scope,newData.premium,newData.orderType].join('|');
     const reset=key!==identity;
-    if(reset){identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
+    if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
     if(offline)buttons('symbol',data.ticker);
     stats();sources();levelsPanel();premium();ladder(reset);tape();
-    if(pin && !Array.from(document.querySelectorAll('[data-key]')).some(b=>b.dataset.key===pin.key))pin=null;
+    studies.update(data);
+    if(pin){
+      const match=Array.from(document.querySelectorAll('[data-key]')).find(b=>b.dataset.key===pin.key);
+      if(!match)pin=null;
+      else if(match.dataset.near!==undefined)pin.title=match.title;
+    }
     if(pin?.level && !levels.some(([n,v])=>n===pin.level && v===pin.price))pin=null;
     mark();chart.setData(data,reset,pin);
   }
@@ -241,24 +288,26 @@
     if(attr.symbol && offline)return render(offline[attr.symbol]);
     if(attr.period)return chart.period(+attr.period);
     if(attr.study)return chart.study(attr.study);
+    if(attr.near!==undefined){
+      const price=Number(attr.near);
+      return select({key:attr.key,price,title:b.title});
+    }
     if(attr.level!==undefined){
       const [level,price]=levels[+attr.level];
       return select({key:attr.key,level,price,title:`${level} · ${fmt(price)}`});
     }
-    if(attr.trade!==undefined){
-      const r=ordered[+attr.trade];
-      return select({key:attr.key,time:r.time,price:r.spot,detail:b.title,title:`${r.time} ET · ${strike(r.strike)} ${r.type} · ${money(r.premium)}${num(r.spot)?'':' · time only'}`});
-    }
+    if(attr.trade!==undefined)return selectTrade(ordered[+attr.trade]);
     if(attr.strike!==undefined){
       const price=data.gamma[+attr.strike].strike;
       return select({key:attr.key,price,title:`Strike · ${strike(price)}`});
     }
     if(attr.gamma){gammaView=attr.gamma;ladder(false);mark();return;}
-    if(attr.type||attr.sort) {
-      if(attr.type)tapeType=attr.type;
+    const filter=attr.type||attr.kind;
+    if(filter||attr.sort) {
+      if(filter)tapeType=filter;
       if(attr.sort){reverse=attr.sort!==sort||!reverse;sort=attr.sort;}
-      if(attr.type && pin?.time)select(null);
-      tape();$('trades').scrollTop=0;mark();return;
+      if(filter && pin?.time)select(null);
+      tape();$('trades').scrollTop=0;mark();chart.draw();return;
     }
     switch(attr.action){
       case 'focus':return focus(!$('desk').classList.contains('focus'));

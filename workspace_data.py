@@ -4,12 +4,15 @@ Never fetch a chain, refresh the tape, or infer positions from a print. Each
 panel is independently usable. Only allowlisted fields reach the browser.
 """
 
+import re
+from dataclasses import replace
+
 from cash_pair import cash_quote_feed, feed_issue
 from dealer_integrity import validate_exposure
-from desk_analytics import FIVE_MINUTES, MINUTE
+from desk_analytics import FIVE_MINUTES, MINUTE, mark_orders, share_cvd
 from instrument_universe import INDEX_SYMBOLS, OCC, root_matches
 from market_session import ET, rth_bounds, session_state
-from terminal_data import (closed_flow_rows, numeric, positive, source_stamp,
+from terminal_data import (closed_flow_rows, expiration_date, numeric, positive, source_stamp,
                            time_or_none, valid_date)
 from v3_provenance import display_only, display_plan
 
@@ -69,7 +72,7 @@ def _candles(ctx, read, opened, closed):
             duplicates.add(start)
         shares = ctx.ticker not in INDEX_SYMBOLS
         volume = numeric(row.get("volume")) if shares else None
-        bars[start] = dict(time=_clock(start, minute=True), open=o, high=h, low=l, close=c,
+        bars[start] = dict(time_utc=start, open=o, high=h, low=l, close=c,
                            volume=volume if volume is not None and volume >= 0 else None,
                            vwap=positive(row.get("vwap")) if shares else None)
     times = sorted(bars.keys() - duplicates)
@@ -119,10 +122,10 @@ def _flow(ctx, feed):
     return points, close
 
 
-def _dealer(ctx, feed):
-    if not _receipt(ctx, feed) or ctx.expiry_waiting:
+def _dealer(ctx, feed, expiry):
+    if not _receipt(ctx, feed):
         return {}, []
-    gamma, _ = validate_exposure(ctx, "gamma", ctx.expiry, feed, display=True)
+    gamma, _ = validate_exposure(ctx, "gamma", expiry, feed, display=True)
     rows = []
     for r in gamma.get("rows", []):
         if not _clean(r, ctx):
@@ -133,7 +136,84 @@ def _dealer(ctx, feed):
     return gamma, sorted(rows, key=lambda r: r["strike"])
 
 
-def _tape(ctx, prints, feed, opened, closed, floor, order_type):
+def _nearest_gamma(ctx, selected):
+    """Keep the independent nearest-expiry read separate from the selected scope."""
+    empty = dict(dte=None, expiry=None, flip=None, rows=[], time=None)
+    if not selected:
+        return empty
+    dte, expiry, feed = selected
+    if not isinstance(dte, int) or dte < 0 or expiry != expiration_date(ctx.session, dte):
+        return empty
+    gamma, strikes = _dealer(ctx, feed, expiry)
+    if not strikes:
+        return empty
+    walls = gamma.get("levels")
+    return dict(dte=dte, expiry=expiry, time=_clock(time_or_none(gamma.get("time"))),
+                flip=positive(walls.get("flip")) if isinstance(walls, dict) else None,
+                rows=[dict(strike=row["strike"], net=row["net"]) for row in strikes])
+
+
+def _delta(ctx, symbol, source, unit, rows, note, cutoff=None):
+    opened, closed = rth_bounds(ctx.session)
+    limit = min(cutoff or ctx.now, ctx.now, closed)
+    values, duplicates = {}, set()
+    for row in rows:
+        at = time_or_none(row.get("time"))
+        value = numeric(row.get("cvd"))
+        if (not at or not opened < at <= limit or at.second or at.microsecond or value is None
+                or row.get("forming") or row.get("closed") is False):
+            continue
+        if at in values:
+            duplicates.add(at)
+        values[at] = value
+    points = [dict(time=_clock(at, minute=True), value=values[at]) for at in sorted(values.keys() - duplicates)]
+    if ctx.paused:
+        points, note = [], "Feed requests paused"
+    return dict(symbol=symbol, source=source, unit=unit, points=points, note=note)
+
+
+def _share_delta(ctx, candles):
+    if ctx.ticker in INDEX_SYMBOLS:
+        return _delta(ctx, ctx.ticker, "", "", [], "No native share volume")
+    points = share_cvd(candles, ctx.session)
+    note = "Estimated from candle direction" if points else "No verified share volume"
+    return _delta(ctx, ctx.ticker, "Preview" if ctx.preview else ctx.price_provider, "shares", points, note)
+
+
+def spy_delta(ctx, candles, feed, source):
+    """The separate comparison pane can use another broker and its own clock."""
+    proxy = replace(ctx, ticker="SPY", price_provider=source)
+    minutes, _ = _candles(proxy, dict(candles=candles, bars=feed, bars_usable=True), *rth_bounds(ctx.session))
+    return _share_delta(proxy, minutes)
+
+
+def futures_delta(ctx, root, *, leg=None, feed=None, source):
+    """Use the existing Schwab sample or an aligned Webull footprint only."""
+    schwab = source == "Schwab"
+    unit = "sampled contracts" if schwab else "contracts"
+    note = "ES sample unavailable" if schwab else f"{root} footprint unavailable"
+    rows, cutoff = [], None
+    if schwab and leg and root == "ES" and re.fullmatch(r"/ES[HMUZ]\d{2}", str(leg.get("contract"))):
+        # fetch_context has already checked the sample coverage and freshness.
+        rows = leg["history"]
+        note = f"{leg['contract']} · estimated from sampled trades"
+    elif source == "Webull" and feed and feed.snapshot and root in ("ES", "MES"):
+        contract = feed.obj.get("contract")
+        fp_time = time_or_none(feed.obj.get("footprint_received_at"))
+        meta = feed.snapshot.meta
+        if (re.fullmatch(root + r"[HMUZ]\d{1,2}", str(contract)) and meta.get("symbol") == contract
+                and numeric(meta.get("delay_minutes")) == 0 and fp_time and fp_time <= ctx.now):
+            proxy = replace(ctx, ticker=contract)
+            receipt = _receipt(proxy, feed)
+            if receipt:
+                cutoff = min(fp_time, receipt)
+                rows = [row for row in feed.obj.get("points", []) if _clean(row, proxy)]
+                if any(numeric(row.get("cvd")) is not None for row in rows):
+                    note = f"{contract} · footprint"
+    return _delta(ctx, root, source, unit, rows, note, cutoff)
+
+
+def _tape(ctx, prints, feed, opened, closed, floor, order_type, candles):
     receipt = _receipt(ctx, feed)
     if not receipt or ctx.expiry_waiting:
         return [], None, None
@@ -156,12 +236,25 @@ def _tape(ctx, prints, feed, opened, closed, floor, order_type):
         checked = row.get("side_checked") is True
         side = {"Bought": "Buy", "Sold": "Sell"}.get(row.get("side_label")) if checked else None
         kind = row.get("condition") if row.get("condition") in ("spread", "complex") else row.get("kind")
+        bid, ask = positive(row.get("bid")), positive(row.get("ask"))
+        if bid and ask and bid > ask:
+            bid = ask = None
         rows.append((at, dict(time=_clock(at), strike=strike, type=right.title(), side=side or "Unknown",
                               checked=checked, premium=premium, expiry=str(expiry), price=positive(row.get("price")),
-                              size=positive(row.get("size")), spot=positive(row.get("spot")),
+                              size=positive(row.get("size")), spot=positive(row.get("spot")), bid=bid, ask=ask,
+                              bubblePrice=None, bubbleBasis=None,
                               classification=str(kind or "Other").title()[:24])))
     rows.sort(key=lambda pair: pair[0])
-    return [r for _, r in rows[-250:]], rows[-1][0] if rows else None, receipt
+    rows = rows[-250:]
+    # Match by row index so simultaneous prints retain their own contracts and
+    # prices. Only the chart may use a labeled, immediately preceding close.
+    # The original spot and time-only tape pins must stay unchanged.
+    orders = [dict(index=i, stamp=at, spot=row["spot"], premium_usd=row["premium"])
+              for i, (at, row) in enumerate(rows)]
+    for mark in mark_orders(orders, candles, len(orders)):
+        row = rows[mark["index"]][1]
+        row.update(bubblePrice=mark["spot"], bubbleBasis=mark["spot_basis"])
+    return [row for _, row in rows], rows[-1][0] if rows else None, receipt
 
 
 def _decision(ctx, read, decision):
@@ -177,16 +270,19 @@ def _decision(ctx, read, decision):
                 regime=(read.get("regime") or {}).get("label") or "Unavailable")
 
 
-def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None, order_type=None):
+def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None, order_type=None,
+                      nearest=None, delta=None, orders_enabled=True):
     """Project existing snapshots only. Candle labels mark starts, flow labels mark closes."""
     opened, closed = rth_bounds(ctx.session)
     candles, last_close = _candles(ctx, read, opened, closed)
     quote, quote_health = _quote(ctx, candles, last_close, opened, closed)
     flow, flow_close = _flow(ctx, read.get("flow"))
-    gamma, strikes = _dealer(ctx, read.get("gamma_feed"))
+    gamma, strikes = ({}, []) if ctx.expiry_waiting else _dealer(ctx, read.get("gamma_feed"), ctx.expiry)
     walls = gamma.get("levels") if isinstance(gamma.get("levels"), dict) else {}
     floor = positive(premium)
-    tape, print_at, tape_received = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type)
+    tape, print_at, tape_received = ([], None, None)
+    if orders_enabled:
+        tape, print_at, tape_received = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type, candles)
     vol = read.get("vol")
     surface = (vol.obj if _receipt(ctx, vol) and source_stamp("volatility", vol) == ctx.session else {})
     iv_rank, iv_30 = numeric(surface.get("iv_rank")), positive(surface.get("atm_iv_30d"))
@@ -219,12 +315,21 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
                        late=bool(tape_received and now - tape_received > 2 * MINUTE)),
         vol=_health(ctx, iv_rank is not None or iv_30 is not None, None,
                     "Session surface" if surface else "No verified surface"))
-    return dict(ticker=ctx.ticker, provider="Preview" if ctx.preview else ctx.price_provider,
+    if not orders_enabled:
+        health["prints"] = dict(state="Disabled", time=None, detail="Large order markers are off")
+    # Derive share CVD from the exact same validated minutes. Index comparisons
+    # arrive from the existing comparison pane with their own symbol and source.
+    if delta is None:
+        delta = _share_delta(ctx, candles)
+    for bar in candles:
+        bar["time"] = _clock(bar.pop("time_utc"), minute=True)
+    return dict(nearestGamma=_nearest_gamma(ctx, nearest), delta=delta, changes=[],
+                ticker=ctx.ticker, provider="Preview" if ctx.preview else ctx.price_provider,
                 mode="Preview" if ctx.preview else "Paused" if ctx.paused else "Live",
                 status=session_state(ctx.now)["status"], session=str(ctx.session), scope=ctx.scope,
                 time=_clock(ctx.now), opened=_clock(opened, minute=True), closed=_clock(closed, minute=True),
                 ivRank=iv_rank, iv30=iv_30, gex=numeric(gamma.get("total")),
                 flip=positive(walls.get("flip")), callWall=positive(walls.get("call_wall")),
                 putWall=positive(walls.get("put_wall")), maxPain=positive(walls.get("max_pain")),
-                levels=levels, candles=candles, gamma=strikes, flow=flow, prints=tape,
+                levels=levels, candles=candles, gamma=strikes, flow=flow, prints=tape, ordersEnabled=orders_enabled,
                 premium=floor, orderType=order_type, decision=_decision(ctx, read, decision), health=health, **quote)

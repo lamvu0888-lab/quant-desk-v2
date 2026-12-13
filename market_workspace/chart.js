@@ -1,6 +1,6 @@
 /* Session-only chart. All coordinates use minutes from the exchange open.
    Never fill an absent minute or attach an option price to the cash axis. */
-function createChart({ $, num, fmt, money, sign, icon, notify }) {
+function createChart({ $, num, fmt, money, sign, icon, notify, bubbles }) {
   const zone = $('plot'), svg = $('drawing'), pointer = $('pointer');
   const colors = {up:'#41d6ac', down:'#fc7081', grid:'#202a36', muted:'#94a6bc',
                   fast:'#6ca9ff', slow:'#f4bf63', vwap:'#b29aff'};
@@ -123,7 +123,8 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
     const left=w<500?10:15,right=w-(data.spot>=1000?81:70);
     const x=t=>left+(right-left)*(t-a)/(b-a);
     const dx=(right-left)/(b-a), px=t=>x(t+p/2);
-    const top=10,divider=Math.floor(h*.69),floor=h-26;
+    const tight=h<280;
+    const top=11,divider=Math.floor(h*(h<168 ? .58 : tight ? .62 : .68)),floor=h-(tight?19:24);
     const vol=visible.some(c=>num(c.volume)&&c.volume>0),bottom=divider-(vol?Math.floor(h*.117):11);
     const extrema=visible.flatMap(c=>[c.high,c.low]);
     const atEnd=b>=span;
@@ -146,7 +147,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
       markup.push(line(at,top,at,floor,colors.grid));
       if(at>=left-1&&at<=right) markup.push(text(Math.max(20,at),h-7,clock(t+open)));
     }
-    const count=clamp(Math.floor((bottom-top)/34),4,10);
+    const count=clamp(Math.floor((bottom-top)/(tight?26:34)),2,10);
     for(let i=0;i<=count;i++){
       const v=low+(high-low)*i/count,at=y(v);
       markup.push(line(left,at,right,at,colors.grid));
@@ -202,15 +203,18 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
       }
     }
     markup.push(line(0,divider,w,divider,'#293340'));
-    zone.querySelector('.flowLabel').style.top=(divider+5)+'px';
+    zone.querySelector('.flowLabel').style.top=(divider+(tight?2:5))+'px';
     const v=f=>settings.cumulative?f.total:f.net;
-    const max=Math.max(1,...subset.map(f=>Math.abs(v(f))));
-    const ft=divider+30;
-    const zero=ft+(floor-ft)*.5;
-    const fy=value=>zero-(zero-ft)*value/max;
-    markup.push(line(left,zero,right,zero,'#455164'),text(w-9,zero+3.5,'0',colors.muted,'end'));
+    const values=subset.map(v);
+    const max=Math.max(0,...values),min=Math.min(0,...values);
+    const ft=divider+(tight?22:28), range=max-min;
+    const fy=value=>range?ft+(floor-ft)*(max-value)/range:(ft+floor)/2;
+    const zero=fy(0);
+    markup.push(line(left,zero,right,zero,'#455164'));
     if(subset.length){
-      markup.push(text(w-9,ft+4,money(max),colors.muted,'end'),text(w-9,floor+2,money(-max),colors.muted,'end'));
+      if(floor-ft>=40 && zero-ft>14 && floor-zero>14)markup.push(text(w-9,zero+3.5,'0',colors.muted,'end'));
+      markup.push(text(w-9,ft+4,money(max),colors.muted,'end'));
+      if(floor-ft>=18 && range)markup.push(text(w-9,floor+2,money(min),colors.muted,'end'));
       for(const f of subset){
         const x0=x(Math.max(a,f.t-5)),x1=x(f.t);
         const fw=Math.max(.9,(x1-x0)*.75);
@@ -218,6 +222,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
       }
     }
     svg.innerHTML=markup.join('');
+    bubbles.draw({data,open,a,b,x,y,top,bottom,left,right,visible,period:p,active});
     $('noBars').hidden=visible.length>0;
     $('noBars').textContent=bars.length?'No completed candles in view':data.candles.length?'Waiting for a complete interval':data.health.bars.detail;
     $('noFlow').hidden=subset.length>0;
@@ -252,6 +257,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
   }
   zone.addEventListener('pointermove',e=>{
     if(!geometry)return;
+    if(!drag && e.target.closest('[data-bubble]')){hover=null;inspect();return;}
     if(drag && state.size){
       const amount=Math.round((e.clientX-drag.x)/geometry.dx);
       state.offset=clamp(drag.offset+amount,0,Math.max(0,span-state.size));hover=null;
@@ -288,7 +294,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
     if(a==='in'||a==='out')return zoom(a==='in'?.66:1.55);
     draw();
   }
-  return {setData,selection,action,
+  return {setData,selection,action,draw,
     period(p){settings.period=p;makeBars();fit();},
     study(key){settings[key]=!settings[key];draw();}};
 }
