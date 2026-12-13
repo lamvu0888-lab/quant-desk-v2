@@ -63,7 +63,7 @@ def test_lookup_permissions_empty_chain_and_unavailable_index_terms():
 
 @pytest.mark.parametrize("page",["Overview","Movement Detector","Trade Plan","Contracts","Positioning",
                                 "Forecast","Data Health","Options Flow","Volatility","Dark Pool","Signals","Learning","Scanner","Money Map","TradingView"])
-def test_switch_tickers_on_workspace(page):
+def test_switch_tickers_on_workspace(page, overview_payload):
     app=AppTest.from_file(Path(__file__).resolve().parents[1]/"terminal.py",default_timeout=25)
     app.session_state["desk_page"]=page
     app.session_state["desk_mode"]="Preview"
@@ -74,7 +74,11 @@ def test_switch_tickers_on_workspace(page):
         app.button(key="FormSubmitter:command_symbol-Open").click().run()
         assert not app.exception and app.session_state["desk_ticker"]==ticker_symbol(symbol)
         assert app.session_state["desk_page"]==page and app.query_params["ticker"]==symbol
-        assert any(f'class="qd-ticker">{symbol}</span>' in el.value for el in app.markdown)
+        if page == "Overview":
+            board = overview_payload(app)
+            assert board["ticker"] == symbol and board["mode"] == "Preview"
+        else:
+            assert any(f'class="qd-ticker">{symbol}</span>' in el.value for el in app.markdown)
         assert all(item.value != "LIVE WORKSPACE" for item in app.caption)
 
 

@@ -151,7 +151,7 @@ def test_movement_navigation_and_spx_selection(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     path = Path(__file__).resolve().parents[1] / "terminal.py"
     app = AppTest.from_file(str(path), default_timeout=30).run()
-    app.button(key="overview_open_movement").click().run()
+    app.selectbox(key="desk_page").set_value("Movement Detector").run()
     assert app.session_state["desk_page"] == "Movement Detector"
     assert "Movement Intelligence" in app.selectbox(key="desk_page").options
     assert not any("V2 confirmation details" in item.label for item in app.expander)

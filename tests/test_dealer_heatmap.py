@@ -60,7 +60,7 @@ def test_gaps_zero_totals_and_two_sided_markers():
     assert read_column(replace(ctx, paused=True), "gamma", ctx.expiry, ctx.exposure()).issue == "Paused"
 
 
-def test_dashboard_heatmap_and_price_markers(monkeypatch, overview_spec):
+def test_dashboard_heatmap_and_price_markers(monkeypatch, overview_spec, chart_change):
     for name in ("TRADYTICS_API_KEY", "WEBULL_APP_KEY", "WEBULL_APP_SECRET", "DEFAULT_TICKER"):
         monkeypatch.delenv(name, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=40).run()
@@ -70,7 +70,7 @@ def test_dashboard_heatmap_and_price_markers(monkeypatch, overview_spec):
         return any("Amplifier" in a["text"] or "Brake" in a["text"]
                    for a in overview_spec(app)["layout"]["annotations"])
     assert has_marker()
-    app.toggle(key="price_gamma_markers").set_value(False).run()
+    chart_change(app, price_gamma_markers=False)
     assert not has_marker()
     app.selectbox(key="desk_page").set_value("Positioning").run()
     app.segmented_control(key="positioning_view").set_value("Heat map").run()

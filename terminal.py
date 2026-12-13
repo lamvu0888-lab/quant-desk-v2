@@ -17,10 +17,10 @@ from data_utils import DataError
 from market_session import active_session, session_state
 from settings import ROOT, Settings
 from schwab_feed import feed_store as make_schwab_store
-from terminal_data import et_time, expiration_date, first_listed_dte, listed_dtes, numeric, quote_row, status, ticker_symbol
+from terminal_data import et_time, expiration_date, first_listed_dte, listed_dtes, status, ticker_symbol
 from terminal_demo import DEMO_AT, DemoStore
 from terminal_learn import learn_page
-from terminal_style import STYLE, amount, esc, signed_pct, tag
+from terminal_style import STYLE, amount, esc, tag
 from terminal_views import Desk, PAGES, route_price
 from tradytics_feed import Feed, FeedError, FeedStore, TradyticsClient
 from discord_monitor import send_test as send_discord_test
@@ -253,20 +253,6 @@ def symbol_bar(ctx, *, show_scope=True):
                 unsafe_allow_html=True)
 
 
-def market_strip(ctx):
-    index_feed = ctx.get("indices")
-    if not index_feed.rows:
-        return
-    st.caption("Demo index tape" if ctx.preview else "Index tape · Tradytics" + (" · cached" if index_feed.error else ""))
-    with st.container(horizontal=True, gap="small"):
-        for name in ("SPX", "NDX", "RUT", "VIX"):
-            quote = quote_row(index_feed, name)
-            if quote:
-                label = f"{name}   {amount(quote.get('price'))}   {signed_pct(numeric(quote.get('change_pct')))}"
-                st.button(label, key="index_tape_"+name, on_click=choose_ticker, args=(name,),
-                          help=et_time(quote.get("time") or quote.get("price_at")))
-
-
 def main():
     st.set_page_config(page_title="Quant Desk | Options Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="auto")
     st.markdown(STYLE, unsafe_allow_html=True)
@@ -422,10 +408,6 @@ def main():
         if page != "Overview":
             symbol_bar(ctx, show_scope=page != "Contracts")
         PAGES[page](ctx)
-        if page == "Overview":
-            with st.expander("Quote details and index tape", key="overview_quote_detail"):
-                symbol_bar(ctx)
-                market_strip(ctx)
 
     workspace()
 

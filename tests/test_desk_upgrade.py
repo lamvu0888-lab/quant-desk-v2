@@ -1,4 +1,3 @@
-import json
 from datetime import timedelta
 from pathlib import Path
 
@@ -113,7 +112,7 @@ def test_pine_export_is_ticker_bound_and_forward_from_snapshot():
     assert "extend=extend.right" in script and "apiKey" not in script
 
 
-def test_upgrade_preview_pages_expiry_and_exports(monkeypatch):
+def test_upgrade_preview_pages_expiry_and_exports(monkeypatch, overview_payload):
     import dotenv
 
     monkeypatch.setattr(dotenv, "dotenv_values", lambda *args, **kwargs: {})
@@ -121,20 +120,19 @@ def test_upgrade_preview_pages_expiry_and_exports(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=30).run()
     assert not app.exception
-    assert any("Volatility regime" in value.value and "Waiting for bars" not in value.value for value in app.markdown)
-    assert app.get("component_instance")
-    assert any("overview_flow_spark" in p.proto.id for p in app.get("plotly_chart"))
-    assert any("Gamma flip" in value.value for value in app.markdown)
-    app.session_state["overview_market_detail"] = True
-    app.run()
-    board = next(p.proto for p in app.get("component_instance") if p.proto.component_name.endswith(".market_board"))
-    payload = json.loads(board.json_args)["data"]
+    payload = overview_payload(app)
+    assert payload["decision"]["regime"] not in ("", "Waiting for bars", "Unavailable")
+    assert payload["flow"] and all(isinstance(row["net"], (int, float)) for row in payload["flow"])
+    assert payload["flip"] is not None
     assert payload["nearestGamma"]["dte"] == 0 and payload["gammaFigure"]["data"]
     app.selectbox(key="desk_expiry_mode").set_value("Listed expiration").run()
     assert len(app.selectbox(key="desk_listed_SPY").options) == 5
-    app.selectbox(key="desk_listed_SPY").set_value(DemoStore("SPY").expiries[1]).run()
+    expiry = DemoStore("SPY").expiries[1]
+    app.selectbox(key="desk_listed_SPY").set_value(expiry).run()
     assert not app.exception
-    assert any("3 DTE" in value.value for value in app.markdown)
+    selected = overview_payload(app)
+    assert selected["scope"] == f"3 DTE · {expiry}"
+    assert selected["nearestGamma"]["dte"] == 0
     for page in ("Money Map", "Trade Plan", "Scanner", "TradingView", "Options Flow"):
         if page == "Trade Plan":
             app.selectbox(key="desk_page").set_value(page).run()

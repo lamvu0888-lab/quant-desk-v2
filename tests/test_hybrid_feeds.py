@@ -279,7 +279,7 @@ def test_dashboard_webull_marker_moves_between_completed_candles():
         assert all(trace.name != "Webull quote" for fig in charts(feeds, at, paused) for trace in fig.data)
 
 
-def test_live_dashboard_reads_webull_quote_and_renders_movement_detector(monkeypatch):
+def test_live_dashboard_reads_webull_quote_and_renders_movement_detector(monkeypatch, overview_payload):
     import terminal
 
     demo = DemoStore("SPY")
@@ -306,13 +306,15 @@ def test_live_dashboard_reads_webull_quote_and_renders_movement_detector(monkeyp
     app.session_state["desk_expiry_mode"] = "All DTE"
     app.run()
     assert not app.exception and app.session_state["desk_mode"] == "Live"
-    assert any(f"Webull last trade {candles[-1]['close']:,.2f}" in row.value and "polling target 2s" in row.value
-               for row in app.caption)
+    board = overview_payload(app)
+    assert board["provider"] == "Webull" and board["spot"] == candles[-1]["close"]
+    assert any(f"Webull last trade {candles[-1]['close']:,.2f}" in note and "polling target 2s" in note
+               for note in board["chartControls"]["notes"])
 
     current[0] += timedelta(seconds=2)
     spot = candles[-1]["close"] + .35
     prices["quote"] = snapshot({"last_price": spot, "price_time_utc": current[0].isoformat()}, current[0])
-    app.button(key="overview_open_movement").click().run()
+    app.selectbox(key="desk_page").set_value("Movement Detector").run()
     assert not app.exception and not app.number_input
     banner = next(row.value for row in app.markdown if '<div class="qd-symbol-bar">' in row.value)
     assert f"Webull · {spot:,.2f}" in banner and "FRESH QUOTE" in banner

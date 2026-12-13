@@ -274,15 +274,17 @@ def test_worker_transitions_settlement_and_duplicate_suppression(tmp_path, monke
     assert not process_scan(journal, ctx, closed)[0]
 
 
-def test_all_workspace_pages_and_v25_probability_run(monkeypatch):
+def test_all_workspace_pages_and_v25_probability_run(monkeypatch, overview_payload):
     monkeypatch.setattr("dotenv.dotenv_values", lambda *args, **kwargs: {})
     for env in ("TRADYTICS_API_KEY", "WEBULL_APP_KEY", "WEBULL_APP_SECRET", "DEFAULT_TICKER", "DISCORD_WEBHOOK_URL",
                 "MONITOR_JOURNAL_DSN", "MONITOR_GITHUB_TOKEN"):
         monkeypatch.delenv(env, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=30).run()
     assert not app.exception
-    assert any('class="qd-command"' in m.value and "Volatility regime" in m.value for m in app.markdown)
-    assert app.button(key="overview_open_plan") and app.button(key="overview_open_movement")
+    decision = overview_payload(app)["decision"]
+    assert decision["status"] and decision["setup"] and decision["reason"] and decision["regime"]
+    assert {"Trade Plan", "Movement Intelligence"}.issubset(app.selectbox(key="desk_page").options)
+    assert not any(b.key in ("overview_open_plan", "overview_open_movement") for b in app.button)
     assert app.button(key="discord_test_button").disabled
     from terminal import PRIMARY_PAGES
     for value in PAGES_LABEL:

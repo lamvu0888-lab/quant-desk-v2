@@ -1,6 +1,6 @@
 # SPX futures CVD
 
-The SPX index has no executed share volume. During cash regular hours, a configured Schwab feed can request ES and MES together with its existing market-data credentials. Market Overview → Market internals → Cumulative volume delta shows the active series, sampled signed volume and coverage. Movement Intelligence, the shared Trade Plan and qualified notification payload receive the same shadow reading. The desk continues to qualify trades using its existing tested inputs.
+The SPX index has no executed share volume. During cash regular hours, a configured Schwab feed can request ES and MES together with its existing market-data credentials. On Market Overview, open **Price & large orders → Volume comparison** to select a proxy. The **Volume delta** panel shows the selected series. Movement Intelligence, the shared Trade Plan and qualified notification payload receive the same shadow reading. The desk continues to qualify trades using its existing tested inputs.
 
 ## What the provider supplies
 

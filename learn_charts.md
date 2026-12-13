@@ -6,15 +6,15 @@ Start with the 5-minute EMA trend, then compare the 1-minute and 3-minute readin
 
 Use **Price chart style** to switch between candles, hollow up candles, OHLC bars, the closing-price line, and Heikin-Ashi. Heikin-Ashi smooths the candle body. Exact trigger prices come from the underlying.
 
-Under **Price chart filters**, add only the study that answers your question. **Opening range** draws the high and low once the first 15 regular-session minutes have closed. **Highest-volume anchored VWAP** tracks an estimated average price paid since the largest completed volume minute so far. A larger volume minute resets the anchor going forward. Cash SPX does not have share volume. **Confirmed swing levels** mark a local high or low after two completed bars on either side establish it. The level first appears when the second confirming candle closes. **Bollinger bands** show two population standard deviations around a 20-close moving average.
+Tap the arrow next to **Price & large orders** to open **Price chart filters**. Choose a study under **Price overlays** and tap **Apply**. **Opening range** draws the high and low once the first 15 regular-session minutes have closed. **Highest-volume anchored VWAP** tracks an estimated average price paid since the largest completed volume minute so far. A larger volume minute resets the anchor going forward. Cash SPX does not have share volume. **Confirmed swing levels** mark a local high or low after two completed bars on either side establish it. The level first appears when the second confirming candle closes. **Bollinger bands** show two population standard deviations around a 20-close moving average.
 
 Use the **Momentum pane** for **RSI**, which compares the size of recent gains and losses, or **MACD**, which shows the separation of two moving averages alongside its signal line. All three price-derived studies use the chart’s selected timeframe. Indicator readings start once enough completed bars are available.
 
 ### Market overview and Entry Command Center
 
-**What you see.** The index tape shows the latest reported index levels and changes. The command center shows the selected ticker, expiration scope, session state, price source, evidence score, price alignment, flow and the reason for the current status.
+**What you see.** The top row shows the selected ticker, price, net premium, net gamma and IV rank. Open the setup line for the score and the reason for the current status. Check **Data sources** for coverage and timestamps.
 
-**Look for.** Start with the source clocks and session state. Check whether 5-minute direction agrees with the 3-minute structure and 1-minute timing. Read the first block under Evidence and entry conditions before opening Trade Plan. Check whether the latest price and flow closes describe the same period.
+**Look for.** Start with the source clocks and session state. Check whether 5-minute direction agrees with the 3-minute structure and 1-minute timing. Use the sidebar to open Trade Plan for entry conditions. Check whether the latest price and flow closes describe the same period.
 
 **Example.** A rising 1-minute reading inside a neutral 5-minute range is a reason to watch the range high. If the next opposing level leaves little room above the trigger, the plan can still show AVOID. The evidence score summarizes rule agreement and carries no probability units.
 
@@ -128,7 +128,7 @@ A trigger or invalidation refers to the underlying price. A projected movement b
 
 **Example.** With spot at 701.54, a brake at 702 and an amplifier at 700 describe two different places to watch. A rally toward 702 could lose momentum. A move through 700 could gain speed if price and flow confirm. These are modeled exposures. The table below the map shows each column’s observation time and totals for all available strikes on each side of spot.
 
-**On the candles.** Open Overview → Price chart filters → Gamma brake / amplifier. The labels use the sidebar expiration and appear when the strike fits the intraday chart. Switch to Vanna in the heat map to inspect modeled delta sensitivity per IV point.
+**On the candles.** In Overview, open **Price & large orders**, select **Gamma brake / amplifier** and tap **Apply**. The labels use the sidebar expiration and appear when the strike fits the intraday chart. Switch to Vanna in the heat map to inspect modeled delta sensitivity per IV point.
 
 ### Hedge-pressure heatmap and scenario table
 
