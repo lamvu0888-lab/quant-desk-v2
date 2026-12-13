@@ -222,7 +222,7 @@ def test_missing_bars_and_normal_first_minute():
     assert price_source("SPX", "Auto", True, False) == "Webull"
 
 
-def test_rendered_dashboard_and_worker_share_selected_source(monkeypatch):
+def test_rendered_dashboard_and_worker_share_selected_source(monkeypatch, overview_payload):
     import terminal
     demo = DemoStore("SPX")
     demo.client = SimpleNamespace(budget=lambda: {"calls_last_minute": 0, "local_limit": 45, "cooldown_seconds": 0})
@@ -245,7 +245,7 @@ def test_rendered_dashboard_and_worker_share_selected_source(monkeypatch):
     app.run()
     assert not app.exception
     assert "Schwab" in app.selectbox(key="desk_price_provider").options
-    assert any("Schwab reported price 7,012.50" in caption.value for caption in app.caption)
+    assert any("Schwab reported price 7,012.50" in note for note in overview_payload(app)["chartControls"]["notes"])
     app.selectbox(key="desk_page").set_value("Data Health").run()
     assert not app.exception
     assert any("Schwab $SPX candles" in caption.value for caption in app.caption)

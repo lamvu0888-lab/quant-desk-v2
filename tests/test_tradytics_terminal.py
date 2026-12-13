@@ -183,26 +183,27 @@ def test_three_minute_flow_omits_incomplete_bins():
     assert buckets[-1]["net_premium_usd"] == 3000
 
 
-def test_overview_price_chart_owns_ema_overlays(monkeypatch, overview_spec):
+def test_overview_price_chart_owns_ema_overlays(monkeypatch, overview_payload, chart_change):
     for name in ("TRADYTICS_API_KEY", "WEBULL_APP_KEY", "WEBULL_APP_SECRET", "DEFAULT_TICKER"):
         monkeypatch.delenv(name, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=30).run()
 
     def chart_spec():
-        return overview_spec(app)
+        return overview_payload(app)["priceFigure"]
 
-    assert not app.toggle(key="price_ema").value
+    assert overview_payload(app)["chartControls"]["values"]["price_ema"] is False
     assert all(not trace["name"].startswith("EMA ") for trace in chart_spec()["data"])
-    app.toggle(key="price_ema").set_value(True).run()
+    chart_change(app, price_ema=True)
     for timeframe in ("1m", "3m", "5m"):
-        app.segmented_control(key="overview_timeframe").set_value(timeframe).run()
-        assert not app.exception
+        chart_change(app, interval=timeframe)
+        assert not app.exception and overview_payload(app)["interval"] == timeframe
         assert {"EMA 9", "EMA 21", "SPY"} <= {trace["name"] for trace in chart_spec()["data"]}
     assert all("overview_integrated_chart" not in item.proto.id for item in app.get("plotly_chart"))
-    app.toggle(key="price_ema").set_value(False).run()
+    chart_change(app, price_ema=False)
     assert all(not trace["name"].startswith("EMA ") for trace in chart_spec()["data"])
     app.button(key="watch_SPX").click().run()
     assert "Volume" not in {trace["name"] for trace in chart_spec()["data"]}
-    assert app.selectbox(key="cvd_proxy_SPX").value == "ES · Charles Schwab"
-    assert {"SPY", "ES · Webull", "MES · Webull"} <= set(app.selectbox(key="cvd_proxy_SPX").options)
+    controls = overview_payload(app)["chartControls"]
+    assert controls["values"]["proxy"] == "ES · Charles Schwab"
+    assert controls["choices"]["proxy"] == ["ES · Charles Schwab", "SPY", "ES", "MES", "Off"]
     assert not app.exception

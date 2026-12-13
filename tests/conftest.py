@@ -19,11 +19,36 @@ def candles():
 
 
 @pytest.fixture
-def overview_spec():
+def overview_payload():
     import json
 
-    def figure(app):
+    def payload(app):
         component = next(node.proto for node in app.get("component_instance")
                          if node.proto.component_name.endswith(".market_board"))
-        return json.loads(component.json_args)["data"]["priceFigure"]
-    return figure
+        return json.loads(component.json_args)["data"]
+    return payload
+
+
+@pytest.fixture
+def overview_spec(overview_payload):
+    return lambda app: overview_payload(app)["priceFigure"]
+
+
+@pytest.fixture
+def chart_change(overview_payload):
+    from market_board import apply_chart_change
+
+    def change(app, interval=None, **filters):
+        data = overview_payload(app)
+        event = dict(ticker=data["ticker"], interval=interval or data["interval"])
+        if filters:
+            event["filters"] = filters
+        state = {"desk_ticker": data["ticker"], "overview_timeframe": data["interval"]}
+        apply_chart_change(state, event)
+        for key, value in state.items():
+            if key != "desk_ticker":
+                app.session_state[key] = value
+        app.run()
+        assert not app.exception
+        return overview_payload(app)
+    return change

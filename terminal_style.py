@@ -233,19 +233,22 @@ def panel_header(title, topic, key, detail=None):
         explanation(topic, f"guide_{key}")
 
 
-def chart_quote_caption(ctx):
+def chart_quote_text(ctx):
     quote = ctx.chart_quote
     if quote:
         pace = (f" · polling target {ctx.webull_store.quote_poll_seconds}s"
                 if ctx.price_provider == "Webull" and ctx.webull_store else "")
-        st.caption(f"{quote['source']} {quote['basis'].lower()} {amount(quote['price'])} · "
-                   f"{et_time(quote['at'])}{pace}.")
-    elif ctx.paused:
-        st.caption("Price updates are paused.")
-    elif session_state(ctx.now)["status"] != "OPEN":
-        st.caption("Regular session closed. Price charts show completed candles.")
-    else:
-        st.caption(f"Waiting for a fresh {ctx.price_provider} price. The chart uses the available completed candles.")
+        return (f"{quote['source']} {quote['basis'].lower()} {amount(quote['price'])} · "
+                f"{et_time(quote['at'])}{pace}.")
+    if ctx.paused:
+        return "Price updates are paused."
+    if session_state(ctx.now)["status"] != "OPEN":
+        return "Regular session closed. Price charts show completed candles."
+    return f"Waiting for a fresh {ctx.price_provider} price. The chart uses the available completed candles."
+
+
+def chart_quote_caption(ctx):
+    st.caption(chart_quote_text(ctx))
 
 
 def feed_stamp(name, feed, ctx, *, source=None):

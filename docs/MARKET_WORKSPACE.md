@@ -1,13 +1,13 @@
 # Market Overview
 
-The first screen combines **Price & large orders**, **0DTE gamma**, key levels, volume delta and session changes. The layout uses a wide chart with smaller panels alongside it on desktop. On phones, the chart runs across the screen and the other panels sit in two columns. Scroll for the full tables and expanded studies. Each study can be collapsed independently. Switch symbols with the sidebar or the ticker field. Times are Eastern. Use **Preview** to explore with synthetic data.
+The first screen combines **Price & large orders**, **0DTE gamma**, key levels, volume delta and session changes. The layout uses a wide chart with smaller panels alongside it on desktop. On phones, the chart runs across the screen and the other panels sit in two columns. Scroll for the tables and **Data sources**. Open **Trade Plan** or **Movement Intelligence** from the sidebar. Switch symbols with the sidebar or the ticker field. Times are Eastern. Use **Preview** to explore with synthetic data.
 
 ## Read the chart
 
 - The default chart is **5m**. Use **1m**, **3m**, **5m**, **15m**, **1h** or **1D** in the chart header. Intraday candles require completed minutes. Daily bars use daily history and leave intraday orders in the table.
-- Open **Price chart filters** below the board to customize price style, levels, VWAP, indicators and large orders. EMA 9 and EMA 21 are off by default. Chart settings have no effect on the EMA strategy. Cash SPX has no native share volume. Open **Volume delta** for proxy analysis.
+- Tap **Price & large orders** or its arrow to open **Price chart filters**. Set the chart style, levels, VWAP, indicators and order filters, then select **Apply**. Closing the menu discards unsaved edits. **Reset defaults** lets you review the defaults before applying them. Expand **Chart sources & download** for data notes and a candle CSV. EMA 9 and EMA 21 are off by default. Chart settings have no effect on the EMA strategy. Cash SPX has no native share volume. Use **Volume comparison** in the same menu to choose the SPX proxy.
 - Tap or hover over candles to inspect prices. Use **+** or **−** to zoom, drag to pan and press **Home** to reset. **Follow latest** returns to the most recent candle. **Legend** controls visible series. The corner icon expands the chart. **Escape** restores the panels and clears the selection.
-- Five-minute flow appears in **Session changes**. Open **Options flow** below the board for cumulative flow and momentum.
+- Five-minute flow appears in **Session changes**. Open **Research tools → Flow & Bubbles** in the sidebar for cumulative flow and momentum.
 
 ## Read trade bubbles
 
@@ -20,7 +20,7 @@ The first screen combines **Price & large orders**, **0DTE gamma**, key levels, 
 
 - **0DTE gamma** shows the same-day net GEX model around spot for the displayed session. When only a later model is available, the panel shows its date and actual DTE with **0DTE unavailable**. With no verified expiry the panel stays empty. Gold marks its flip and white marks the underlying when those values fall in the plotted range. Tap a bar for its net exposure and strike. **Key levels** and the **Gamma ladder** follow the expiration scope shown on the board, which can differ from the nearest expiry.
 - **Volume delta** shows estimated cumulative signed share volume from completed candle directions on SPY and QQQ. For SPX the panel identifies the chosen comparison symbol. ES and MES data depend on the selected provider and available evidence. A gap breaks the line. The last value and time belong to the comparison series.
-- **Session changes** measures percentage changes from the regular open and from five and fifteen minutes earlier using completed closes. Lookback windows with missing minutes stay blank. The flow row is the latest completed five-minute net premium. Recent changes between observations appear here and in full below the board.
+- **Session changes** measures percentage changes from the regular open and from five and fifteen minutes earlier using completed closes. Lookback windows with missing minutes stay blank. The flow row is the latest completed five-minute net premium. Recent changes between observations appear here.
 
 ## Connect levels and trades
 
@@ -34,7 +34,7 @@ Select a trade to see its details and mark its time. The gold price pin requires
 
 The setup line summarizes the current dashboard decision. Open it for the score and context. **Data sources** shows panel status, coverage and timestamps. The time of a large trade can precede the receipt of a fresh tape by many minutes. Delayed sources get a separate warning. Unavailable figures stay blank. After close, the last available completed bar can supply the labeled regular-session reference.
 
-Zoom, chart selection and quick filters run locally. Interval changes use the Streamlit timeframe control to rebuild the chart. The **Price chart filters** section starts collapsed. **Gamma & levels** shows the expiry details and dealer levels. No chart control sends trading instructions or changes strategy rules.
+Zoom, chart selection and quick filters run locally. The chart header has one interval selector. Changing the interval or applying filters rebuilds the chart. The filter menu starts closed. No chart control sends trading instructions or changes strategy rules.
 
 ## Verification and rollback
 
@@ -45,4 +45,4 @@ python -m pytest -q tests/test_workspace_data.py tests/test_market_board.py test
 PYTHONPATH=. python tests/market_board_browser.py
 ```
 
-Revert the price and gamma layout commit to restore the separate detailed charts. No service configuration, database migration or worker changes are required.
+Revert the chart filter change to restore the separate controls and lower sections. No service configuration, database migration or worker changes are required.

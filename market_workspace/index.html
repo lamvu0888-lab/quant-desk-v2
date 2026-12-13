@@ -6,6 +6,7 @@
 <title>Quant Desk · Market overview</title>
 <link rel="stylesheet" href="desk.css">
 <link rel="stylesheet" href="gamma.css">
+<link rel="stylesheet" href="filters.css">
 </head>
 <body>
 <main id="desk">
@@ -37,18 +38,64 @@
   <div class="upper">
     <section class="card primary">
       <div class="bar chartbar">
-        <h2><i data-icon="candle"></i>Price &amp; large orders</h2>
+        <h2><button id="filterToggle" aria-expanded="false" aria-controls="priceFilters" title="Price chart filters">
+          <i data-icon="candle"></i>Price &amp; large orders<i data-icon="down"></i><span class="sr"> · Price chart filters</span>
+        </button></h2>
         <div class="grow"></div>
         <div class="bubbleControls">
           <button id="bubbleToggle" aria-pressed="true" aria-controls="chart" title="Toggle large option trades">
             <svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="8" r="5" fill="var(--green)"/><circle cx="13" cy="5" r="3.5" stroke="var(--red)" stroke-width="1.5" fill="var(--surface)"/></svg>
-            Bubbles <span id="bubbleCount"></span>
+            <span class="bubbleText">Bubbles</span> <span id="bubbleCount"></span>
           </button>
           <button id="bubbleSettings" aria-label="Bubble settings and legend" aria-expanded="false" aria-controls="bubbleMenu"><i data-icon="down"></i></button>
         </div>
         <button data-action="legend" aria-expanded="false" aria-controls="legendMenu" title="Legend" aria-label="Legend"><i data-icon="layers"></i><span>Legend</span></button>
         <button class="icon" data-action="focus" title="Expand chart" aria-label="Expand chart" aria-pressed="false"><i data-icon="expand"></i></button>
       </div>
+      <form id="priceFilters" aria-label="Price chart filters" hidden>
+        <div class="filterHead">
+          <strong>Price chart filters</strong><span id="filterContext"></span><div class="grow"></div>
+          <button type="button" class="icon" id="closeFilters" aria-label="Close chart filters"><i data-icon="close"></i></button>
+        </div>
+        <div class="filterBody">
+          <fieldset id="filterFields">
+            <div class="filterRow">
+              <label class="switch"><input type="checkbox" name="price_show_orders">Large order markers</label>
+              <label class="switch" data-intraday><input type="checkbox" name="price_order_labels">Strike &amp; premium labels</label>
+            </div>
+            <div class="filterRow">
+              <label>Minimum premium ($)<input type="number" inputmode="numeric" name="premium" required></label>
+              <label>Show contracts<select name="price_order_type"></select></label>
+            </div>
+            <div class="filterRow">
+              <label>Price chart style<select name="chart_price_style"></select></label>
+              <label>Momentum pane<select name="chart_oscillator"></select></label>
+            </div>
+            <label id="proxyField" hidden>Volume comparison<select name="proxy"></select></label>
+            <div class="filterRow filterLines">
+              <label class="switch" data-intraday><input type="checkbox" name="overview_overlays">Levels &amp; VWAP</label>
+              <label class="switch" data-intraday><input type="checkbox" name="price_more_levels">Show more levels</label>
+              <label class="switch" data-intraday><input type="checkbox" name="price_gamma_markers">Gamma brake / amplifier</label>
+              <label class="switch" data-intraday><input type="checkbox" name="price_kli_zones">Key Level Intelligence</label>
+              <label class="switch"><input type="checkbox" name="price_ema">EMA 9 and 21</label>
+            </div>
+            <details id="studyPicker">
+              <summary>Price overlays<span id="studyCount"></span></summary>
+              <div id="studyList"></div>
+            </details>
+          </fieldset>
+          <details id="filterSources">
+            <summary>Chart sources &amp; download</summary>
+            <div id="filterNotes"></div>
+            <button type="button" id="filterCsv">Download candles CSV</button>
+          </details>
+        </div>
+        <div class="filterActions">
+          <span id="readOnlyHint" hidden>Open in Streamlit to edit filters.</span>
+          <button type="button" id="resetFilters">Reset defaults</button>
+          <button type="submit" id="applyFilters">Apply</button>
+        </div>
+      </form>
       <div class="chartTools">
         <div id="periods" class="seg" role="group" aria-label="Candle interval">
           <button data-period="1m">1m</button><button data-period="3m">3m</button><button data-period="5m">5m</button>
@@ -151,5 +198,6 @@
 <script src="bubbles.js"></script>
 <script src="chart.js"></script>
 <script src="studies.js"></script>
+<script src="filters.js"></script>
 <script src="desk.js"></script>
 </body></html>

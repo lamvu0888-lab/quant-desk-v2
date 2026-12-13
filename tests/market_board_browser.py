@@ -21,9 +21,8 @@ def demo():
             app.button(key="watch_" + ticker).click().run()
         snapshots[ticker] = {}
         for interval in INTERVALS:
-            widget = app.segmented_control(key="overview_timeframe")
-            if widget.value != interval:
-                widget.set_value(interval).run()
+            app.session_state["overview_timeframe"] = interval
+            app.run()
             assert not app.exception, app.exception
             (board,) = (n.proto for n in app.get("component_instance")
                         if n.proto.component_name.endswith(".market_board"))
@@ -72,6 +71,17 @@ def smoke(page, url):
                     return bounds.width > 0 && bounds.height > 0 && bounds.top >= 0 &&
                         bounds.bottom <= innerHeight && bounds.left >= 0 && bounds.right <= innerWidth;
                 })"""), (width, height, ticker)
+            toggle, menu = page.locator("#filterToggle"), page.locator("#priceFilters")
+            assert menu.is_hidden() and toggle.get_attribute("aria-expanded") == "false"
+            toggle.click()
+            assert menu.is_visible() and toggle.get_attribute("aria-expanded") == "true"
+            assert page.locator("#proxyField").is_visible() == (ticker == "SPX")
+            assert page.locator("#filterContext").inner_text() == f"{ticker} · 5m · ET"
+            assert page.locator("input[name=premium]").input_value() == ("500000" if ticker == "SPX" else "250000")
+            assert page.evaluate("""[...document.querySelectorAll('#priceFilters,.filterBody,.filterRow,.chartbar')]
+                .every(e => e.scrollWidth <= e.clientWidth + 1)"""), (ticker, width)
+            page.keyboard.press("Escape")
+            assert menu.is_hidden()
             assert page.locator('#nearTitle').inner_text() == "0DTE gamma"
             assert page.locator('#nearPlot .main-svg').first.is_visible()
             assert page.locator('#nearChart [data-near]').count() > 0
@@ -156,16 +166,69 @@ def smoke(page, url):
     assert not errors, errors
 
 
+def check_filter_submit(browser, path, data):
+    """Use the real iframe protocol with synthetic Streamlit snapshots."""
+    host = path / "host.html"
+    host.write_text("""<!doctype html>
+        <script>
+          window.events = [];
+          window.addEventListener("message", e => {
+            if (e.data.type === "streamlit:setComponentValue") events.push(e.data.value);
+          });
+        </script>
+        <iframe src="index.html" width="400" height="900"></iframe>""", encoding="utf-8")
+    page = browser.new_page(offline=True)
+    page.set_default_timeout(6000)
+    page.goto(host.as_uri())
+    frame = page.frames[1]
+
+    def render(snapshot):
+        page.evaluate("""data => document.querySelector('iframe').contentWindow.postMessage(
+            {type:'streamlit:render',args:{data}}, '*')""", snapshot)
+
+    render(data["SPY"]["5m"])
+    frame.wait_for_selector("#chart .boxlayer path.box")
+    menu = frame.locator("#priceFilters")
+    frame.locator("#filterToggle").click()
+    premium = menu.locator("[name=premium]")
+    premium.fill("500000")
+    menu.locator("[name=price_order_type]").select_option("Puts")
+    menu.locator("[name=price_ema]").check()
+    menu.locator("#studyPicker summary").click()
+    menu.locator("[name=studies]").first.check()
+    render(data["SPY"]["5m"])
+    frame.wait_for_function("() => document.querySelector('#priceFilters').hidden === false")
+    assert premium.input_value() == "500000"
+    assert page.evaluate("events.length") == 0
+    menu.locator("#applyFilters").click()
+    page.wait_for_function("() => events.length === 1")
+    event = page.evaluate("events[0]")
+    assert menu.is_hidden() and event["ticker"] == "SPY" and event["interval"] == "5m"
+    expected = data["SPY"]["5m"]["chartControls"]
+    assert event["filters"] == dict(expected["values"], premium=500000, price_ema=True,
+                                    price_order_type="Puts", studies=expected["choices"]["studies"][:1])
+    frame.locator("#filterToggle").click()
+    premium.fill("1000000")
+    menu.locator("#resetFilters").click()
+    assert premium.input_value() == "250000"
+    render(data["SPX"]["5m"])
+    menu.wait_for(state="hidden")
+    assert page.evaluate("events.length") == 1
+    page.close()
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         board_assets(Path(tmp))
         preview = Path(tmp) / "index.html"
-        payload = json.dumps(demo(), allow_nan=False).replace("<", r"\u003c")
+        snapshots = demo()
+        browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+        check_filter_submit(browser, Path(tmp), snapshots)
+        payload = json.dumps(snapshots, allow_nan=False).replace("<", r"\u003c")
         tag = '<script src="plotly.min.js">'
         markup = preview.read_text(encoding="utf-8").replace(
             tag, f'<script type="application/json" id="sampleData">{payload}</script>{tag}')
         preview.write_text(markup, encoding="utf-8")
-        browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         smoke(browser.new_page(offline=True), preview.as_uri())
         browser.close()
     print("Offline market board checks passed.")

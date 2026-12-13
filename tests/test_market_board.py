@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 from terminal_views import Desk
 
 
-def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
+def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch, chart_change):
     monkeypatch.setattr("dotenv.dotenv_values", lambda *a, **kw: {})
     for key in ("TRADYTICS_API_KEY", "WEBULL_APP_KEY", "WEBULL_APP_SECRET",
                 "SCHWAB_CLIENT_ID", "SCHWAB_CLIENT_SECRET", "DEFAULT_TICKER"):
@@ -31,8 +31,11 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
     monkeypatch.setattr(Desk, "tape", track)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=35)
 
-    def board():
-        app.run()
+    def board(**changes):
+        if changes:
+            chart_change(app, **changes)
+        else:
+            app.run()
         assert not app.exception
         overview, = [node.proto for node in app.get("component_instance")
                            if node.proto.component_name.endswith((".market_board", ".market_price_viewport"))]
@@ -46,7 +49,14 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
     assert initial["ordersEnabled"] and any(row["bubblePrice"] for row in initial["prints"])
     studies = ["Price chart filters", "Gamma & levels", "Options flow", "Volume delta", "Session changes"]
     assert not set(studies).intersection(tab.label for tab in app.tabs)
-    assert [item.label for item in app.expander if item.label in studies] == studies
+    removed = studies + ["Decision details", "Entry evidence and risk details", "Market internals",
+                         "Quote details and index tape", "Chart sources, studies and candle download"]
+    assert not set(removed).intersection(item.label for item in app.expander)
+    assert not {"Open Trade Plan", "Open Movement Intelligence"}.intersection(b.label for b in app.button)
+    controls = initial["chartControls"]
+    assert controls["values"] == controls["defaults"]
+    assert controls["values"]["premium"] == 250000 and "proxy" not in controls["choices"]
+    assert "time_utc" in controls["csv"] and controls["fileName"].endswith("5m_candles.csv")
     assert initial["interval"] == "5m"
     assert initial["priceFigure"]["data"][0]["type"] == "candlestick"
     assert any(t.get("meta") == "large-orders" for t in initial["priceFigure"]["data"])
@@ -57,12 +67,7 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
     assert initial["delta"]["symbol"] == "SPY" and len(initial["delta"]["points"]) == 166
     assert initial["changes"] == []
     assert reads.count(("exposure", "SPY", initial["session"])) == 1
-    assert [item.proto.expanded for item in app.expander if item.label in studies] == [
-        False, True, True, True, True,
-    ]
-    app.number_input(key="price_min_SPY").set_value(500000)
-    app.selectbox(key="price_order_type").set_value("Puts")
-    refreshed_id, filtered = board()
+    refreshed_id, filtered = board(premium=500000, price_order_type="Puts")
     assert refreshed_id == identity
     assert len(calls) == 2 and calls[-1] == ("SPY", {"min_premium": 500000, "type": "put"})
     assert filtered["orderType"] == "Puts" and filtered["premium"] == 500000
@@ -70,20 +75,17 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
         row["type"] == "Put" and row["premium"] >= 500000 for row in filtered["prints"]
     )
     assert filtered["decision"] == initial["decision"]
-    app.segmented_control(key="overview_timeframe").set_value("1D")
-    _, daily = board()
+    _, daily = board(interval="1D")
     assert daily["interval"] == "1D"
     assert all(t.get("meta") != "large-orders" for t in daily["priceFigure"]["data"])
     assert all(row["printX"] is None for row in daily["prints"])
     assert daily["prints"] == [dict(row, printX=None) for row in filtered["prints"]]
     assert daily["candles"] == initial["candles"]
     assert len(calls) == 3 and calls[-1] == calls[-2]
-    assert not app.toggle(key="price_show_orders").disabled
-    app.toggle(key="price_show_orders").set_value(False)
-    _, hidden = board()
+    _, hidden = board(price_show_orders=False)
     assert len(calls) == 3 and hidden["prints"] == [] and hidden["candles"] == initial["candles"]
     assert not hidden["ordersEnabled"] and hidden["health"]["prints"]["state"] == "Disabled"
-    app.segmented_control(key="overview_timeframe").set_value("5m")
+    board(interval="5m")
 
     # The index defaults to a separately labeled live proxy. In Preview no
     # futures sample is available, and an explicit SPY comparison stays a proxy.
@@ -93,8 +95,7 @@ def test_overview_reuses_chart_tape_without_additional_requests(monkeypatch):
     assert index["delta"]["symbol"] == "ES" and index["delta"]["points"] == []
     assert index["nearestGamma"]["rows"]
     reads.clear()
-    app.selectbox(key="cvd_proxy_SPX").set_value("SPY")
-    _, proxy = board()
+    _, proxy = board(proxy="SPY")
     assert proxy["delta"]["symbol"] == "SPY" and proxy["delta"]["points"] == initial["delta"]["points"]
     assert reads.count(("bars", "SPY", None)) == 1
     assert proxy["candles"] == index["candles"] and proxy["decision"] == index["decision"]
@@ -106,8 +107,26 @@ def test_board_sends_only_supported_timeframes_to_streamlit(monkeypatch):
     monkeypatch.setattr(market_board.st, "session_state", state)
     for event in (None, {}, "1m", {"interval": "Invalid"}, {"interval": []}):
         state["overview_board"] = event
-        market_board._select_interval()
+        market_board._chart_changed()
         assert state["overview_timeframe"] == "5m"
     state["overview_board"] = {"interval": "1h", "price_ema": True}
-    market_board._select_interval()
+    market_board._chart_changed()
     assert state["overview_timeframe"] == "1h" and "price_ema" not in state
+
+def test_chart_filters_validate_whole_form_and_ignore_stale_events():
+    from market_board import apply_chart_change
+    from chart_studies import MTF, BANDS
+
+    state = {"desk_ticker": "SPY"}
+    event = dict(ticker="SPY", interval="5m")
+    for invalid in ({"desk_mode": "Live"}, {"price_show_orders": 0}, {"premium": 0}, {"premium": 30001},
+                    {"premium": 100025000}, {"proxy": "ES"}, {"studies": [MTF]}, {"studies": [[BANDS]]},
+                    {"price_order_type": "All"}, {"chart_price_style": "unknown"}, {"chart_oscillator": []}):
+        apply_chart_change(state, dict(event, filters={"price_ema": True, **invalid}))
+        assert state == {"desk_ticker": "SPY"}
+    for stale in ({"ticker": "QQQ"}, {"interval": "1D"}):
+        apply_chart_change(state, dict(event, filters={"premium": 500000}, **stale))
+        assert state == {"desk_ticker": "SPY"}
+    apply_chart_change(state, dict(event, filters={"premium": 500000, "price_ema": True, "studies": [BANDS]}))
+    assert state == {"desk_ticker": "SPY", "price_min_SPY": 500000, "price_ema": True,
+                     "chart_session_studies": [BANDS]}

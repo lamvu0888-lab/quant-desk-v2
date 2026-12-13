@@ -71,7 +71,7 @@ function createBubbles({$,money,buttons,side,redraw}) {
     toggle.setAttribute('aria-pressed',String(on));
     $('bubbleCount').textContent=!on?'Off':chosen.size===matched.length?String(chosen.size):chosen.size+'/'+matched.length;
     const summary=data.interval==='1D'?'Choose an intraday interval for large orders.':
-      !allowed?'Enable Large order markers in Price chart filters.':
+      !allowed?'Open the arrow next to Price & large orders and enable Large order markers.':
       !data.priceFigure?'Waiting for completed candles.':
       !data.prints.length?(data.health.prints.detail==='No verified tape'?'No verified tape. Check Data sources.':
         'No trades match the selected premium and expiry.'):

@@ -1,5 +1,5 @@
 /* This board has no network or trading capabilities. The parent supplies
-   a display snapshot. Only interval changes need a new figure from Python. */
+   a display snapshot. Python rebuilds the chart on interval and filter changes. */
 (() => {
   "use strict";
   const $=id=>document.getElementById(id), num=Number.isFinite, dash='—';
@@ -22,6 +22,7 @@
   const strike=v=>fmt(v,Number.isInteger(v)?0:2);
   const date=s=>new Date(s+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
   const paths={
+    close:'M6 6l12 12M18 6L6 18',
     candle:'M5 3v4m0 10v4M3 7h4v10H3zM12 2v3m0 9v5M10 5h4v9h-4zM19 7v4m0 8v3M17 11h4v8h-4z',
     histogram:'M3 13h18M5 13v6h2v-6M11 13v3h2v-3M17 13V5h2v8',
     changes:'M4 17l6-6 4 4 6-9M14 6h6v6',
@@ -47,6 +48,7 @@
   const notify=msg=>set('announce',msg);
   const bubbles=createBubbles({$,money,buttons,side:()=>tapeType,redraw:()=>chart.draw()});
   const chart=createChart({$,buttons,bubbles,tradeKey,pick:row=>selectTrade(row,true)});
+  const filters=createPriceFilters({$,post});
   const studies=createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date});
   const embedded=window.parent!==window;
 
@@ -260,6 +262,7 @@
     data=newData;
     if(offline)buttons('symbol',data.ticker);
     stats();sources();levelsPanel();premium();ladder(reset);tape();
+    filters.update(data,Boolean(offline));
     studies.update(data);
     if(pin){
       const match=Array.from(document.querySelectorAll('[data-key]')).find(b=>b.dataset.key===pin.key);
@@ -281,6 +284,7 @@
   }
   $('desk').addEventListener('click',async e=>{
     const b=e.target.closest('button');if(!b||!data)return;
+    if(b.closest('#priceFilters,#filterToggle'))return;
     const attr=b.dataset;
     if(b.id==='contextButton')return togglePanel('details');
     if(b.id==='healthButton')return togglePanel('health');
@@ -324,7 +328,7 @@
       default:chart.action(attr.action);
     }
   });
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){select(null);focus(false);}});
+  document.addEventListener('keydown',e=>{if(!e.defaultPrevented && e.key==='Escape'){select(null);focus(false);}});
   function post(type,payload){
     parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...payload},'*');
   }

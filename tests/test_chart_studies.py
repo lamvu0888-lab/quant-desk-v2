@@ -60,36 +60,36 @@ def test_rsi_bands_macd_and_gap_warmup():
     assert gapped["RSI"][20:34] == [None]*14
 
 
-def test_chart_workspace_normal_routes(monkeypatch, overview_spec):
+def test_chart_workspace_normal_routes(monkeypatch, overview_payload, chart_change):
     for name in ("WEBULL_APP_KEY", "WEBULL_APP_SECRET", "TRADYTICS_API_KEY", "DEFAULT_TICKER"):
         monkeypatch.delenv(name, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1]/"terminal.py"), default_timeout=35).run()
     def traces():
-        return {t["name"]: t for t in overview_spec(app)["data"]}
+        return {t["name"]: t for t in overview_payload(app)["priceFigure"]["data"]}
     app.button(key="desk_map").click().run()
     assert app.session_state["desk_page"] == "Positioning"
     assert app.segmented_control(key="positioning_view").value == "Heat map"
     for page in ("Movement Detector","Trade Plan","Overview"):
         app.selectbox(key="desk_page").set_value(page).run()
         assert not app.exception and app.session_state["desk_page"] == page
-    app.segmented_control(key="overview_timeframe").set_value("3m").run()
-    app.multiselect(key="chart_session_studies").set_value([OPENING, ANCHOR, BANDS, MTF]).run()
-    app.selectbox(key="chart_oscillator").set_value(RSI).run()
+    chart_change(app, interval="3m")
+    chart_change(app, studies=[OPENING, ANCHOR, BANDS, MTF])
+    chart_change(app, chart_oscillator=RSI)
     assert not app.exception
     assert {"Upper band", "Lower band", "Opening high", "Opening low", "Anchored VWAP estimate",
             "Completed 5m EMA 21", "RSI"} <= traces().keys()
     assert traces()["RSI"]["yaxis"] != traces()["SPY"]["yaxis"]
     for style, base_type in (("Hollow up candles", "candlestick"), ("OHLC bars", "ohlc"),
                              ("Close line", "scatter"), ("Heikin-Ashi", "candlestick")):
-        app.selectbox(key="chart_price_style").set_value(style).run()
+        chart_change(app, chart_price_style=style)
         assert not app.exception
         assert traces()["SPY · Heikin-Ashi" if style == "Heikin-Ashi" else "SPY"]["type"] == base_type
     app.button(key="watch_SPX").click().run()
     assert "Anchored VWAP estimate" not in traces()
-    app.selectbox(key="chart_oscillator").set_value(MACD).run()
+    chart_change(app, chart_oscillator=MACD)
     assert {"MACD", "Signal"} <= traces().keys()
-    app.segmented_control(key="overview_timeframe").set_value("1D").run()
-    assert not app.exception and app.multiselect(key="chart_daily_studies").options == [BANDS, PIVOTS]
+    chart_change(app, interval="1D")
+    assert not app.exception and overview_payload(app)["chartControls"]["choices"]["studies"] == [BANDS, PIVOTS]
 
 def test_swing_confirmation_and_synthetic_prices():
     minute = bars(7)
