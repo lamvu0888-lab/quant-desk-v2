@@ -21,6 +21,7 @@ from v3_provenance import display_plan
 from market_session import ET, rth_bounds, session_state
 from option_quotes import fresh_option_rows, spread_fraction
 from paper_entry_audit import remember_book, save_entry_events
+from profile_books import PROFILE_BOOKS, PROFILE_KINDS, profile_entries_enabled, valid_profile_intent
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
 from structural_risk import BUDGETS, discretionary, paper_budget, pivots
 from terminal_data import chart_buckets
@@ -35,6 +36,9 @@ FEE = 0.65
 MAX_DEBIT = 5000
 KLI = "Key Level Intelligence"
 ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
+# Profiles use the same execution checks, each with a separate paper account.
+EXECUTION_BOOKS = (*ACTIVE_BOOKS, *PROFILE_BOOKS)
+STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS}
 DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
@@ -168,6 +172,12 @@ class PaperLedger:
         self.execute(db, """INSERT INTO qd_paper_meta VALUES (?,?)
                      ON CONFLICT(key) DO UPDATE SET body=excluded.body""", key, dump(value))
 
+    def loss_halts(self, db, day):
+        # The profile books use one lot and strategy exits. No dollar halt to load or persist.
+        flags = {track: self.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
+        flags.update(dict.fromkeys(PROFILE_BOOKS, False))
+        return flags
+
     def ingest(self, db):
         alert = ("CAST(o.payload AS jsonb)->>'entry_alert_id'" if self.journal.dsn
                  else "json_extract(o.payload,'$.entry_alert_id')")
@@ -179,11 +189,12 @@ class PaperLedger:
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=({alert}))
             ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
         entries = [(ident, symbol, origin, json.loads(raw), BASELINE) for ident, symbol, origin, raw in rows]
-        strategy_entries = self.execute(db, """SELECT o.id,o.symbol,o.origin,o.payload,o.kind FROM qd25_observation o
-            WHERE o.kind IN ('early_paper_entry','kli_paper_entry') AND o.origin>=?
+        kinds = ",".join("?" for _ in STRATEGY_KINDS)
+        strategy_entries = self.execute(db, f"""SELECT o.id,o.symbol,o.origin,o.payload,o.kind FROM qd25_observation o
+            WHERE o.kind IN ({kinds}) AND o.origin>=?
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=o.id)
-            ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
-        entries.extend((ident, symbol, origin, json.loads(raw), KLI if kind == "kli_paper_entry" else EARLY)
+            ORDER BY o.origin,o.id LIMIT 200""", *STRATEGY_KINDS, self.meta(db, "activated")).fetchall()
+        entries.extend((ident, symbol, origin, json.loads(raw), STRATEGY_KINDS[kind])
                        for ident, symbol, origin, raw, kind in strategy_entries)
         if self.advisor or self.comparison_advisor:
             standalone = ""
@@ -199,13 +210,18 @@ class PaperLedger:
             if track == BASELINE and payload.get("decision_status") not in ENTRY:
                 continue
             day = time_or_none(origin).astimezone(ET).date().isoformat()
+            invalid = track in PROFILE_BOOKS and not valid_profile_intent(symbol, track, payload, origin)
+            if invalid:
+                payload = {"plan": {}}
             trade = {"id": ident, "symbol": symbol, "origin": origin, "session": day, "track": track,
                      "plan": {**payload["plan"], **({"model": payload["model"]} if payload.get("model") else {})},
                      "state": "PENDING",
                      "reason": "Waiting for a paper fill", "fills": []}
-            if "paper" not in trade["plan"].get("monitor_features", () if track == KLI else FEATURES):
+            if invalid:
+                skip(trade, "Invalid Trade Plan or unsupported option root")
+            elif "paper" not in trade["plan"].get("monitor_features", () if track == KLI else FEATURES):
                 skip(trade, "Paper trading disabled for ticker")
-            if (track in ACTIVE_BOOKS and symbol in DEFAULT_MONITORED and trade["state"] == "PENDING"
+            if (track in EXECUTION_BOOKS and symbol in DEFAULT_MONITORED and trade["state"] == "PENDING"
                     and (payload.get("paper_producer") == "standalone" or trade["plan"].get("paper_producer") == "standalone")):
                 trade["entry_audit"] = True
             inserted = self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
@@ -222,7 +238,9 @@ class PaperLedger:
         table = "qd_exit_trial" if row.get("track") == POLICY else "qd_paper_trade"
         if row.get("track") in EXPERIMENTS:
             table = "qd_budget_trial"
-        if table == "qd_paper_trade" and row.get("exit_status") not in (None,"HOLD") and row.get("opened"):
+        # The monitor forwards paper_management to Discord. Profile exits stay local.
+        if (table == "qd_paper_trade" and row.get("track") not in PROFILE_BOOKS
+                and row.get("exit_status") not in (None,"HOLD") and row.get("opened")):
             status = row["exit_status"]
             identity = [status,row.get("current_stop"),row.get("remaining"),row.get("state")]
             if identity != row.get("last_exit_notice"):
@@ -325,6 +343,8 @@ def start_budget_trials(book, db, trade, risk, halted, now):
 def valid_plan(plan):
     direction = ENTRY.get(plan.get("status"))
     prices = [positive(plan.get(k)) for k in ("stop", "entry", "tp1", "tp2")]
+    if plan.get("strategy_family") == "Profile" and plan.get("setup") in PROFILE_BOOKS and plan.get("tp2") is None:
+        prices.pop()  # An optional second reference level is never an exit objective here.
     return bool(direction and direction == plan.get("direction") and not display_plan(plan)
                 and (numeric(plan.get("score")) or 0) >= MIN_ENTRY_SCORE
                 and 0 < (numeric(plan.get("hold")) or 0) <= 15 and all(prices)
@@ -486,8 +506,15 @@ def fill_cash_evidence(ctx, symbol, source, quote, earliest, gate):
 
 
 def strategy_only_trade(trade):
-    return (trade.get("track", BASELINE) in ACTIVE_BOOKS and trade.get("symbol") in DEFAULT_MONITORED
+    return (trade.get("track", BASELINE) in EXECUTION_BOOKS and trade.get("symbol") in DEFAULT_MONITORED
             and (trade.get("plan", {}).get("contract_recommendation") or {}).get("strategy_only") is True)
+
+
+def _profile_quote(row, code, now):
+    received = time_or_none(row.get("received_at"))
+    size = positive(row.get("bid_size"))
+    return (row.get("contract", code) == code and row.get("source", "Webull") in ("Webull", "Schwab")
+            and size and size.is_integer() and received and row["at"] <= received <= now)
 
 
 def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=MAX_DEBIT, available_contracts=2):
@@ -496,6 +523,11 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     if getattr(ctx, "preview", False) or display_plan(plan):
         return skip(trade, "Synthetic data excluded from paper execution")
     strategy_only = strategy_only_trade(trade)
+    profile = trade.get("track") in PROFILE_BOOKS
+    if (profile != (plan.get("strategy_family") == "Profile")
+            or profile and (plan.get("setup") != trade["track"] or not strategy_only
+                            or plan["contract_recommendation"].get("mode") != "paper_atm")):
+        return skip(trade, "Invalid Trade Plan or unsupported option root")
     if halted and not strategy_only:
         return skip(trade, "Daily paper loss stop")
     if not valid_plan(plan) or not is_security(symbol):
@@ -513,7 +545,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     quote = ctx.chart_quote
     source = plan.get("source") or "Tradytics"
     earliest_cash = max(alert, time_or_none(plan.get("quote_at")) or alert)
-    scoped = symbol in DEFAULT_MONITORED and trade.get("track", BASELINE) in ACTIVE_BOOKS
+    scoped = symbol in DEFAULT_MONITORED and trade.get("track", BASELINE) in EXECUTION_BOOKS
     retained = False
     if (not quote and scoped and symbol == "SPX" and source == "Schwab"
             and getattr(ctx, "ticker", None) == symbol and getattr(ctx, "price_provider", None) == source
@@ -531,12 +563,15 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         cash_gate = "no_verified_quote"
     elif not 0 <= (now - quote["at"]).total_seconds() <= 45:
         cash_gate = "outside_age_window"
-    elif quote["at"] < earliest_cash:
+    elif quote["at"] < earliest_cash or (profile and quote["at"] == earliest_cash):
         cash_gate = "before_required_time"
     if scoped:
-        trade["last_fill_cash"] = fill_cash_evidence(ctx, symbol, source, quote, earliest_cash, cash_gate)
+        evidence = fill_cash_evidence(ctx, symbol, source, quote, earliest_cash, cash_gate)
+        trade["last_fill_cash"] = evidence
         if retained:
-            trade["last_fill_cash"]["cooldown_cache_used"] = True
+            evidence["cooldown_cache_used"] = True
+        elif profile and cash_gate == "passed" and (not evidence["received_at"] or evidence["feed_issue"]):
+            cash_gate = evidence["gate"] = "no_verified_quote"
     if cash_gate != "passed":
         trade["reason"] = ("Waiting for the originating ticker and cash price provider" if cash_gate == "source_mismatch"
                            else "Waiting for current underlying price")
@@ -565,7 +600,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
 
     def entry_quote_fits(row):
         nonlocal fill_terms
-        if row["at"] < earliest:
+        if row["at"] < earliest or (profile and row["at"] == earliest):
             return False
         if not row.get("ask"):
             remember_book(trade, spec.code, row, earliest, "missing_ask")
@@ -578,6 +613,10 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         if ranking.get("mode") == "paper_atm" and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
             trade["reason"] = "Waiting for executable bid and ask size on the selected contract"
             remember_book(trade, spec.code, row, earliest, "missing_size")
+            return False
+        if profile and (not _profile_quote(row, spec.code, get_now()) or not positive(row.get("ask_size")).is_integer()
+                        or abs((row["at"] - quote["at"]).total_seconds()) > QUOTE_AGE):
+            remember_book(trade, spec.code, row, earliest, "unverified_book")
             return False
         if row["ask"] > selected["ask"]:
             trade["reason"] = "Executable ask exceeds the ranked entry limit"
@@ -639,7 +678,7 @@ def queue_exit(trade, at, reason):
     qty = 1 if reason == "TP1" else trade["remaining"]
     if reason == "TP1":
         trade["tp1_seen"] = True
-        if (trade.get("qty")==1 and trade["plan"].get("structural_risk")
+        if (trade.get("track") not in PROFILE_BOOKS and trade.get("qty")==1 and trade["plan"].get("structural_risk")
                 and trade["plan"].get("regime")=="Expanding"):
             trade.update(reason="TP1 reached with one contract in expansion; tracking TP2", exit_status="HOLD")
             return
@@ -657,6 +696,7 @@ def price_exit(trade, ctx):
     if full_exit_pending(trade):
         return
     direction = plan["direction"]
+    tp2 = None if trade.get("track") in PROFILE_BOOKS else plan["tp2"]
     cursor, deadline = (time_or_none(trade[k]) for k in ("next_bar", "deadline"))
     tightened_at = time_or_none(trade.get("runner_stop_from"))
     def protective_stop(observed):
@@ -687,7 +727,7 @@ def price_exit(trade, ctx):
         adverse, favorable = (bar["low"], bar["high"]) if direction == 1 else (bar["high"], bar["low"])
         if direction * (adverse - protective_stop(at)) <= 0:
             queue_exit(trade, closed, "STOP")
-        elif direction * (favorable - plan["tp2"]) >= 0:
+        elif tp2 and direction * (favorable - tp2) >= 0:
             queue_exit(trade, closed, "TP2")
         elif ((not policy or strategy_only_trade(trade)) and positive(plan.get("invalidation"))
               and direction * (bar["close"] - plan["invalidation"]) < 0):
@@ -716,7 +756,7 @@ def price_exit(trade, ctx):
         return
     if direction * (price - protective_stop(quote["at"])) <= 0:
         queue_exit(trade, quote["at"], "STOP")
-    elif direction * (price - plan["tp2"]) >= 0:
+    elif tp2 and direction * (price - tp2) >= 0:
         queue_exit(trade, quote["at"], "TP2")
     elif not trade.get("tp1_seen") and direction * (price - plan["tp1"]) >= 0:
         queue_exit(trade, quote["at"], "TP1")
@@ -761,6 +801,9 @@ def update_trade(trade, ctx, quote, halted):
         queue_exit(trade, now, "DAILY LOSS STOP")
     if not quote or quote["at"] < time_or_none(trade["opened"]):
         return
+    profile = trade.get("track") in PROFILE_BOOKS
+    if profile and not _profile_quote(quote, trade["contract"], now):
+        return
     at, bid = quote["at"], quote["bid"]
     if at < time_or_none(trade["mark_at"]) or not 0 <= (now - at).total_seconds() <= QUOTE_AGE:
         return
@@ -779,7 +822,10 @@ def update_trade(trade, ctx, quote, halted):
         trade["mae_per_contract"] = min(trade["mae_per_contract"], excursion)
         trade["mfe_per_contract"] = max(trade["mfe_per_contract"], excursion)
     last_exit = time_or_none(trade.get("last_exit_quote"))
-    if not trade.get("exit_qty") or at < time_or_none(trade["exit_at"]) or (last_exit and at <= last_exit):
+    if not trade.get("exit_qty") or (last_exit and at <= last_exit):
+        return
+    exit_at = time_or_none(trade["exit_at"])
+    if at < exit_at or (profile and at == exit_at):
         return
     size = quote["bid_size"]
     qty = min(trade["exit_qty"], math.floor(size) if size is not None else 1)
@@ -787,6 +833,9 @@ def update_trade(trade, ctx, quote, halted):
         return
     trade["fills"].append({"at": stamp(now), "quote_at": stamp(at), "qty": qty, "bid": bid,
                            "pnl": option_pnl(trade, bid, qty), "reason": trade["exit_reason"]})
+    if profile:
+        trade["fills"][-1].update(source=quote.get("source", "Webull"), received_at=stamp(time_or_none(quote["received_at"])),
+                                  bid_size=size, ask=quote.get("ask"))
     trade["last_exit_quote"] = stamp(at)
     trade["remaining"] -= qty
     trade["exit_qty"] -= qty
@@ -816,11 +865,12 @@ class SessionRisk:
     """Realized P/L today, current bid marks, and uncommitted modeled stop risk for each paper book."""
 
     def __init__(self):
-        self.pnl = dict.fromkeys(LOSS_KEYS, 0.)
-        self.reserved = dict.fromkeys(LOSS_KEYS, 0.)
+        books = (*LOSS_KEYS, *PROFILE_BOOKS)
+        self.pnl = dict.fromkeys(books, 0.)
+        self.reserved = dict.fromkeys(books, 0.)
         self.unmarked = set()
-        self.debit = dict.fromkeys(LOSS_KEYS, 0.)
-        self.contracts = dict.fromkeys(LOSS_KEYS, 0)
+        self.debit = dict.fromkeys(books, 0.)
+        self.contracts = dict.fromkeys(books, 0)
 
     def include(self, row, now):
         track = row.get("track", BASELINE)
@@ -886,7 +936,7 @@ def ranking_capacity(journal, now, track, *, strategy_only=False):
             # Observe the live ledger clock after reading the independently updated heartbeat.
             now = now() if callable(now) else now
             day = str(now.astimezone(ET).date())
-            halted = {name: book.meta(db, key) == day for name, key in LOSS_KEYS.items()}
+            halted = book.loss_halts(db, day)
             # A recorded daily halt survives disconnections and worker restarts.
             if not strategy_only and (halted[track] or (track in (EARLY, KLI) and halted[BASELINE])):
                 return 0., "Daily paper loss stop"
@@ -907,6 +957,9 @@ class PaperWorker:
         self.permission_check = permission_check
 
     def permits_entry(self, trade):
+        if trade.get("track") in PROFILE_BOOKS:
+            return (profile_entries_enabled() and self.permission_check is not None
+                    and all(self.permission_check(trade["symbol"], f) for f in ("monitor", "paper")))
         if self.permission_check is None:
             return True
         return self.permission_check(trade["symbol"], "paper") and (
@@ -923,11 +976,13 @@ class PaperWorker:
             holds = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_hold_trial WHERE state='OPEN'")]
             recent_closed = book.rows(db, "WHERE session=? AND state='CLOSED' AND updated>=?", str(day),
                                       stamp(now-timedelta(minutes=19)))
-            halted = {track: book.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
+            halted = book.loss_halts(db, day)
         settings = book.journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
         config = settings[0]["payload"] if settings else None
         members = config.get("paper") if isinstance(config, dict) else None
         paper_allowed = {s for s in members if is_security(s)} if isinstance(members, list) else (set() if settings else None)
+        monitored = config.get("monitor") if isinstance(config, dict) else None
+        profile_allowed = {s for s in paper_allowed or () if isinstance(monitored, list) and s in monitored}
         open_rows = [trade for trade in active if trade["state"] == "OPEN"]
         follow = [t for t in recent_closed if t["plan"].get("structural_risk") and
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
@@ -944,6 +999,26 @@ class PaperWorker:
         except DataError:
             quotes = {}
 
+        # Existing books can mark an unsized bid. Profiles need verified size,
+        # so check the other venue without replacing any shared account quote.
+        profile_quotes = {}
+        codes = {t["contract"] for t in open_rows if t.get("track") in PROFILE_BOOKS}
+        if codes and self.schwab and quotes:
+            checked = self.get_now()
+            missing = sorted(c for c in codes if c in quotes and quotes[c].get("source", "Webull") == "Webull"
+                             and not _profile_quote(quotes[c], c, checked))
+            if missing:
+                try:
+                    profile_quotes = executable_quotes(None, self.schwab, missing, self.get_now)
+                except DataError:
+                    pass
+
+        def current_quote(trade):
+            code = trade["contract"]
+            if trade.get("track") in PROFILE_BOOKS:
+                return profile_quotes.get(code, quotes.get(code))
+            return quotes.get(code)
+
         def desk(trade):
             symbol = trade["symbol"]
             return Desk(symbol, self.get_now(), self.tradytics, False, False, None, True,
@@ -954,13 +1029,13 @@ class PaperWorker:
             try:
                 track = trade.get("track", BASELINE)
                 stop = halted[track] or (track in (EARLY, KLI, POLICY) and halted[BASELINE])
-                update_trade(trade, desk(trade), quotes.get(trade["contract"]), stop)
+                update_trade(trade, desk(trade), current_quote(trade), stop)
             except DataError:
                 trade["reason"] = "Waiting for verified market data"
         assert_lock()
         with book.journal.connection() as db:
             for t in observed:
-                q = quotes.get(t["contract"])
+                q = current_quote(t)
                 if not q or t.get("track") in (*EXPERIMENTS, POLICY) or not t["plan"].get("structural_risk"):
                     continue
                 try:
@@ -978,13 +1053,15 @@ class PaperWorker:
             risk = ledger_risk(book, db, self.get_now())
             pnl = risk.pnl
             halt_account_if_needed(book, db, pnl, halted, day)
-            for track, value in pnl.items():
-                if value <= DAILY_STOP:
+            for track in LOSS_KEYS:
+                if pnl[track] <= DAILY_STOP:
                     halted[track] = True
                     book.set_meta(db, LOSS_KEYS[track], str(day))
 
         shadow_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == SHADOW}
         account_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track", BASELINE) in ACTIVE_BOOKS}
+        profile_open = {(t["track"], t["symbol"]) for t in open_rows
+                        if t["state"] == "OPEN" and t.get("track") in PROFILE_BOOKS}
         for trade in active:
             if trade["state"] != "PENDING":
                 continue
@@ -993,6 +1070,12 @@ class PaperWorker:
                 if (trade["plan"].get("standalone_abc") and
                         (not book.comparison_advisor or not (trade["plan"].get("gemini") or {}).get("plan_id"))):
                     skip(trade, "Standalone ABC comparison disabled or scenario ID missing")
+                elif track in PROFILE_BOOKS and not profile_entries_enabled():
+                    skip(trade, "New profile paper entries are paused")
+                elif track in PROFILE_BOOKS and trade["symbol"] not in profile_allowed:
+                    skip(trade, "Paper trading disabled for ticker")
+                elif (track, trade["symbol"]) in profile_open:
+                    skip(trade, "Another position is open for this profile setup and ticker")
                 elif not self.permits_entry(trade):
                     trade["reason"] = "Waiting for fresh watchlist permission for this ticker"
                     if now-time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
@@ -1036,10 +1119,13 @@ class PaperWorker:
                         skip(trade,"Scenario superseded before the paper fill")
                 if track in ACTIVE_BOOKS and trade["state"] == "OPEN":
                     account_open.add(trade["symbol"])
+                if track in PROFILE_BOOKS and trade["state"] == "OPEN":
+                    profile_open.add((track, trade["symbol"]))
                 if track == SHADOW and trade["state"] == "OPEN":
                     shadow_open.add(trade["symbol"])
                 risk.include(trade, self.get_now())
-                halted[track] = halted[track] or pnl[track] <= DAILY_STOP
+                if track in LOSS_KEYS:
+                    halted[track] = halted[track] or pnl[track] <= DAILY_STOP
                 halt_account_if_needed(book, db, pnl, halted, day)
                 saved_at = self.get_now()
                 save_entry_events(book.journal, db, trade, saved_at)

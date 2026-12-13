@@ -452,6 +452,13 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             payload["_profile_shadow"] = {"symbol": symbol, "at": now.isoformat(),
                                                           "coverage": "Research capture unavailable"}
                             print(f"Shadow profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                        if still_allowed():
+                            try:
+                                from profile_paper import record as record_profile
+                                record_profile(review_journal, ctx, read, payload, clock=now_fn, still_allowed=still_allowed)
+                            except Exception as exc:
+                                payload["profile_evaluation_error"] = True
+                                print(f"Profile entry evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
                         if rank_attempts:

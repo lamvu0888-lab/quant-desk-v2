@@ -127,7 +127,7 @@ def review(symbol, session, scans, intents):
             groups[key, row[key] or "unavailable"].append(row)
         if row["flow"] == row["cvd"] == "supportive":
             groups["confirmation", "flow and CVD supportive"].append(row)
-    comparisons = [dict(sample="Profile · all signals", **_stats(rows))]
+    comparisons = [dict(sample="Profile · shadow estimates", **_stats(rows))]
     for title in TRACKS.values():
         actual = []
         for intent in intents:
@@ -143,7 +143,9 @@ def review(symbol, session, scans, intents):
 
 
 def panel(st, report):
-    with st.expander("Volume profile & market structure · Shadow only", expanded=False):
+    with st.expander("Volume profile & market structure · Shadow replay", expanded=False):
+        st.caption("For actual paper reservations and fills, choose a profile setup under Paper strategy. "
+                   "Daily learning shows the four paper books by session.")
         if report is None:
             st.caption("Shadow comparison unavailable. Check the saved study inputs.")
             return

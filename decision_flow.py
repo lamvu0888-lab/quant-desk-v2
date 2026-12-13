@@ -428,13 +428,13 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
 
 def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     """An exact verified contract is required before an underlying setup can authorize a paper entry."""
-    from paper_engine import ACTIVE_BOOKS, BASELINE, ranking_capacity
+    from paper_engine import EXECUTION_BOOKS, BASELINE, ranking_capacity
     track = track or BASELINE
     attempts = getattr(ctx, "paper_rank_attempts", None)
     trace = None
     watch_rank = (plan["status"] == "GET READY" and plan.get("rank_contracts")
                   and (getattr(ctx, "paper_atm_selection", False) or (plan.get("model") or {}).get("p_tp1") is not None))
-    if (isinstance(attempts, dict) and track in ACTIVE_BOOKS and (plan["status"] in ENTRY_STATES or watch_rank)
+    if (isinstance(attempts, dict) and track in EXECUTION_BOOKS and (plan["status"] in ENTRY_STATES or watch_rank)
             and not ctx.preview and "gemini" not in plan):
         from paper_rank_audit import RankAttempt
         trace = RankAttempt(plan, plan.get("option_quote") or getattr(ctx, "paper_display_quote", None), ctx)
@@ -448,7 +448,7 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     from contract_recommendation import recommend
 
     risk_clock = getattr(ctx, "paper_risk_clock", None)
-    strategy_only = (getattr(ctx, "paper_atm_selection", False) and track in ACTIVE_BOOKS
+    strategy_only = (getattr(ctx, "paper_atm_selection", False) and track in EXECUTION_BOOKS
                      and ctx.ticker in DEFAULT_MONITORED and not ctx.preview and "gemini" not in plan)
     capacity, issue = (None, "Preview scenario") if ctx.preview else ranking_capacity(
         getattr(ctx, "journal", None), risk_clock or ctx.now, track, **({"strategy_only": True} if strategy_only else {}))

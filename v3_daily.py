@@ -16,6 +16,7 @@ from v3_research import archive, benchmark, matured, summary, pricing_errors, ev
 
 def paper_results(journal,scope):
     from paper_engine import realized
+    from profile_books import PROFILE_BOOKS
     from market_session import ET
     from terminal_data import time_or_none
     rows=[]
@@ -30,6 +31,8 @@ def paper_results(journal,scope):
     kli_fills={}
     for (raw,) in rows:
         trade=json.loads(raw)
+        if trade.get("track") in PROFILE_BOOKS:
+            continue  # Independent profile experiments stay in the paper dashboard.
         symbol=trade.get("symbol")
         if not is_security(symbol) or display_plan(trade) or display_plan(trade.get("plan")):continue
         group=stats.setdefault(symbol,{}).setdefault(trade.get("track","baseline"),{"entries":0,"open":0,"unresolved":0,"closed":0,"skipped":0,"skip_reasons":{},"net":0.})

@@ -163,7 +163,12 @@ def _ideas(rows, threes, events, profiles, regime, trend, atr, end):
 
         def observe(label, level, reference, reason, *, reversal=False):
             state = {"High volatility": "Expanding", "Compression": "Compressing"}.get(regime, "Normal")
-            stop = buffered(reference, side, atr, state)["stop"]
+            policy = buffered(reference, side, atr, state)
+            stop = policy["stop"]
+            # Preserve the actual breakout boundary for the next cash check.
+            trigger = test[high] if reversal else level
+            if label == "Low-volume acceleration":
+                trigger = max([level, *(b[high] for b in rows[-4:-1])], key=lambda p: side*p)
             risk = side*(entry-stop)
             if stop <= 0 or risk <= 0:
                 return
@@ -184,6 +189,7 @@ def _ideas(rows, threes, events, profiles, regime, trend, atr, end):
                 return
             signals[label] = dict(setup=label, side=side, entry=entry, stop=stop, tp1=tp1,
                                 tp2=tp2 if tp2 and tp2 > 0 else None, target_basis=basis,
+                                trigger=trigger, structural_risk=policy,
                                 level=level, profile=name, matched_profiles=[name], reason=reason,
                                 invalidation=reference, room_r=round(abs(tp1-entry)/risk, 3))
 
