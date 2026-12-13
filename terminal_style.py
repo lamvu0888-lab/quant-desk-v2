@@ -151,6 +151,25 @@ button[kind="primary"]:not(:disabled) p,button[kind="primaryFormSubmit"]:not(:di
 @media (pointer:coarse) {
   .st-key-qd_page_header button,[data-testid="stSidebarCollapsedControl"] button {min-width:44px;min-height:44px}
 }
+/* The market board shares the chart palette. Keep other workspaces independent. */
+.stApp:has(.qd-overview),.stApp:has(.qd-overview) [data-testid="stHeader"] {background:#090d13}
+.stApp:has(.qd-overview) [data-testid="stSidebar"] {background:#10161f;border-color:#26303e}
+.stApp:has(.qd-overview) .block-container {max-width:1690px;padding-inline:clamp(10px,1.4vw,26px)}
+.stApp:has(.qd-overview) [data-testid="stExpander"] details {border-color:#293240}
+.stApp:has(.qd-overview) [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {gap:.7rem}
+.stApp:has(.qd-overview) [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-inline:.85rem}
+.st-key-qd_page_header [data-testid="stMarkdownContainer"]:has(.qd-overview) {margin-bottom:0}
+.stApp:has(.qd-overview) .qd-page {justify-content:flex-start;align-items:center;gap:14px;height:40px}
+.qd-page.qd-overview h1 {font-size:clamp(1.16rem,1.6vw,1.6rem);margin:0}
+.qd-overview .qd-tag {font-size:10px;letter-spacing:.02em;font-weight:600}
+.st-key-qd_workspace_slot iframe {display:block;width:100%;border:0;background:#090d13}
+.st-key-overview_studies [role="tablist"] {gap:22px}
+.st-key-overview_studies [role="tab"] {padding-inline:0}
+@media(max-width:720px) {
+  .stApp:has(.qd-overview) .qd-page {flex-direction:row;justify-content:space-between;height:30px}
+  .st-key-qd_page_header:has(.qd-overview) [data-testid="stForm"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap;gap:8px}
+  .st-key-qd_page_header:has(.qd-overview) [data-testid="stForm"] [data-testid="stColumn"] {width:auto!important;min-width:0}
+}
 </style>
 """
 

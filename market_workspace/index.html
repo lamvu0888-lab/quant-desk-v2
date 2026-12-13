@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quant Desk · Market overview</title>
+<link rel="stylesheet" href="desk.css">
+</head>
+<body>
+<main id="desk">
+  <header id="demoNav" hidden>
+    <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#73e1c3"/><g fill="#0f2526"><path d="M7 18h5v10H7zM15 9h5v15h-5zM23 13h5v7h-5z"/><path d="M9 14h1v16H9zM17 6h1v21h-1zM25 8h1v16h-1z"/></g></svg>Quant Desk</div>
+    <span class="navTitle">Market overview</span>
+    <nav class="seg" aria-label="Preview ticker" id="symbols"></nav>
+    <div class="grow"></div>
+    <span class="preview"><i data-icon="lab"></i> Synthetic preview</span>
+    <button class="icon" data-action="full" aria-label="Toggle full screen" title="Toggle full screen"><i data-icon="expand"></i></button>
+  </header>
+  <div id="summary" class="card">
+    <div class="instrument">
+      <div class="name"><b id="symbol"></b><span id="name"></span></div>
+      <div class="quote"><strong id="spot"></strong><span id="change"></span></div>
+    </div>
+    <div class="stat" id="rangeBox"><label>Session range</label><div class="range"><span id="low"></span><span id="high"></span></div><div class="scale" id="rangeTrack"><i></i></div></div>
+    <div class="stat" id="netBox"><label>Net premium</label><div class="val"><b id="flowTotal"></b><svg id="flowMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
+    <div class="stat" id="gammaBox"><label>Net gamma <small>/ 1% move</small></label><div class="val"><b id="gex"></b><svg id="gexMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
+    <div class="stat" id="ivBox"><label>IV rank</label><div class="val"><b id="ivRank"></b><span id="iv30"></span></div></div>
+  </div>
+  <div id="delay" role="status" hidden></div>
+  <div class="context">
+    <span id="signal"></span><strong id="setup"></strong><span id="reason"></span>
+    <div class="grow"></div>
+    <button id="contextButton" aria-expanded="false" aria-controls="details"><span id="detailText"></span><i data-icon="down"></i></button>
+  </div>
+  <div id="details" class="card" hidden></div>
+  <div class="upper">
+    <section class="card primary">
+      <div class="bar chartbar">
+        <h2><i data-icon="candle"></i>Price action</h2>
+        <div id="periods" class="seg" role="group" aria-label="Candle interval">
+          <button data-period="1">1m</button><button data-period="3">3m</button><button data-period="5">5m</button><button data-period="15">15m</button>
+        </div>
+        <div class="grow"></div>
+        <div class="tools">
+          <button class="icon" id="chartStyle" data-action="style" title="Switch chart style" aria-label="Switch to line chart"><i data-icon="line"></i></button>
+          <button class="icon" data-action="out" title="Zoom out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+          <button class="icon" data-action="in" title="Zoom in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+          <button class="icon" data-action="fit" title="Reset to session" aria-label="Reset to session"><i data-icon="reset"></i></button>
+          <button class="icon" data-action="focus" title="Expand chart" aria-label="Expand chart" aria-pressed="false"><i data-icon="expand"></i></button>
+        </div>
+      </div>
+      <div class="legend">
+        <div id="studies" role="group" aria-label="Chart overlays">
+          <button data-study="fast" style="--study:var(--blue)">EMA 9</button>
+          <button data-study="slow" style="--study:var(--gold)">EMA 21</button>
+          <button data-study="vwap" style="--study:var(--purple)">VWAP</button>
+        </div>
+        <div id="ohlc"></div>
+      </div>
+      <div id="plot" tabindex="0" role="group" aria-label="Price and net premium. Use arrows to inspect bars, plus and minus to zoom, Escape to clear.">
+        <svg id="drawing" aria-hidden="true"></svg>
+        <div id="pointer" aria-hidden="true"></div>
+        <div class="flowLabel"><span>Net premium</span><button id="flowMode" data-action="flow" title="Switch between five-minute and cumulative premium">5m <i data-icon="swap"></i></button><b id="binValue"></b></div>
+        <div id="noBars" class="empty" hidden></div>
+        <div id="noFlow" hidden></div>
+      </div>
+      <div class="plotFooter"><span id="chartSource"></span><button id="pin" data-action="clear" title="Clear selection" hidden></button><span class="grow"></span><span id="chartTime"></span></div>
+    </section>
+    <aside>
+      <section class="card levels">
+        <div class="bar"><h2><i data-icon="levels"></i>Key levels</h2><span class="grow"></span><span id="levelScope"></span></div>
+        <div id="levels"></div>
+      </section>
+      <section class="card mix">
+        <div class="bar"><h2><i data-icon="donut"></i>Premium mix</h2><div class="grow"></div><span id="printCount"></span></div>
+        <div id="mix"></div>
+      </section>
+    </aside>
+  </div>
+  <div class="lower">
+    <section class="card ladder">
+      <div class="bar">
+        <h2><i data-icon="layers"></i>Gamma by strike</h2><div class="grow"></div>
+        <div class="seg" role="group" aria-label="Gamma view">
+          <button data-gamma="split">Calls / puts</button><button data-gamma="net">Net</button>
+        </div>
+      </div>
+      <div id="strikeHead" class="head"></div>
+      <div class="rows" id="strikes" role="group" aria-label="Select a strike to mark it on the chart"></div>
+      <footer><span id="gammaSource"></span><button data-action="center" id="center"><i data-icon="target"></i> Near spot</button></footer>
+    </section>
+    <section class="card tape">
+      <div class="bar"><h2><i data-icon="tape"></i>Large option trades</h2><div class="grow"></div>
+        <div class="seg" role="group" aria-label="Filter large trades">
+          <button data-type="All">All</button><button data-type="Call">Calls</button><button data-type="Put">Puts</button>
+        </div>
+      </div>
+      <div class="head tradeRow">
+        <button data-sort="time">Time <i></i></button><span>Contract</span><span class="side">Side</span><span class="size">Size</span><span class="tradePrice">Price</span><button data-sort="premium">Premium <i></i></button>
+      </div>
+      <div class="rows" id="trades" role="group" aria-label="Select a print to locate it on the chart"></div>
+      <div id="printDetail" hidden></div>
+      <footer><span id="tapeSource"></span><span id="shown"></span></footer>
+    </section>
+  </div>
+  <div class="statusbar"><button id="healthButton" aria-expanded="false" aria-controls="health"><i data-icon="pulse"></i><span id="healthLabel"></span><i data-icon="down"></i></button><div class="grow"></div><span id="tradingDay"></span></div>
+  <div class="card" id="health" hidden></div>
+  <div id="announce" class="sr" role="status"></div>
+</main>
+<script src="chart.js"></script>
+<script src="desk.js"></script>
+</body></html>
