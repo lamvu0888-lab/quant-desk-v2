@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from market_session import ET
+from profile_books import PROFILE_KINDS
 from paper_plan_history import PRICE_SOURCES, display_plans, historical_plan, observations_at
 from cash_pair import CASH_STATES
 from instrument_universe import FEATURES, OCC, is_security, root_matches
@@ -150,6 +151,7 @@ REASONS = {
 # Ledger reasons are engine-owned literals. Match exact phrases or the known
 # compound timeout prefix; do not display unrecognized provider messages.
 FILL_REASONS = {
+    "New profile paper entries are paused", "Another position is open for this profile setup and ticker",
     "Waiting for fresh watchlist permission for this ticker", "Fill window elapsed without fresh watchlist permission",
     "Watchlist permission changed during paper fill verification", "Waiting for the originating ticker and cash price provider",
     "Waiting for a paper fill", "Paper trading disabled for ticker", "Synthetic data excluded from paper execution",
@@ -170,6 +172,7 @@ FILL_REASONS = {
     "Ranked contract identity, quote or quantity is invalid", "Ranked OCC identity or contract specifications are inconsistent",
 }
 TRACKS = {"original": "Original", "early": "Early 3m", "kli": "Key Level Intelligence"}
+PAPER_TRACKS = {**TRACKS, **PROFILE_KINDS}
 INTENTS = "paper_scan_last_intent"
 DB_ERRORS = (sqlite3.Error, psycopg.Error, OSError, ValueError)
 
@@ -435,7 +438,7 @@ def save(journal, rows):
                 from paper_evidence import safe_rank_counts
                 families = dict(payload.get("families") or {})
                 counts = {}
-                for key, track in TRACKS.items():
+                for key, track in PAPER_TRACKS.items():
                     rank = attempts.get(track) or {}
                     if rank.get("evaluated_gates") and "paper" in (payload.get("scan_grants") or ()):
                         counts[key] = {k:safe_rank_counts(rank.get(k)) for k in ("near_money_gates","evaluated_gates")}
@@ -461,7 +464,7 @@ def save(journal, rows):
                     journal._insert(db, audit_id, symbol, RANK_ATTEMPT, session, at,
                                     {"scan_id": ident, "attempts": attempts})
             for family, ident in (payload.get("refs") or {}).items():
-                if family in TRACKS:
+                if family in PAPER_TRACKS:
                     reserved = time_or_none((payload.get("queued_at") or {}).get(family)) or at
                     db.execute(sql,(f"{INTENTS}:{symbol}:{family}",symbol,INTENTS,family,
                                     utc(reserved).isoformat(timespec="microseconds"),json.dumps({"ref":ident})))
@@ -497,7 +500,7 @@ def ledger_evidence(row, symbol, family, queued, now):
     if not isinstance(trade, dict):
         return {**result, "blocker":"Paper ledger record unverified"}
     if (not updated or (updated < queued or now is not None and updated > now) or trade.get("symbol") != symbol
-            or trade.get("track","Original") != TRACKS[family]):
+            or trade.get("track","Original") != PAPER_TRACKS[family]):
         return {**result,"blocker":"Paper ledger identity or timestamp unverified"}
     result["at"] = _stamp(updated)
     state = trade.get("state")
@@ -593,9 +596,15 @@ def worker_status(journal, symbol, now):
     p = payload or {}
     refs = p.get("refs") or {}
     families = {}
-    for key in TRACKS:
+    for key in PAPER_TRACKS:
         phase = (p.get("families") or {}).get(key,"not scanned" if not at else "unverified")
         blockers = p.get(key+"_reasons") or []
+        if key in PROFILE_KINDS and key not in (p.get("families") or {}):
+            phase = p.get("profile_default", "not scanned")
+            if p.get("profile_evaluation_error"):
+                phase, blockers = "data not ready", ["Profile evaluation unavailable"]
+            elif p.get("profile_reason"):
+                blockers = [p["profile_reason"]]
         if phase == "not scanned" or phase == "data not ready" and p.get("phase")=="no_prices":
             if p.get("phase") in WAITING and p["phase"] != "evaluated":
                 blockers = [WAITING[p["phase"]]]
@@ -619,7 +628,9 @@ def worker_status(journal, symbol, now):
                     record["phase"] = fill["phase"]
                     if fill.get("blocker"):
                         record["blockers"] = [fill["blocker"]]
-        families[key] = record
+        if (key not in PROFILE_KINDS or "profile_default" in p or key in (p.get("families") or {})
+                or record["last_intent"] or p.get("profile_evaluation_error")):
+            families[key] = record
     scan_grants = p.get("scan_grants")
     scan_revision = p.get("scan_watchlist_revision")
     scan_worker = p.get("scan_worker_revision")
@@ -716,7 +727,7 @@ def render_status(data):
     for root, diagnostic in (data["footprint"] or {}).items():
         st.caption(f"{root} futures · {diagnostic['price'] or 'price unverified'} · {diagnostic['footprint'] or 'footprint unverified'}")
     for key, rec in data["families"].items():
-        st.write(f"**{TRACKS[key]}** · {rec['phase']}" + (f" · {rec['status']}" if rec["status"] else ""))
+        st.write(f"**{PAPER_TRACKS[key]}** · {rec['phase']}" + (f" · {rec['status']}" if rec["status"] else ""))
         if rec["blockers"]:
             st.caption(" · ".join(rec["blockers"]))
         if rec.get("near_money_rejections"):

@@ -19,9 +19,11 @@ from gemini_advisor import AdvisorQueue, BASELINE, OpenAIAdvisor, configured_adv
 from gemini_views import paper_comparison
 from early_flow import EARLY, STANDARD
 from entry_comparison import paired_entries, summarize
+from instrument_universe import DEFAULT_MONITORED
 from market_session import ET, active_session, rth_bounds, session_state
 from paper_engine import DAILY_STOP, HEARTBEAT_MAX_AGE, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
+from profile_books import PROFILE_BOOKS
 from research_journal import Journal
 from settings import Settings
 from terminal_data import eastern_timestamp, time_or_none
@@ -292,6 +294,23 @@ def demo():
     return rows, [day_report(rows, day)], now, now, False
 
 
+def _profile_summary(trades, session):
+    """Each row is a separate paper book. A missing exit has no closed P/L."""
+    summary = []
+    for book in PROFILE_BOOKS:
+        rows = [t for t in trades if t["track"] == book and t["session"] == session]
+        closed = [realized(t) for t in rows if t["state"] == "CLOSED"]
+        summary.append({"Profile strategy": book, "Reserved": sum(bool(t.get("entry_audit")) for t in rows),
+                        "Pending": sum(t["state"] == "PENDING" for t in rows),
+                        "Open": sum(t["state"] == "OPEN" for t in rows),
+                        "Closed": len(closed),
+                        "Skipped": sum(t["state"] == "SKIPPED" for t in rows),
+                        "Unresolved": sum(t["state"] == "UNRESOLVED" for t in rows),
+                        "Closed P/L ($)": round(sum(closed), 2) if closed else None,
+                        "Win rate (%)": round(100 * sum(p > 0 for p in closed) / len(closed), 1) if closed else None})
+    return summary
+
+
 def dashboard(selected_symbol=None, *, preview=None, paused=False):
     import pandas as pd
     import streamlit as st
@@ -392,13 +411,22 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             st.warning("Daily loss halt applies to budgeted paper entries.")
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
-        all_trades = trades
+        # Keep the existing timing, ABC and exit comparisons on their original populations.
+        comparison_trades = [t for t in trades if t.get("track") not in PROFILE_BOOKS]
+        profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
+        show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
         from paper_engine import KLI
-        selected_book = st.radio("Paper strategy", [BASELINE, KLI], horizontal=True, key="paper_strategy_filter")
+        choices = [BASELINE, EARLY, KLI, *PROFILE_BOOKS] if show_profiles else [BASELINE, KLI]
+        selected_book = st.radio("Paper strategy", choices, horizontal=True, key="paper_strategy_filter")
         trades = [t for t in trades if t.get("track", BASELINE) == selected_book]
         opened = [t for t in trades if t["state"] == "OPEN"]
         marks = [value for t in opened if (value := unrealized(t, now)) is not None]
         closed = [t for t in trades if t["state"] == "CLOSED"]
+        if selected_book in PROFILE_BOOKS:
+            st.caption(f"Independent paper book · all sessions · {sum(bool(t.get('entry_audit')) for t in trades)} reservations · "
+                       f"{sum(t['state'] == 'PENDING' for t in trades)} pending · "
+                       f"{sum(t['state'] == 'SKIPPED' for t in trades)} skipped · "
+                       f"{sum(t['state'] == 'UNRESOLVED' for t in trades)} unresolved")
         a, b, c, d = st.columns(4)
         a.metric("Realized P/L", f"${sum(map(realized, trades)):,.2f}")
         b.metric("Unrealized P/L", f"${sum(marks):,.2f}" if marks or not opened else "—",
@@ -425,6 +453,18 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                    "Details": t["reason"]} for t in rows])
             if compare:
                 frame.insert(0, "Paper strategy", ["ABC paper" if t.get("track") == "Gemini paper" else t.get("track", BASELINE) for t in rows])
+            elif not frame.empty and selected_book in PROFILE_BOOKS:
+                # Preserve the proposed contract even for a pending or rejected entry.
+                selected = [(t["plan"].get("contract_recommendation") or {}).get("selected") or {} for t in rows]
+                frame.rename(columns={"Alert ET": "Reserved ET", "Contract": "Filled contract"}, inplace=True)
+                frame.insert(2, "Reserved contract", [s.get("contract") for s in selected])
+                frame.insert(3, "Rank venue", [s.get("source") for s in selected])
+                frame.insert(4, "Limit ask", [s.get("ask") for s in selected])
+                frame.insert(6, "Fill venue", [t.get("entry_quote_source") for t in rows])
+                frame["Reserved ET"] = [display_time(t["origin"]) if t.get("entry_audit") else None for t in rows]
+                frame["Reservation ID"] = [t["id"] if t.get("entry_audit") else None for t in rows]
+                frame["Realized $"] = [realized(t) if t["fills"] else None for t in rows]
+                frame.drop(columns=["Scenario", "Plan version", "Emergency limit $"], inplace=True)
             if frame.empty:
                 st.caption("No records yet.")
             else:
@@ -433,6 +473,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
 
         positions, history, learning, gemini = st.tabs(["Open positions", "Trade history", "Daily learning", "ABC paper comparison"])
         with positions:
+            if selected_book in PROFILE_BOOKS and (pending := [t for t in trades if t["state"] == "PENDING"]):
+                st.write("Pending reservations")
+                table(pending)
+                st.write("Open positions")
             table(opened)
             managed = [t for t in opened if t["plan"].get("contract_recommendation")]
             if managed:
@@ -472,7 +516,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             else:
-                paper_comparison([t for t in all_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
+                paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
         if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
             group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
             slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
@@ -485,8 +529,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                            "Closed returns use exit bids, both commissions and the selected extra slippage. "
                            "A stop before any TP1 fill is the false-positive measure. MAE/MFE use observed executable bids. "
                            "Small or unmatched samples cannot establish a timing advantage.")
-                st.dataframe(summarize(signals, all_trades, group, slip), hide_index=True)
-                pairs = paired_entries(signals, all_trades)
+                st.dataframe(summarize(signals, comparison_trades, group, slip), hide_index=True)
+                pairs = paired_entries(signals, comparison_trades)
                 st.caption(f"{len(pairs)} matched signals. Pairs share session, ticker, provider, expiry, side, setup "
                            "and trigger within ten minutes. Positive values favor Early. Premium comparisons require the same contract.")
                 if pairs:
@@ -539,7 +583,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 st.caption("Budget-trial journal unavailable.")
             if selected_symbol:
                 experiments = [t for t in experiments if t["symbol"] == selected_symbol]
-            st.dataframe(exit_summary(all_trades+experiments, group, slip),hide_index=True)
+            st.dataframe(exit_summary(comparison_trades+experiments, group, slip),hide_index=True)
             with st.expander("Matched fixed-stop research replay"):
                 from collections import defaultdict
                 tapes = defaultdict(list)
@@ -551,7 +595,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.caption("Waiting for recorded bid and underlying observations.")
                 matched = []
                 stopped = recovered = 0
-                for t in all_trades:
+                for t in comparison_trades:
                     if t.get("state") != "CLOSED" or t["id"] not in tapes:
                         continue
                     tape = tapes[t["id"]]
@@ -608,10 +652,17 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             days = {report["day"] for report in reports}
             if not is_demo:
                 days.add(str(active_session(now)))
+                days.update(t["session"] for t in profiles)
             if not days:
                 st.caption("A report appears after a completed market session.")
                 return
             chosen = st.selectbox("Session", sorted(days, reverse=True))
+            if show_profiles:
+                st.write("Volume profile & market structure · Paper ledger")
+                st.caption("Each strategy has a separate book and can hold the same option. "
+                           "Reserved counts include only recorded reservations. P/L and win rate use closed trades only. "
+                           "Check session evidence for scan coverage.")
+                st.dataframe(_profile_summary(profiles, chosen), hide_index=True, width="stretch")
             if not is_demo:
                 from contextlib import closing
                 from paper_worker_report import _StatusReader
@@ -638,6 +689,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         except DB_ERRORS:
                             st.caption("The shared journal could not verify session decisions.")
             review = next((report for report in reports if report["day"] == chosen), None)
+            if show_profiles:
+                st.write("Original strategy · Daily learning")
             if not review:
                 st.caption("The after-close learning report is pending.")
                 return

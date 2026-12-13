@@ -14,12 +14,13 @@ from live_chain import occ_info
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS
 from paper_engine import ceil_minute, realized
-from paper_scan_health import FILL_REASONS, STATUSES, TRACKS, _reasons, _stamp, ledger_evidence
+from paper_scan_health import FILL_REASONS, STATUSES, PAPER_TRACKS as TRACKS, _reasons, _stamp, ledger_evidence
+from profile_books import PROFILE_BOOKS, PROFILE_KINDS
 from structural_risk import MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS
 from terminal_data import numeric, time_or_none
 
 EVENT = "paper_scan_event"
-SETUPS = {EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch", "Range reversal",
+SETUPS = {*PROFILE_BOOKS, EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch", "Range reversal",
           "Range reversal watch", "VWAP reclaim", "VWAP rejection", "Liquidity sweep reclaim",
           "Liquidity sweep rejection", "Failed breakout and liquidity trap", "Early confirmed breakout",
           "Key level rejection", "Key level bounce"}
@@ -146,13 +147,14 @@ def _et(value):
 
 def session_report(db, sql, symbol, session):
     opened, closed = rth_bounds(session)
-    query = """SELECT id,kind,origin,payload FROM qd25_observation WHERE symbol=?
-        AND kind IN ('paper_scan_event','candidate','early_paper_entry','kli_paper_entry','paper_entry_event') AND origin>=? AND origin<? ORDER BY origin,id"""
+    kinds = ("paper_scan_event", "candidate", "early_paper_entry", "kli_paper_entry", "paper_entry_event", *PROFILE_KINDS)
+    query = f"""SELECT id,kind,origin,payload FROM qd25_observation WHERE symbol=?
+        AND kind IN ({",".join("?" for _ in kinds)}) AND origin>=? AND origin<? ORDER BY origin,id"""
     args = (symbol, opened.isoformat(timespec="microseconds"), closed.isoformat(timespec="microseconds"))
     scans, candidates, queued = [], [], {}
     rank_refs, post_books, opening = {}, {}, []
     counts, gates = Counter(), Counter()
-    for ident, kind, origin, raw in db.execute(sql(query), args):
+    for ident, kind, origin, raw in db.execute(sql(query), (symbol, *kinds, *args[1:])):
         p = json.loads(raw)
         at = time_or_none(origin)
         if kind == "paper_entry_event":
@@ -173,14 +175,23 @@ def session_report(db, sql, symbol, session):
                                     score=p["stages"]["kli"]["score"], price_confirmed=kli["price_only_confirmed"],
                                     other_checks=" · ".join(kli.get("independent_blocks", [])),
                                     setup_only=kli["shadow_setup_passed"]))
-            for family, phase in p["families"].items():
+            phases = dict(p["families"])
+            if p.get("profile_default"):
+                for family in PROFILE_KINDS:
+                    phases.setdefault(family, p["profile_default"])
+            for family, phase in phases.items():
                 counts[(family, phase)] += 1
                 reasons = set(p.get(family + "_reasons", []))
+                if family in PROFILE_KINDS and family not in p["families"] and p.get("profile_reason"):
+                    reasons.add(p["profile_reason"])
                 for field in ("rank_gate", "capacity_gate"):
                     reasons.add(p.get("stages", {}).get(family, {}).get(field))
                 gates.update((family, reason) for reason in reasons if reason)
             for family, ref in p.get("refs", {}).items():
                 queued.setdefault(ref, (family, time_or_none(p.get("queued_at", {}).get(family)) or at, p))
+        elif kind in PROFILE_KINDS:
+            if p.get("paper_producer") == "standalone" and p.get("paper_only") is True:
+                queued.setdefault(ident, (kind, at, {}))
         elif kind in ("early_paper_entry", "kli_paper_entry"):
             if (p.get("plan") or {}).get("paper_producer") == "standalone":
                 family = "early" if kind == "early_paper_entry" else "kli"
@@ -220,18 +231,20 @@ def session_report(db, sql, symbol, session):
         stage = scan.get("stages", {}).get(family, {})
         bar_at = time_or_none(stage.get("entry_bar"))
         delay = (at-bar_at).total_seconds() if bar_at and bar_at <= at else None
-        timelines.append({"family": TRACKS[family], "queued_et": _et(at), "state": state["phase"],
+        timelines.append({"family": TRACKS[family], "reservation_id": ref, "queued_et": _et(at), "state": state["phase"],
                           "ledger": state.get("position_state"), "reason": state["blocker"],
                           "filled_et": _et(ts), "closed_et": _et(trade.get("closed")), "contract": state.get("contract") or stage.get("contract"),
                           "first_book_et":_et(first.get("quote_at")),
                           "first_book_venue":first.get("source") if first.get("source") in ("Webull","Schwab") else None,
                           "first_book_gate":first.get("gate") if first.get("gate") in (
-                              "missing_ask","missing_size","ask_above_limit","wide_spread","size_or_capacity","passed","invalid_receipt") else None,
+                              "missing_ask","missing_size","ask_above_limit","wide_spread","size_or_capacity","passed","invalid_receipt","unverified_book") else None,
                           "first_passing_book_et":_et(passed.get("quote_at")),
                           "entry_source":venue if venue in ("Webull","Schwab") else None,
                           "quantity":numeric(trade.get("qty")),
                           "entry_ask": state.get("entry_ask"), "setup_to_queue_s": delay,
                           "queue_to_fill_s": (ts-at).total_seconds() if ts else None, "net_pnl": pnl})
+        if family in PROFILE_KINDS:
+            continue
         profile = scan.get("session_profile") or {}
         for window in ("prior", "developing"):
             test = profile.get("tests", {}).get(family, {}).get(window) or {}

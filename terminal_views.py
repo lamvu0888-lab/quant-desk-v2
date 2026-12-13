@@ -1409,8 +1409,10 @@ def trade_plan(ctx):
     from market_session import session_state
     from movement_command import confirmed_direction
     from paper_scan_health import panel as paper_worker_status
+    from profile_books import PROFILE_BOOKS
     from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
 
+    ledger_url = "https://quant-desk-v2-lxhzdtkhkjjz2zcpitzb65.streamlit.app/"
     positions = pinned_positions(ctx, all_tracks=True)
     if positions is None:
         with st.container(border=True):
@@ -1418,11 +1420,14 @@ def trade_plan(ctx):
             st.caption(f"{ctx.ticker} · {ctx.price_provider} · Paper only")
             st.markdown("**WAIT** · Paper position status unavailable")
             st.write("No new strategy is shown until this dashboard can check for open paper positions.")
-            st.link_button("Open Paper Trading ledger", "https://quant-desk-v2-lxhzdtkhkjjz2zcpitzb65.streamlit.app/")
+            st.link_button("Open Paper Trading ledger", ledger_url)
         paper_worker_status(ctx)
         trade_movement_review(ctx)
         return
 
+    # Independent profile simulations must never lock the primary Trade Plan.
+    profiles = [p for p in positions if p.get("track") in PROFILE_BOOKS]
+    positions = [p for p in positions if p.get("track") not in PROFILE_BOOKS]
     read = read_workspace(ctx)
     mode = configured_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
@@ -1463,6 +1468,15 @@ def trade_plan(ctx):
                     st.caption("Opening exception · Tradytics unavailable; broker price and pressure confirmed.")
                 st.caption("A qualified setup is not a paper fill. The worker still checks execution and risk.")
         st.caption("Strategy focus updates with current evidence. Strategy details are optional.")
+    if profiles:
+        with st.expander(f"Independent paper positions · {len(profiles)} open"):
+            st.dataframe([{"Profile strategy": p["track"], "Contract": p.get("contract"),
+                           "Open qty": p.get("remaining"), "Entry ask": p.get("entry_ask"),
+                           "Stop": p.get("current_stop") or (p.get("plan") or {}).get("stop"),
+                           "TP1": (p.get("plan") or {}).get("tp1"),
+                           "Status": "Exit pending" if p.get("exit_qty") else p.get("exit_status", "HOLD"),
+                           "Details": p.get("reason")} for p in profiles], hide_index=True, width="stretch")
+            st.link_button("Open Paper Trading ledger", ledger_url)
     paper_worker_status(ctx)
     with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:
         if details.open:

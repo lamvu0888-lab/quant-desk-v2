@@ -1,6 +1,6 @@
 # Quant Desk 3.0.0-rc3
 
-[Volume profile and market structure](docs/PROFILE_STRUCTURE.md) describes the optional intraday overlays and four independent shadow setups for SPY, QQQ and SPX.
+[Volume profile and market structure](docs/PROFILE_STRUCTURE.md) describes the optional intraday overlays and four independent options paper books plus shadow replay for SPY, QQQ and SPX/SPXW.
 
 [Market Overview](docs/MARKET_WORKSPACE.md) puts Price & large orders and 0DTE gamma alongside key levels, volume delta and session changes. A later gamma expiry is labeled with its actual date and days to expiry. Select a level or trade to mark it on the chart. Trade Plan compares listed options for SPY, QQQ and SPX, explains a selection or why the comparison failed, and can open the exact series in Options Contract Intelligence. Read the [Windows installation and rollback guide](V3_GUIDE.md) and [RC3 research and limitations](V3_INTEGRATED_RESEARCH.md).
 

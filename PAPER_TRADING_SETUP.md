@@ -11,6 +11,8 @@ Open **Paper worker status** in the single Trade Plan view or the standalone Pap
 
 New standalone Original, Early and KLI entries for SPX/SPXW, SPY and QQQ use one paper contract per signal. Per-entry dollar risk, premium debit and daily loss limits do not gate these entries. The worker still checks the strategy setup, structural stop, reward/risk and executable contract quotes. It manages losses at the strategy stop or on confirmed invalidation. Recorded dollar risk is an estimate. Existing positions keep their recorded policy.
 
+The [four volume profile and market structure setups](docs/PROFILE_STRUCTURE.md) use independent options paper books. Each book can hold one position per ticker at the same time as the primary account. Their results appear separately in the paper dashboard. To pause only these new entries, set `QD_PROFILE_PAPER_ENTRIES=false` on the standalone worker and restart it. Keep the worker running for protective exits. Read the profile rollback instructions before reverting to an older build.
+
 ### Reading option and opening evidence
 
 Open **Session decisions and volume-profile research** for a ticker and date. Match the immutable `paper_scan_event` to its `paper_rank_attempt` by both IDs and the decision timestamp. GET READY can have a developing contract and still lack a reservation. The ranking table separates ATM and adjacent OTM rejection counts from all venue evaluations. Counts precede deduplication. Missing historical strike groups stay blank. Book detail is bounded, with omitted counts, and cannot establish complete market coverage.
