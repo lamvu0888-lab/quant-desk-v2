@@ -36,7 +36,7 @@
   <div class="upper">
     <section class="card primary">
       <div class="bar chartbar">
-        <h2><i data-icon="candle"></i>Price action</h2>
+        <h2><i data-icon="candle"></i>Price &amp; trades</h2>
         <div id="periods" class="seg" role="group" aria-label="Candle interval">
           <button data-period="1">1m</button><button data-period="3">3m</button><button data-period="5">5m</button><button data-period="15">15m</button>
         </div>
@@ -55,10 +55,37 @@
           <button data-study="slow" style="--study:var(--gold)">EMA 21</button>
           <button data-study="vwap" style="--study:var(--purple)">VWAP</button>
         </div>
+        <div class="bubbleControls">
+          <button id="bubbleToggle" aria-pressed="true" aria-controls="bubbles" title="Toggle large option trades">
+            <svg aria-hidden="true" viewBox="0 0 18 14"><circle cx="6" cy="8" r="5" fill="var(--green)"/><circle cx="13" cy="5" r="3.5" stroke="var(--red)" stroke-width="1.5" fill="var(--surface)"/></svg>
+            Bubbles <span id="bubbleCount"></span>
+          </button>
+          <button id="bubbleSettings" aria-label="Bubble settings and legend" aria-expanded="false" aria-controls="bubbleMenu"><i data-icon="down"></i></button>
+        </div>
         <div id="ohlc"></div>
+      </div>
+      <div id="bubbleMenu" class="card" hidden>
+        <div class="bubbleChoice">Bubbles
+          <div class="seg" role="group" aria-label="Bubble density">
+            <button data-density="auto">Auto</button><button data-density="all">All</button><button data-density="off">Off</button>
+          </div>
+        </div>
+        <div class="bubbleChoice">Trades
+          <div class="seg" role="group" aria-label="Filter trades and bubbles">
+            <button data-kind="All">All</button><button data-kind="Call">Calls</button><button data-kind="Put">Puts</button>
+          </div>
+        </div>
+        <div class="bubbleLegend">
+          <span><b class="call buy">C</b>Call buy</span><span><b class="put buy">P</b>Put buy</span>
+          <span><b class="call sell">C</b>Call sell</span><span><b class="put sell">P</b>Put sell</span>
+        </div>
+        <p>Size follows premium. Gray marks an unverified side. A dashed rim marks a prior close.</p>
+        <p id="bubbleScope"></p>
       </div>
       <div id="plot" tabindex="0" role="group" aria-label="Price and net premium. Use arrows to inspect bars, plus and minus to zoom, Escape to clear.">
         <svg id="drawing" aria-hidden="true"></svg>
+        <div id="bubbles" role="group" aria-label="Large option prints"></div>
+        <div id="bubbleTip" role="tooltip" hidden></div>
         <div id="pointer" aria-hidden="true"></div>
         <div class="flowLabel"><span>Options flow</span><button id="flowMode" data-action="flow" title="Switch between five-minute and cumulative premium">5m <i data-icon="swap"></i></button><b id="binValue"></b></div>
         <div id="noBars" class="empty" hidden></div>
@@ -121,6 +148,7 @@
   <div class="card" id="health" hidden></div>
   <div id="announce" class="sr" role="status"></div>
 </main>
+<script src="bubbles.js"></script>
 <script src="chart.js"></script>
 <script src="studies.js"></script>
 <script src="desk.js"></script>

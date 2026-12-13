@@ -1,6 +1,6 @@
 /* Session-only chart. All coordinates use minutes from the exchange open.
    Never fill an absent minute or attach an option price to the cash axis. */
-function createChart({ $, num, fmt, money, sign, icon, notify }) {
+function createChart({ $, num, fmt, money, sign, icon, notify, bubbles }) {
   const zone = $('plot'), svg = $('drawing'), pointer = $('pointer');
   const colors = {up:'#41d6ac', down:'#fc7081', grid:'#202a36', muted:'#94a6bc',
                   fast:'#6ca9ff', slow:'#f4bf63', vwap:'#b29aff'};
@@ -222,6 +222,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
       }
     }
     svg.innerHTML=markup.join('');
+    bubbles.draw({data,open,a,b,x,y,top,bottom,left,right,visible,period:p,active});
     $('noBars').hidden=visible.length>0;
     $('noBars').textContent=bars.length?'No completed candles in view':data.candles.length?'Waiting for a complete interval':data.health.bars.detail;
     $('noFlow').hidden=subset.length>0;
@@ -256,6 +257,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
   }
   zone.addEventListener('pointermove',e=>{
     if(!geometry)return;
+    if(!drag && e.target.closest('[data-bubble]')){hover=null;inspect();return;}
     if(drag && state.size){
       const amount=Math.round((e.clientX-drag.x)/geometry.dx);
       state.offset=clamp(drag.offset+amount,0,Math.max(0,span-state.size));hover=null;
@@ -292,7 +294,7 @@ function createChart({ $, num, fmt, money, sign, icon, notify }) {
     if(a==='in'||a==='out')return zoom(a==='in'?.66:1.55);
     draw();
   }
-  return {setData,selection,action,
+  return {setData,selection,action,draw,
     period(p){settings.period=p;makeBars();fit();},
     study(key){settings[key]=!settings[key];draw();}};
 }

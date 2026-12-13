@@ -283,8 +283,6 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
 }
 @media(max-width:480px){
   #ohlc{display:none}#plot:focus-within{outline-offset:-2px}
-  .primary:has(#pointer svg) #studies{display:none}
-  .primary:has(#pointer svg) #ohlc{display:flex;flex:1;font-size:10.5px}
   .study .bar{height:26px}.bar{gap:3px}
   .study .bar h2{font-size:11.5px}.levelRow,.levelPrice,.levelName,#changes,#changes b{font-size:11px}
   #demoNav{gap:4px}#symbols button{padding:4px 7px}.preview{font-size:10px}
@@ -327,4 +325,72 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .short .bar{height:32px}
   .short .chartbar{height:37px}
   .short .context{min-height:31px}
+}
+
+/* Large option prints share the price pane's coordinate system. */
+.primary{position:relative}
+.bubbleControls,.bubbleControls button,.bubbleChoice,.bubbleLegend span{display:flex;align-items:center}
+.bubbleControls{gap:2px;margin-right:auto;white-space:nowrap}
+.bubbleControls button{font-size:11px;color:var(--soft);gap:4px;height:22px}
+#bubbleToggle svg{width:17px;height:14px}
+#bubbleToggle[aria-pressed=false]{opacity:.66;text-decoration:line-through}
+#bubbleCount{font:10.5px var(--mono);color:var(--muted)}
+#bubbleSettings{justify-content:center;width:18px}
+#bubbleSettings i svg{height:13px;width:13px}
+#bubbleMenu{max-height:calc(100% - 64px);overflow-y:auto;position:absolute;left:var(--pad);top:62px;z-index:8;width:min(282px,calc(100% - 2 * var(--pad)));padding:10px;background:#17212e;border-color:#3b4a61;box-shadow:0 8px 28px #0008;font-size:12px}
+.bubbleChoice{justify-content:space-between;gap:10px}
+.bubbleChoice+.bubbleChoice{margin-top:5px}
+#bubbleMenu .seg button{padding:3px 9px}
+#bubbleMenu p{margin:6px 0 0;font-size:11px;line-height:1.32;color:var(--muted)}
+#bubbleScope{color:var(--soft)!important}
+.bubbleLegend{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0;border-block:1px solid #303e50;margin-top:8px}
+.bubbleLegend span{gap:7px;color:var(--soft);font-size:11px}
+#bubbles{position:absolute;inset:0;pointer-events:none;z-index:2}
+#bubbles button,.bubbleLegend b{
+  --tint:var(--muted);display:grid;place-items:center;width:var(--size,15px);height:var(--size,15px);
+  border-radius:50%;font:700 clamp(8px,calc(var(--size,15px) * .57),11px)/1 var(--sans);
+  border:1.5px solid var(--tint);color:var(--tint);background:#10161fef;
+}
+:is(#bubbles,.bubbleLegend) .call.buy,:is(#bubbles,.bubbleLegend) .put.sell{--tint:var(--green)}
+:is(#bubbles,.bubbleLegend) .put.buy,:is(#bubbles,.bubbleLegend) .call.sell{--tint:var(--red)}
+:is(#bubbles,.bubbleLegend) .buy{background:var(--tint);color:#0a1018}
+#bubbles button{pointer-events:auto;position:absolute;transform:translate(-50%,-50%);box-shadow:0 0 0 1px #07121ed9;opacity:.92}
+#bubbles button.unknown{color:#d1dce8;border-color:#9aa9bc}
+#bubbles button.estimate{outline:1px dashed var(--gold);outline-offset:2px}
+#bubbles button:hover,#bubbles button:focus-visible,#bubbles button[aria-pressed=true]{opacity:1;outline:1.5px solid white;outline-offset:1px;z-index:3}
+#bubbles button[aria-pressed=true]{outline-color:var(--gold)}
+#bubbleTip{position:absolute;z-index:4;pointer-events:none;top:5px;right:9px;background:#121b28f7;border:1px solid #3e5065;border-radius:7px;padding:8px 10px;box-shadow:0 5px 20px #0006;color:var(--soft);font-size:11px;line-height:1.5;min-width:197px}
+#bubbleTip.onLeft{right:auto;left:9px}
+#bubbleTip>div{display:flex;justify-content:space-between;gap:9px}
+#bubbleTip>div:first-child{font-size:12px;color:var(--ink)}
+#bubbleTip .basis{margin-top:4px;padding-top:4px;border-top:1px solid var(--edge);color:var(--gold)}
+#bubbleTip b{font-variant-numeric:tabular-nums}
+@media(min-width:806px) and (max-width:1250px), (max-width:640px){
+  .legend #ohlc{display:none}
+  .primary:has(#pointer svg) #ohlc{display:flex;position:absolute;bottom:0;left:0;right:0;z-index:3;
+    background:var(--surface);padding-inline:var(--pad);justify-content:space-between;min-height:19px;align-items:center;pointer-events:none}
+  .primary:has(#pin:not([hidden])) #ohlc{display:none}
+}
+@media(max-width:980px){
+  .bubbleControls{margin:0 0 0 auto}
+  #bubbleSettings{width:22px}
+  .bubbleControls button{font-size:10.5px;height:21px}
+}
+@media(max-width:680px){
+  #bubbleMenu{top:53px;max-height:calc(100% - 54px);padding:7px 9px}
+  #bubbleMenu .seg button{padding-block:2px}
+  #bubbleMenu p{margin-top:4px;font-size:10.5px}
+  .bubbleLegend{padding-block:6px;margin-top:5px;gap:4px}
+  #bubbleTip{font-size:10px;padding:6px 8px;min-width:172px;line-height:1.36}
+  #bubbleTip>div:first-child{font-size:11px}
+  #bubbles button:before{content:"";position:absolute;inset:-5px;border-radius:50%}
+}
+@media(max-width:390px){
+  #studies{gap:8px}#studies button{gap:3px}#studies button:before{width:10px}
+  .bubbleControls button{gap:3px}#bubbleSettings{width:18px}
+}
+@media(max-width:346px){
+  #bubbleToggle svg{display:none}.legend{gap:0 4px}
+  #bubbleCount{font-size:9px}
+  .bubbleControls button,#studies button{font-size:10px}
 }

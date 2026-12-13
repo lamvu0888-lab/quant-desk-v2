@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from cash_pair import cash_quote_feed, feed_issue
 from dealer_integrity import validate_exposure
-from desk_analytics import FIVE_MINUTES, MINUTE, share_cvd
+from desk_analytics import FIVE_MINUTES, MINUTE, mark_orders, share_cvd
 from instrument_universe import INDEX_SYMBOLS, OCC, root_matches
 from market_session import ET, rth_bounds, session_state
 from terminal_data import (closed_flow_rows, expiration_date, numeric, positive, source_stamp,
@@ -213,7 +213,7 @@ def futures_delta(ctx, root, *, leg=None, feed=None, source):
     return _delta(ctx, root, source, unit, rows, note, cutoff)
 
 
-def _tape(ctx, prints, feed, opened, closed, floor, order_type):
+def _tape(ctx, prints, feed, opened, closed, floor, order_type, candles):
     receipt = _receipt(ctx, feed)
     if not receipt or ctx.expiry_waiting:
         return [], None, None
@@ -236,12 +236,25 @@ def _tape(ctx, prints, feed, opened, closed, floor, order_type):
         checked = row.get("side_checked") is True
         side = {"Bought": "Buy", "Sold": "Sell"}.get(row.get("side_label")) if checked else None
         kind = row.get("condition") if row.get("condition") in ("spread", "complex") else row.get("kind")
+        bid, ask = positive(row.get("bid")), positive(row.get("ask"))
+        if bid and ask and bid > ask:
+            bid = ask = None
         rows.append((at, dict(time=_clock(at), strike=strike, type=right.title(), side=side or "Unknown",
                               checked=checked, premium=premium, expiry=str(expiry), price=positive(row.get("price")),
-                              size=positive(row.get("size")), spot=positive(row.get("spot")),
+                              size=positive(row.get("size")), spot=positive(row.get("spot")), bid=bid, ask=ask,
+                              bubblePrice=None, bubbleBasis=None,
                               classification=str(kind or "Other").title()[:24])))
     rows.sort(key=lambda pair: pair[0])
-    return [r for _, r in rows[-250:]], rows[-1][0] if rows else None, receipt
+    rows = rows[-250:]
+    # Match by row index so simultaneous prints retain their own contracts and
+    # prices. Only the chart may use a labeled, immediately preceding close.
+    # The original spot and time-only tape pins must stay unchanged.
+    orders = [dict(index=i, stamp=at, spot=row["spot"], premium_usd=row["premium"])
+              for i, (at, row) in enumerate(rows)]
+    for mark in mark_orders(orders, candles, len(orders)):
+        row = rows[mark["index"]][1]
+        row.update(bubblePrice=mark["spot"], bubbleBasis=mark["spot_basis"])
+    return [row for _, row in rows], rows[-1][0] if rows else None, receipt
 
 
 def _decision(ctx, read, decision):
@@ -258,7 +271,7 @@ def _decision(ctx, read, decision):
 
 
 def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None, order_type=None,
-                      nearest=None, delta=None):
+                      nearest=None, delta=None, orders_enabled=True):
     """Project existing snapshots only. Candle labels mark starts, flow labels mark closes."""
     opened, closed = rth_bounds(ctx.session)
     candles, last_close = _candles(ctx, read, opened, closed)
@@ -267,7 +280,9 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
     gamma, strikes = ({}, []) if ctx.expiry_waiting else _dealer(ctx, read.get("gamma_feed"), ctx.expiry)
     walls = gamma.get("levels") if isinstance(gamma.get("levels"), dict) else {}
     floor = positive(premium)
-    tape, print_at, tape_received = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type)
+    tape, print_at, tape_received = ([], None, None)
+    if orders_enabled:
+        tape, print_at, tape_received = _tape(ctx, prints, prints_feed, opened, closed, floor, order_type, candles)
     vol = read.get("vol")
     surface = (vol.obj if _receipt(ctx, vol) and source_stamp("volatility", vol) == ctx.session else {})
     iv_rank, iv_30 = numeric(surface.get("iv_rank")), positive(surface.get("atm_iv_30d"))
@@ -300,6 +315,8 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
                        late=bool(tape_received and now - tape_received > 2 * MINUTE)),
         vol=_health(ctx, iv_rank is not None or iv_30 is not None, None,
                     "Session surface" if surface else "No verified surface"))
+    if not orders_enabled:
+        health["prints"] = dict(state="Disabled", time=None, detail="Large order markers are off")
     # Derive share CVD from the exact same validated minutes. Index comparisons
     # arrive from the existing comparison pane with their own symbol and source.
     if delta is None:
@@ -314,5 +331,5 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
                 ivRank=iv_rank, iv30=iv_30, gex=numeric(gamma.get("total")),
                 flip=positive(walls.get("flip")), callWall=positive(walls.get("call_wall")),
                 putWall=positive(walls.get("put_wall")), maxPain=positive(walls.get("max_pain")),
-                levels=levels, candles=candles, gamma=strikes, flow=flow, prints=tape,
+                levels=levels, candles=candles, gamma=strikes, flow=flow, prints=tape, ordersEnabled=orders_enabled,
                 premium=floor, orderType=order_type, decision=_decision(ctx, read, decision), health=health, **quote)

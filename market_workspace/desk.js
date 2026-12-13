@@ -45,7 +45,9 @@
     document.querySelectorAll(`[data-${key}]`).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset[key]===selected)));
   }
   const notify=msg=>set('announce',msg);
-  const chart=createChart({$,num,fmt,money,sign,icon,notify});
+  const bubbles=createBubbles({$,num,fmt,money,strike,esc,tradeKey,buttons,
+    side:()=>tapeType,redraw:()=>chart.draw(),pick:row=>selectTrade(row,true)});
+  const chart=createChart({$,num,fmt,money,sign,icon,notify,bubbles});
   const studies=createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date});
   const embedded=window.parent!==window;
 
@@ -204,7 +206,18 @@
     if(html!==lastLadder){const first=!$('strikes').querySelector('button');replaceRows('strikes',html);lastLadder=html;if(first||reset)center();}
   }
   function tradeKey(row){
-    return [row.time,row.expiry,row.strike,row.type,row.size,row.price,row.premium,row.spot,row.side,row.classification].join('/');
+    return [row.time,row.expiry,row.strike,row.type,row.size,row.price,row.premium,row.spot,row.side,row.classification,row.bubblePrice,row.bubbleBasis].join('/');
+  }
+  function selectTrade(row,fromChart=false){
+    const key=tradeKey(row);
+    const button=Array.from($('trades').children).find(b=>b.dataset.key===key);
+    if(!button)return;
+    const title=`${row.time} ET · ${strike(row.strike)} ${row.type} · ${money(row.premium)}`;
+    select({key,time:row.time,price:row.spot,detail:button.title,title:title+(num(row.spot)?'':' · time only')});
+    if(fromChart && pin){
+      const list=$('trades');
+      list.scrollTop+=button.getBoundingClientRect().top-list.getBoundingClientRect().top-(list.clientHeight-button.offsetHeight)/2;
+    }
   }
   function tape(){
     buttons('type',tapeType);
@@ -225,7 +238,7 @@
       <span class="side ${row.side==='Buy'?'up':row.side==='Sell'?'down':'muted'}">${row.side==='Unknown'?dash:esc(row.side)}</span>
       <span class="size">${fmt(row.size,0)}</span><span class="tradePrice">${fmt(row.price)}</span>
       <span class="gross" style="--pct:${row.premium*100/max}%;--tone:var(--${call?'green':'red'})">${money(row.premium)}</span></button>`;
-    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Detailed chart.');
+    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Advanced chart &amp; filters.');
     if(lastTape!==html){replaceRows('trades',html);lastTape=html;}
     set('shown',`${ordered.length} of ${data.prints.length} prints`);
   }
@@ -244,7 +257,7 @@
   function render(newData) {
     const key=[newData.ticker,newData.provider,newData.mode,newData.session,newData.scope,newData.premium,newData.orderType].join('|');
     const reset=key!==identity;
-    if(reset){identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
+    if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
     if(offline)buttons('symbol',data.ticker);
     stats();sources();levelsPanel();premium();ladder(reset);tape();
@@ -283,20 +296,18 @@
       const [level,price]=levels[+attr.level];
       return select({key:attr.key,level,price,title:`${level} · ${fmt(price)}`});
     }
-    if(attr.trade!==undefined){
-      const r=ordered[+attr.trade];
-      return select({key:attr.key,time:r.time,price:r.spot,detail:b.title,title:`${r.time} ET · ${strike(r.strike)} ${r.type} · ${money(r.premium)}${num(r.spot)?'':' · time only'}`});
-    }
+    if(attr.trade!==undefined)return selectTrade(ordered[+attr.trade]);
     if(attr.strike!==undefined){
       const price=data.gamma[+attr.strike].strike;
       return select({key:attr.key,price,title:`Strike · ${strike(price)}`});
     }
     if(attr.gamma){gammaView=attr.gamma;ladder(false);mark();return;}
-    if(attr.type||attr.sort) {
-      if(attr.type)tapeType=attr.type;
+    const filter=attr.type||attr.kind;
+    if(filter||attr.sort) {
+      if(filter)tapeType=filter;
       if(attr.sort){reverse=attr.sort!==sort||!reverse;sort=attr.sort;}
-      if(attr.type && pin?.time)select(null);
-      tape();$('trades').scrollTop=0;mark();return;
+      if(filter && pin?.time)select(null);
+      tape();$('trades').scrollTop=0;mark();chart.draw();return;
     }
     switch(attr.action){
       case 'focus':return focus(!$('desk').classList.contains('focus'));

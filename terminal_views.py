@@ -544,10 +544,10 @@ def price_panel(ctx, read):
         with st.expander("Price chart filters"):
             overlays = st.toggle("Levels & VWAP", value=True, key="overview_overlays", disabled=daily)
             a, b, c = st.columns(3)
-            show_orders = a.toggle("Large order markers", value=True, key="price_show_orders", disabled=daily)
+            show_orders = a.toggle("Large order markers", value=True, key="price_show_orders")
             premium = b.number_input("Minimum premium ($)", min_value=25_000, max_value=100_000_000,
-                                     value=default_premium(ctx.ticker), step=25_000, key=f"price_min_{ctx.ticker}", disabled=daily)
-            option_type = c.selectbox("Show contracts", ["Calls & puts", "Calls", "Puts"], key="price_order_type", disabled=daily)
+                                     value=default_premium(ctx.ticker), step=25_000, key=f"price_min_{ctx.ticker}")
+            option_type = c.selectbox("Show contracts", ["Calls & puts", "Calls", "Puts"], key="price_order_type")
             a, b, c = st.columns(3)
             labels = a.toggle("Show strike and premium labels", key="price_order_labels", disabled=daily)
             more_levels = b.toggle("Show more levels", key="price_more_levels", disabled=daily)
@@ -568,10 +568,12 @@ def price_panel(ctx, read):
                                                    estimate_vwap=using_webull)
         levels, _ = level_inputs(ctx, read, show_expected=more_levels) if overlays and not daily else ([], Feed())
         prints, prints_feed = ([], Feed())
-        if show_orders and not daily:
+        # The Overview stays intraday when the optional chart shows daily bars.
+        # Both views consume this one filtered tape.
+        if show_orders:
             prints, prints_feed = ctx.tape(min_premium=premium, type={"Calls": "call", "Puts": "put"}.get(option_type))
         marks = []
-        if rows and prints:
+        if not daily and rows and prints:
             visible = rows[-105:]
             start = utc(visible[0]["time_utc"])
             end = utc(visible[-1]["time_utc"]) + interval_length(timeframe)
@@ -784,7 +786,7 @@ def overview(ctx):
     with st.container(horizontal=True, gap="small"):
         nav_button("Open Trade Plan", "Trade Plan", "overview_open_plan")
         nav_button("Open Movement Intelligence", "Movement Detector", "overview_open_movement")
-    with st.expander("Detailed chart", expanded=True, key="overview_price_study"):
+    with st.expander("Advanced chart & filters", expanded=False, key="overview_price_study"):
         prints, prints_feed = price_panel(ctx, read)
     with st.expander("Gamma & levels", expanded=True, key="overview_gamma_study"):
         nearest = overview_gamma(ctx, read, spot)
@@ -810,6 +812,7 @@ def overview(ctx):
         ctx, read, decision, prints, prints_feed, nearest=nearest, delta=delta,
         premium=st.session_state.get(f"price_min_{ctx.ticker}"),
         order_type=st.session_state.get("price_order_type"),
+        orders_enabled=st.session_state.get("price_show_orders", True),
     )
     with st.expander("Session changes", expanded=True, key="overview_changes_study"):
         payload["changes"] = show_session_changes(ctx, read, prints, prints_feed, payload)

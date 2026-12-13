@@ -35,6 +35,9 @@ def test_preview_reuses_read_and_preserves_its_inputs(ticker, monkeypatch):
     assert (p["candles"][-1]["volume"] is None) == (ticker == "SPX")
     assert p["callWall"] > p["flip"] > p["putWall"]
     assert p["prints"] and all(row["expiry"] == p["session"] for row in p["prints"])
+    assert p["ordersEnabled"] and any(row["bubblePrice"] is not None for row in p["prints"])
+    assert all(row["bubblePrice"] == row["spot"] and row["bubbleBasis"] == "Underlying at print"
+               for row in p["prints"] if row["bubblePrice"] is not None)
     assert all(row["state"] == "Preview" for row in p["health"].values())
 
 
@@ -203,3 +206,45 @@ def test_index_delta_requires_its_own_completed_sample_or_footprint():
     assert sampled["points"][-1] == dict(time="09:35", value=30)
     ctx.paused = True
     assert not render(exact, meta)["points"]
+
+
+def test_bubble_basis_uses_only_recorded_spot_or_adjacent_prior_close():
+    ctx, read, decision, tape, feed = frozen()
+    first, _ = rth_bounds(ctx.session)
+    read["candles"][0]["close"] = 7099
+    read["candles"][1]["close"] = 7101
+    read["candles"][2]["forming"] = True
+    common = dict(tape[0], stamp=first + 1.5 * MINUTE)
+    tape[:] = [
+        dict(common, stamp=first),  # No prior close.
+        dict(common, spot=7100.25, premium_usd=600000, bid="3.05", ask="3.15"),
+        dict(common, spot=None, bid=5, ask=4),  # Same stamp, prior known close.
+        dict(common, stamp=first + 2 * MINUTE, spot=7099),  # This minute was rejected.
+        dict(common, stamp=first + 3 * MINUTE),  # Previous minute was rejected.
+        dict(common, stamp=ctx.now, spot=7100),  # This minute is still in progress.
+    ]
+    p = workspace_payload(ctx, read, decision, tape, feed)
+    assert [(row["spot"], row["bubblePrice"], row["bubbleBasis"]) for row in p["prints"]] == [
+        (None, None, None),
+        (7100.25, 7100.25, "Underlying at print"),
+        (None, 7099, "Prior completed minute close"),
+        (7099, None, None),
+        (None, None, None),
+        (7100, None, None),
+    ]
+    regular, crossed = p["prints"][1:3]
+    assert (regular["bid"], regular["ask"]) == (3.05, 3.15)
+    assert crossed["bid"] is crossed["ask"] is None
+
+
+def test_disabled_tape_and_missing_candles_never_emit_bubbles():
+    ctx, read, decision, tape, feed = frozen()
+    tape[0].update(spot=7100, bid=float("nan"), ask=-1, side_checked=False)
+    read["bars_usable"] = False
+    p = workspace_payload(ctx, read, decision, tape, feed)
+    row, = p["prints"]
+    assert row["spot"] == 7100 and row["side"] == "Unknown"
+    assert row["bubblePrice"] is row["bubbleBasis"] is row["bid"] is row["ask"] is None
+    off = workspace_payload(ctx, read, decision, tape, feed, orders_enabled=False)
+    assert not off["ordersEnabled"] and off["prints"] == []
+    assert off["health"]["prints"]["state"] == "Disabled"

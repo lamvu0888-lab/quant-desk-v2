@@ -46,11 +46,44 @@ def smoke(page, url):
                         el.scrollHeight <= el.clientHeight+1;
                 })"""), (width, height, ticker)
             assert page.locator('#nearChart [data-near]').count() > 0
+            assert page.locator('#bubbles button').count() > 0
+            assert page.locator('#bubbleToggle').get_attribute("aria-pressed") == "true"
+            for study in ("fast", "slow"):
+                assert page.locator(f'[data-study="{study}"]').get_attribute("aria-pressed") == "true"
             assert page.locator('#deltaChart svg').is_visible() == (ticker != 'SPX')
             assert page.locator('#changes > div').count() == 4
             assert page.evaluate("""Array.from(document.querySelectorAll('.bar,.levelRow,.context,.stat'))
                 .every(b => b.scrollWidth <= b.clientWidth + 1)"""), (ticker, width)
     page.locator('[data-symbol="SPY"]').click()
+    # Trade bubbles are on the main EMA pane. Auto suppresses collisions but
+    # preserves true time/price, including when the chart interval changes.
+    dots = page.locator("#bubbles button")
+    auto_count = dots.count()
+    assert auto_count and page.locator("#bubbleToggle").is_visible()
+    page.locator("#bubbleSettings").click()
+    page.locator('[data-density="all"]').click()
+    assert dots.count() > auto_count
+    assert dots.count() == page.locator("#trades button").count()
+    page.locator("#bubbleToggle").click()
+    assert not dots.count()
+    assert page.locator('[data-study="fast"]').get_attribute("aria-pressed") == "true"
+    page.locator("#bubbleToggle").click()
+    page.locator("#bubbleSettings").click()
+    page.locator('[data-density="auto"]').click()
+    assert dots.count() == auto_count
+    first = dots.first
+    first.hover()
+    assert "Bid / ask" in page.locator("#bubbleTip").inner_text()
+    first.click()
+    assert page.locator("#pin").is_visible()
+    assert page.locator("#trades button[aria-pressed=true]").count() == 1
+    assert first.get_attribute("aria-label").split(" ET")[0] in page.locator("#pin").inner_text()
+    page.locator("#pin").click()
+    page.locator("#bubbleSettings").click()
+    page.locator('[data-kind="Call"]').click()
+    assert page.locator('[data-type="Call"]').get_attribute("aria-pressed") == "true"
+    assert set(dots.all_inner_texts()) == {"C"}
+    page.locator('[data-type="All"]').click()
     page.locator('[data-near]').first.click()
     assert "Net GEX" in page.locator("#pin").inner_text()
     assert page.locator("[data-near]").first.get_attribute("aria-pressed") == "true"
@@ -73,11 +106,26 @@ def smoke(page, url):
     assert page.locator("#pin").is_hidden()
     assert page.locator('[data-type="All"]').get_attribute("aria-pressed") == "true"
     page.set_viewport_size({"width": 1340, "height": 1000})
+    dots.last.click()
+    selected = page.locator('#bubbles [aria-pressed="true"]')
+    trade = selected.get_attribute("aria-label")
     for period in (15, 5, 3, 1):
         button = page.locator(f'[data-period="{period}"]')
         button.click()
         assert button.get_attribute("aria-pressed") == "true"
         assert page.locator("#noBars").is_hidden()
+        for action in ("in", "fit"):
+            page.locator(f'[data-action="{action}"]').click()
+            assert selected.get_attribute("aria-label") == trade
+            # The tape pin is drawn independently in the price SVG. Its
+            # center and the HTML bubble must agree to within one CSS pixel.
+            assert selected.evaluate("""el => {
+                const dot = el.getBoundingClientRect();
+                const pin = document.querySelector('#drawing circle').getBoundingClientRect();
+                return Math.hypot(dot.x + dot.width/2 - pin.x - pin.width/2,
+                                  dot.y + dot.height/2 - pin.y - pin.height/2) < 1;
+            }"""), (period, action)
+    page.locator("#pin").click()
     page.locator("#flowMode").click()
     assert "Cumulative" in page.locator("#flowMode").inner_text()
     page.locator("#chartStyle").click()
