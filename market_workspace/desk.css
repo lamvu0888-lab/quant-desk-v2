@@ -4,7 +4,9 @@
   --green:#45dcac;--red:#ff7285;--gold:#f4bf63;--blue:#6ca9ff;--purple:#aa94ff;
   --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
   --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
-  --gap:10px;--pad:16px;--radius:10px;--num:12px;--row:29px;
+  --gap:8px;--pad:12px;--radius:9px;--num:12px;--row:26px;
+  --room:720px;--board-height:clamp(320px,calc(var(--room) * .54),560px);
+  --rows-height:clamp(104px,calc(var(--room) - var(--board-height) - 205px),312px);
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.35 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
@@ -21,14 +23,14 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}
 #demoNav,.brand,.navTitle,.preview,.bar,h2,.tools,.seg,.legend,#studies,.instrument .name,.val,
 .quote,.context,.plotFooter,.statusbar,footer,footer button,#healthButton,#contextButton,.flowLabel,.icon{display:flex;align-items:center}
-#demoNav{min-height:64px;gap:18px}
+#demoNav{min-height:52px;gap:18px}
 .brand{gap:10px;font-size:19px;letter-spacing:-.65px;font-weight:680;white-space:nowrap}
 .brand svg{width:30px;height:30px}
 .navTitle{font-size:14px;color:var(--soft);letter-spacing:-.2px;border-left:1px solid #344051;padding-left:18px}
 .preview{gap:6px;font-weight:550;color:var(--purple);font-size:12px}
 #symbols button{padding:5px 14px}
 .card{border:1px solid var(--edge);background:var(--surface);border-radius:var(--radius);min-width:0;overflow:hidden}
-#summary{display:grid;grid-template-columns:1.48fr 1fr 1.1fr 1.1fr .9fr;align-items:center;padding:16px 0}
+#summary{display:grid;grid-template-columns:1.48fr 1fr 1.1fr 1.1fr .9fr;align-items:center;padding:9px 0}
 #summary>div{padding:0 clamp(12px,1.7vw,27px);min-width:0}
 #summary>.stat{border-left:1px solid var(--edge)}
 .name{gap:9px;line-height:17px}
@@ -39,7 +41,7 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 .quote strong{font-size:clamp(23px,2.15vw,33px);font-weight:640;letter-spacing:-1px}
 #change{font-size:13px;font-weight:600;letter-spacing:-.16px}
 .stat label{font-weight:520;line-height:16px;white-space:nowrap}.stat small{font-size:10px}
-.val{justify-content:space-between;gap:7px;min-height:26px;margin-top:6px}
+.val{justify-content:space-between;gap:7px;min-height:26px;margin-top:2px}
 .val b,.range{font-weight:600;font-size:clamp(17px,1.53vw,24px);letter-spacing:-.58px}
 .val svg{max-width:40%;width:76px;height:28px;overflow:visible}
 .val span{font-size:11px;white-space:nowrap}
@@ -48,7 +50,7 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 .scale:has(i:not([hidden])){background:linear-gradient(90deg,#f87b91,#777b96 48%,#49cda8)}
 .scale i{width:8px;height:8px;border-radius:50%;background:white;position:absolute;top:-2px;transform:translateX(-50%);box-shadow:0 0 0 2px #10161f}
 #delay{font-size:12px;color:#ffd68c;margin-top:8px;background:#2c2318;padding:8px 12px;border-radius:6px}
-.context{gap:10px;min-height:43px;padding:6px 3px;font-size:12px}
+.context{gap:10px;min-height:35px;padding:4px 3px;font-size:12px}
 #signal{display:flex;align-items:center;gap:6px;flex:none;font-size:10px;font-weight:700;letter-spacing:.55px;color:var(--gold);background:#30291e;padding:4px 8px;border-radius:4px}
 #signal:before,.dot{content:"";display:inline-block;border-radius:50%;width:6px;height:6px;background:currentColor;flex:none}
 #signal.up{color:var(--green);background:#11332d}#signal.down{color:var(--red);background:#38202a}
@@ -61,11 +63,14 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 #details{margin-bottom:var(--gap)}#details b{color:var(--ink)}#details p{margin:4px 0 0}
 #health{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 #health div{font-size:12px;overflow-wrap:anywhere;color:var(--muted)}#health b{display:block;margin-bottom:4px;color:var(--ink)}
-.upper,.lower{display:grid;gap:var(--gap);grid-template-columns:minmax(0,2.4fr) minmax(292px,1fr)}
-.lower{margin-top:var(--gap);grid-template-columns:minmax(0,.95fr) minmax(0,1.3fr)}
-.bar{height:46px;min-width:0;gap:12px;padding:0 var(--pad);border-bottom:1px solid var(--line)}
+.upper,.lower{display:grid;gap:var(--gap)}
+.upper{grid-template-columns:minmax(0,2.22fr) minmax(0,1fr) minmax(0,.96fr);
+  grid-template-areas:"price gamma levels" "price delta changes";grid-template-rows:1.16fr 1fr;height:var(--board-height)}
+.nearest{grid-area:gamma}.levels{grid-area:levels}.delta{grid-area:delta}.changes{grid-area:changes}
+.lower{margin-top:var(--gap);grid-template-columns:minmax(0,.72fr) minmax(0,1fr) minmax(0,1.48fr)}
+.bar{height:36px;flex-shrink:0;min-width:0;gap:7px;padding:0 var(--pad);border-bottom:1px solid var(--line)}
 .bar>span:not(.grow){font-size:11px}
-h2{font-size:14px;line-height:1.1;letter-spacing:-.28px;margin:0;gap:8px;white-space:nowrap;font-weight:620}
+h2{font-size:13px;line-height:1.1;letter-spacing:-.28px;margin:0;gap:8px;white-space:nowrap;font-weight:620}
 h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 .seg{background:#0a1018;border:1px solid #222c39;border-radius:6px;padding:2px;gap:1px}
 .seg button{font-size:11.5px;line-height:16px;color:var(--muted);border-radius:4px;padding:3px 10px;font-weight:550;white-space:nowrap}
@@ -75,9 +80,9 @@ h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 .icon{width:28px;height:28px;border-radius:5px;justify-content:center;color:var(--muted)}
 .tools{gap:1px}.tools .icon:first-child{margin-right:7px;position:relative}
 .tools .icon:first-child:after{content:"";position:absolute;right:-4px;top:6px;bottom:6px;width:1px;background:var(--edge)}
-.primary{display:flex;flex-direction:column}
-.chartbar{gap:18px;height:48px}
-.legend{min-height:34px;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;padding:5px var(--pad)}
+.primary{grid-area:price;display:flex;flex-direction:column;min-height:0}
+.chartbar{gap:10px;height:39px}
+.legend{min-height:25px;justify-content:space-between;gap:1px 8px;flex-wrap:wrap;padding:2px var(--pad)}
 #studies{gap:14px}
 #studies button{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--soft);height:22px}
 #studies button:before{content:"";width:14px;height:2px;background:var(--study);border-radius:2px}
@@ -85,7 +90,7 @@ h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 #ohlc,.flowLabel b,.tradeRow,.strikeRow,.levelPrice,.distance{font:var(--num)/1.3 var(--mono);font-variant-numeric:tabular-nums}
 #ohlc{font-size:11px;color:var(--muted);display:flex;gap:9px;letter-spacing:-.18px}
 #ohlc b{font-weight:500;color:var(--soft)}
-#plot{position:relative;flex:auto;min-height:clamp(315px,25vw,440px);overflow:hidden;user-select:none;touch-action:pan-y;cursor:crosshair}
+#plot{position:relative;flex:auto;min-height:0;overflow:hidden;user-select:none;touch-action:pan-y;cursor:crosshair}
 #drawing,#pointer,#pointer svg{position:absolute;inset:0;width:100%;height:100%;display:block;overflow:hidden}
 #drawing text,#pointer text{font:11px var(--mono)}
 #pointer{pointer-events:none;z-index:1}
@@ -95,18 +100,16 @@ h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 .empty,#noFlow{display:grid;text-align:center;place-items:center;padding:12px;color:var(--muted);font-size:12px;height:100%}
 #noBars,#noFlow{position:absolute;width:100%;pointer-events:none}
 #noBars{top:0;height:67%}#noFlow{bottom:6%;height:14%}
-.plotFooter,footer{border-top:1px solid var(--line);padding:0 var(--pad);min-height:31px;font-size:11px;gap:10px}
+.plotFooter,footer{border-top:1px solid var(--line);padding:0 var(--pad);min-height:23px;font-size:10.5px;gap:6px}
 #chartTime{white-space:nowrap}#pin{font-size:11px;color:var(--gold);max-width:51%}
-aside{display:grid;grid-template-rows:minmax(230px,1.46fr) minmax(167px,1fr);gap:var(--gap);min-width:0}
-aside .card{display:flex;flex-direction:column}
 #levels{display:grid;grid-auto-rows:1fr;flex:auto;padding:3px 0}
-.levelRow{display:grid;grid-template-columns:minmax(0,1fr) auto 74px;align-items:center;gap:8px;line-height:1.1;padding:0 var(--pad);min-height:29px;text-align:right}
+.levelRow{display:grid;grid-template-columns:minmax(0,1fr) auto 58px;align-items:center;gap:8px;line-height:1.1;padding:0 var(--pad);min-height:0;text-align:right}
 .levelRow:hover,.tradeRow:hover:not(.head),.strikeRow:hover:not(.head){background-color:#1a2330}
 .levelRow[aria-pressed=true],.tradeRow[aria-pressed=true],.strikeRow[aria-pressed=true]{box-shadow:inset 3px 0 var(--gold);background-color:#29271f}
-.levelName{display:flex;align-items:center;gap:9px;color:var(--soft);font-weight:510;font-size:12px;white-space:nowrap}
+.levelName{display:flex;align-items:center;gap:6px;color:var(--soft);font-weight:510;font-size:12px;white-space:nowrap}
 .distance{font-size:11.5px}.levelPrice{font-size:13px;letter-spacing:-.3px}
 .levelRow.spot{background:#1a2634}.spot .levelName,.spot .levelPrice{color:#f8fbff;font-weight:650}
-#mix{display:flex;align-items:center;justify-content:space-evenly;gap:clamp(12px,1.4vw,21px);padding:11px var(--pad);flex:1}
+#mix{display:flex;align-items:center;justify-content:space-evenly;gap:10px;padding:8px var(--pad);flex:1}
 .ring{position:relative;flex:0 0 34%;max-width:118px;aspect-ratio:1}
 .ring svg{position:absolute;inset:0;height:100%;width:100%}.ring>div{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column}
 .ring b{font-size:clamp(16px,1.42vw,23px);font-weight:630;letter-spacing:-.6px}.ring small,.mixLegend small{color:var(--muted);font-size:10.5px}
@@ -118,8 +121,8 @@ aside .card{display:flex;flex-direction:column}
 .mixLegend small{border-top:1px solid var(--edge);padding-top:8px;line-height:1.2}
 .mixLegend small b{font-size:12px}
 #printDetail{font-size:12px;line-height:1.55;color:var(--gold);background:#21201c;border-top:1px solid #463d2c;padding:8px var(--pad)}
-.lower{align-items:start}
-.rows{height:calc(var(--row) * 8);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#344255 transparent}
+.mix{display:flex;flex-direction:column}
+.rows{height:var(--rows-height);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#344255 transparent}
 .rows button{width:100%;height:var(--row);text-align:right;position:relative;border-top:1px solid #1c2531}
 .rows button:first-child{border:0}
 .tradeRow,.strikeRow{display:grid;align-items:center;text-align:right;color:var(--soft)}
@@ -143,76 +146,185 @@ aside .card{display:flex;flex-direction:column}
 .strikeRow .barCell:nth-child(3):before{left:0;right:auto}
 .strikeRow .barCell b{position:relative;font-weight:500}
 .strikeRow .barCell:nth-child(3),.strikeRow.head span:nth-child(3){justify-content:flex-start}
-.head{font:500 11px var(--sans);color:var(--muted);background:var(--bar);height:29px}
+.head{font:500 11px var(--sans);color:var(--muted);background:var(--bar);height:24px}
 .head button{color:var(--muted)}.head button[aria-pressed=true]{color:var(--soft)}
 .head i svg{width:12px;height:12px}.head button:hover{color:white}
 footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px}
-.statusbar{gap:5px;min-height:33px;color:var(--muted);font-size:11px;padding:0 2px}
+.statusbar{gap:5px;min-height:27px;color:var(--muted);font-size:11px;padding:0 2px}
 #healthButton i:first-child{color:var(--green)}#healthButton.warn i:first-child{color:var(--gold)}
-#desk.focus aside,#desk.focus .lower{display:none}
-#desk.focus .upper{grid-template-columns:minmax(0,1fr)}#desk.focus #plot{min-height:clamp(460px,55vw,880px)}
+/* The overview places the five studies on a single shared grid. */
+.study{display:flex;flex-direction:column;min-height:0}
+.study .bar{height:33px}
+.study .bar>span{font-size:10.5px}
+#nearExpiry{color:var(--purple);font-variant-numeric:tabular-nums}
+#nearChart{display:flex;flex-direction:column;flex:1;min-height:0;padding:6px var(--pad) 0}
+.histogram{position:relative;display:flex;flex:1;background:linear-gradient(transparent 49.5%,#475366 49.5% 50.5%,transparent 50.5%)}
+.histogram:before,.histogram:after{content:"";position:absolute;top:25%;width:100%;border-top:1px dashed #212d39;pointer-events:none}
+.histogram:after{top:75%}
+.histogram button{flex:1;position:relative;z-index:1}
+.histogram button i{position:absolute;left:14%;width:72%;background:currentColor;bottom:50%;border-radius:2px 2px 0 0}
+.histogram button i.down{top:50%;border-radius:0 0 2px 2px}
+.histogram button:hover,.histogram button[aria-pressed=true]{background:#ffffff15}
+.histogram button[aria-pressed=true] i{color:var(--gold)}
+.histogram .ref{position:absolute;top:0;bottom:0;z-index:2;border-left:1.5px dashed white;pointer-events:none}
+.histogram .ref.flip{border-color:var(--gold)}
+.axis,.subline,#nearInfo,#deltaRead,#changes>div{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.axis,.subline,#nearInfo,#deltaUnit{font-size:11px;color:var(--muted)}
+.axis{font-family:var(--mono);position:relative;height:16px;flex-shrink:0}
+.axis span{position:absolute;top:2px;transform:translateX(-50%)}
+#nearInfo,.subline{padding:4px var(--pad) 7px}
+#nearInfo span:last-child{color:var(--soft)}.gold,#nearInfo .gold{color:var(--gold)}
+#deltaRead{padding:6px var(--pad) 0;justify-content:flex-start;gap:6px}
+#deltaValue{font-size:clamp(17px,1.47vw,22px);font-weight:620;letter-spacing:-.5px}
+#deltaUnit,.subline span:first-child,.levelName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.subline span:last-child{white-space:nowrap}
+#deltaChart{position:relative;flex:1;min-height:0;margin:0 var(--pad)}
+#deltaChart svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+#changes{display:grid;grid-auto-rows:1fr;flex:1;padding:3px var(--pad) 5px;font-size:12px;color:var(--soft)}
+#changes b{font:500 12px var(--mono)}
+#changes>div+div{border-top:1px solid var(--line)}
+#recent{border-top:1px solid var(--edge);padding:3px var(--pad);font-size:11px;color:var(--gold);overflow-y:auto;max-height:24%}
+#desk.focus .study,#desk.focus .lower{display:none}
+#desk.focus .upper{grid-template-columns:minmax(0,1fr);grid-template-areas:"price";grid-template-rows:1fr;height:clamp(440px,calc(var(--room) - 120px),970px)}
 #desk.focus .tools button:last-child{color:var(--green);background:#173a36}
-@media(min-width:1450px){:root{--num:13px;--row:32px;--gap:12px;--pad:19px}h2{font-size:15px}.levelName,.mixLegend>div,.levelPrice{font-size:14px}.levelRow{grid-template-columns:1fr auto 88px}.distance,.head,.seg button,.stat label,.bar>span:not(.grow),#studies button{font-size:12.5px}#ohlc{font-size:12px}}
-@media(max-width:1150px){:root{--pad:13px}.tradeRow{grid-template-columns:1fr 2.14fr .77fr .81fr .9fr 1.16fr;gap:5px}.stat small{display:none}.val span{font-size:10px}.val svg{width:48px}#summary{grid-template-columns:1.45fr 1fr 1.05fr 1.05fr 1fr}.levelRow{grid-template-columns:minmax(0,1fr) auto 62px}.mixLegend>div{font-size:11.5px}.chartbar{gap:10px}.seg button{padding:3px 8px}#studies{gap:10px}}
+@media(min-width:1450px){
+  :root{--num:13px;--row:30px;--gap:10px;--pad:16px}
+  h2{font-size:14px}.levelName,.levelPrice,#changes>div,#changes b{font-size:14px}
+  .levelRow{grid-template-columns:1fr auto 78px}.distance,.head,.seg button,.stat label,.bar>span:not(.grow),#studies button{font-size:12px}
+}
+@media(max-width:1290px){
+  :root{--pad:10px}.seg button{padding:3px 7px}.stat small{display:none}
+  .levelRow{gap:5px;grid-template-columns:minmax(0,1fr) auto 50px}.distance{font-size:10.5px}
+  #studies{gap:9px}.tradeRow{gap:5px}.strikeRow{padding:0 4px}.strikeRow span{padding:0 4px}
+  .mixLegend>div{gap:4px}.mixLegend>div span:last-child{min-width:28px}
+  .mixLegend b{font-size:12px}.val svg{width:46px}
+  .ring{flex-basis:32%}.ring b{font-size:16px}
+}
+@media(max-width:1140px){
+  .mixLegend>div span:last-child,.val span,.study h2 i,.lower h2 i{display:none}
+  .quote{gap:5px}.quote strong{font-size:21px}#change{font-size:11.5px}
+  .val svg{max-width:31%}.levelPrice,.levelName{font-size:11.5px}
+  .bar{gap:5px}.levelName{gap:5px}
+  #ohlc{font-size:10px;gap:5px}.chartbar h2{display:none}
+  .tradeRow .tradePrice,.tradeRow .size{display:none}.tradeRow{grid-template-columns:1fr 2fr .8fr 1.15fr}
+  #mix{flex-direction:column;gap:4px;padding:5px var(--pad)}
+  .ring{flex:0 0 auto;width:clamp(54px,calc(var(--rows-height) - 32px),104px)}
+  .ring small{font-size:9px}.mixLegend{width:100%;flex:none;row-gap:5px}.mixLegend small{padding-top:5px}
+}
 @media(max-width:980px){
-  #summary{grid-template-columns:1.3fr 1fr 1.05fr 1fr .78fr}.val span,.val svg{display:none}.quote{gap:5px}.quote strong{font-size:21px}#change{font-size:11.5px}
-  .upper{grid-template-columns:minmax(0,1fr) 268px}.lower{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
-  .legend{padding:6px var(--pad);row-gap:2px}#ohlc{flex-basis:100%;font-size:11px}
-  .tradeRow .tradePrice,.tradeRow .size{display:none}.tradeRow{grid-template-columns:.95fr 1.9fr .68fr 1.08fr;gap:6px}
-  .bar{gap:5px}.bar h2{font-size:13px}.bar h2 i{display:none}.chartbar{gap:12px}#plot{min-height:310px}
-  .strikeRow{padding:0 4px}.strikeRow span{padding:0 5px}.seg button{padding:4px 7px}.val{min-height:21px}
-  .ring{flex-basis:32%}.ring b{font-size:15px}.levelRow{gap:5px}.distance{font-size:11px}
-  #ivBox .val b{font-size:17px}.range{font-size:12px}
+  :root{--pad:9px;--gap:6px;--num:11.5px}
+  .val svg,.distance,.study h2 i,.lower h2 i{display:none}
+  .levelRow{grid-template-columns:1fr auto}.levelPrice{font-size:12px}
+  .levelName{font-size:11px}.bar h2{font-size:12px}.study .bar>span{font-size:10px}
+  .upper{grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) minmax(0,1fr)}
+  #ohlc{flex-basis:100%;justify-content:space-between}.legend{padding:0 var(--pad) 3px}
+  .val b{font-size:17px}.range{font-size:12px}.tools{gap:0}
+  #chartTime{display:none}.tools .icon{width:25px}.tools .icon:first-child{margin-right:3px}
+  .mixLegend small{font-size:10px}.lower{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+  .mix{grid-column:1/-1;order:3;flex-direction:row;align-items:center}.mix .bar{border:0;gap:8px}
+  #mix{flex-direction:row;padding:4px var(--pad);gap:12px;justify-content:flex-end}
+  .ring{width:38px}.ring small{display:none}.ring b{font-size:10px}
+  .mixLegend{display:flex;max-width:none;gap:14px;flex:0 1 auto;width:auto}
+  .mixLegend small{border:0;padding:0;white-space:nowrap}
+  .axis,#nearInfo,.subline,#deltaUnit{font-size:10px}
+  #changes{font-size:11px}#changes b{font-size:11px}
+  #deltaValue{font-size:16px}#deltaRead{padding-top:3px}
 }
-@media(max-width:810px){
-  .upper,.lower{grid-template-columns:minmax(0,1fr)}aside{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-rows:auto}
-  :root{--pad:14px;--row:33px}#demoNav{gap:12px}.navTitle{display:none}
-  #summary{grid-template-columns:1.6fr 1.2fr 1.2fr 1fr}#rangeBox{display:none}
-  .tradeRow{grid-template-columns:1fr 2.2fr .8fr .8fr .9fr 1.22fr}.tradeRow .size,.tradeRow .tradePrice{display:block}
-  .legend{flex-wrap:wrap}#ohlc{flex-basis:auto}#plot{min-height:340px}
-  .bar h2 i{display:inline-flex}.bar h2{font-size:14px}
-  #mix{flex-direction:column;justify-content:center;gap:10px}.ring{width:90px;flex:none}.ring b{font-size:17px}.mixLegend{row-gap:6px;width:100%;flex:none}
-  .levelRow{min-height:33px}#health{grid-template-columns:repeat(2,1fr)}
-  .bar{gap:9px}#details{font-size:12px}
+@media(max-width:805px){
+  :root{--board-height:clamp(406px,calc(var(--room) - 105px),676px);--row:29px;--rows-height:174px}
+  .upper{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:1.66fr 1fr;
+    grid-template-areas:"price price price price" "gamma levels delta changes"}
+  .legend{padding:2px var(--pad)}#ohlc{flex-basis:auto;gap:8px}
+  .chartbar h2{display:flex}.tools .icon{width:31px}
+  .navTitle,#rangeBox{display:none}
+  #summary{grid-template-columns:1.35fr 1fr 1fr .76fr}
+  #health{grid-template-columns:1fr 1fr}
+  .study .bar{height:29px}.study .bar h2{font-size:11.5px}
+  .levelPrice{font-size:11px}.levelName{font-size:10.5px;gap:4px}
+  .mix .bar{gap:4px}
 }
-@media(max-width:615px){
-  :root{--pad:11px;--gap:8px;--num:11.5px;--radius:8px}
-  html.offline #desk{padding:0 9px 10px}
-  #demoNav{display:flex;flex-wrap:wrap;padding:12px 3px 10px;gap:8px}.brand{font-size:17px}.brand svg{height:25px;width:25px}
-  #symbols{order:3;flex-basis:100%;height:38px}#symbols button{flex:1;height:32px}
-  #demoNav .preview{font-size:10.5px;gap:4px}#demoNav .preview i,#demoNav>button{display:none}
-  #summary{grid-template-columns:1.17fr 1.17fr .86fr;padding:0 0 12px;row-gap:10px}
-  #summary>div{padding:0 11px}
-  #summary .instrument{grid-column:1/-1;padding:12px 11px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--edge)}
-  #summary .name{display:grid;gap:1px;min-width:0}#summary .name span{font-size:11px}
-  #summary .quote{flex:none;flex-direction:column;align-items:flex-end;gap:3px;margin:0}
-  #summary #netBox{border-left:0}
-  .val{margin-top:1px;min-height:20px}.val b,#ivBox .val b{font-size:16px}.stat label{font-size:11px;line-height:1}
-  .context{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 8px;padding:9px 2px;font-size:11px}
-  #setup{max-width:none}#reason{grid-row:2;grid-column:1/-1;white-space:normal;line-height:1.35;border:none;padding:0;font-size:11.5px}
-  .context .grow{display:none}#signal{font-size:9px;padding:3px 6px}#contextButton{grid-column:3;grid-row:1}
-  #contextButton span{font-size:0}#contextButton span:before{content:"Details";font-size:11px}
-  .bar{height:44px;gap:5px}.bar h2{font-size:13px}.bar h2 i svg{height:15px;width:15px}
-  .seg button{padding:5px 9px}#periods button{padding:6px 9px}
-  .chartbar h2{display:none}.tools{gap:1px}.tools .icon{height:31px;width:29px}
-  #studies{gap:12px}#studies button{height:26px}
-  #ohlc{flex-basis:100%;justify-content:space-between;gap:1px;font-size:10px}
-  #plot{min-height:312px}.legend{padding:3px 10px 7px}
-  #chartTime{display:none}.plotFooter{gap:3px;font-size:10.5px}
-  .plotFooter:has(#pin:not([hidden])){flex-wrap:wrap;padding-block:5px;gap:5px}
-  #pin{max-width:100%;font-size:10.5px;white-space:normal;text-align:left}
-  aside{grid-template-columns:1fr}.levelRow{grid-template-columns:1fr auto 82px;min-height:34px}
-  #mix{flex-direction:row;justify-content:space-around;gap:22px;padding:15px 18px}.ring{width:100px}.mixLegend{row-gap:10px;width:auto;flex:1}
-  .tradeRow .tradePrice,.tradeRow .size{display:none}.tradeRow{grid-template-columns:.92fr 1.92fr .7fr 1.04fr;gap:3px}
-  .strikeRow span{padding:0 4px}.head{font-size:11px}#health{grid-template-columns:1fr}
-  .statusbar{flex-wrap:wrap;gap:3px;padding:7px 2px}.statusbar,.plotFooter,footer{font-size:10.5px}
-  .rows{height:calc(var(--row) * 7)}.tradeRow .exp{margin-left:4px;font-size:10px}
-  #desk.focus #plot{min-height:470px}#desk.focus .bar{flex-wrap:nowrap}
+@media(max-width:680px){
+  :root{--board-height:clamp(425px,calc(var(--room) - 96px),710px);--pad:9px;--radius:8px}
+  .upper{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:1.96fr 1.18fr 1fr;
+    grid-template-areas:"price price" "gamma levels" "delta changes"}
+  .lower{grid-template-columns:minmax(0,1fr)}
+  .mix{order:0}.mix .bar{padding-right:0}.mix .bar h2{font-size:11px}
+  .mixLegend{gap:8px}.mixLegend>div{font-size:11px}.mixLegend small,#printCount{display:none}
+  .levelPrice,.levelName,.study .bar h2{font-size:12px}
+  .study .bar>span,#nearInfo,.subline,#deltaUnit{font-size:10.5px}
+  #changes{font-size:12px}#changes b{font-size:12px}
+  #demoNav{min-height:46px;gap:8px}.brand{font-size:15px;gap:5px}.brand svg{width:22px;height:22px}
+  #symbols button{padding:4px 10px}.preview{font-size:10.5px}.preview i,#demoNav>button{display:none}
+  html.offline #desk{padding:0 8px 12px}
+  #summary{grid-template-columns:1.38fr 1fr 1fr .63fr;padding:7px 0}
+  #summary>div{padding:0 8px}.name span{display:none}
+  .name b{font-size:12px}.instrument{position:relative}.quote{margin:2px 0 0}.quote strong{font-size:18px;letter-spacing:-.5px}
+  #change{position:absolute;top:2px;right:8px;font-size:10.5px}
+  .stat label{font-size:10.5px}.val{min-height:18px}.val b{font-size:15px}
+  .context{font-size:11px;gap:6px;min-height:32px;padding:3px 1px}
+  #reason{font-size:10.5px;padding-left:6px}.context .grow,#contextButton span{display:none}
+  #contextButton{margin-left:auto;min-width:18px;height:24px}
+  #signal{font-size:9px;padding:3px 5px}#signal:before{display:none}
+  #setup{max-width:35%}
+  .chartbar h2{display:none}.chartbar{height:35px;padding:0 7px}
+  .seg button{font-size:11px}.tools .icon{width:30px;height:30px}
+  #studies{gap:11px}#studies button{font-size:10.5px;height:20px}
+  .legend{min-height:21px;padding:0 var(--pad)}
+  #ohlc{font-size:9.5px;gap:3px}
+  #drawing text,#pointer text{font-size:10px}
+  .plotFooter{min-height:19px;font-size:10px;gap:4px}
+  #pin{max-width:68%;font-size:10px}
+  .flowLabel,.flowLabel b,.flowLabel button{font-size:10px}.flowLabel{gap:7px}
+  .flowLabel button{padding-block:1px}
+  #nearInfo,.subline{padding:2px var(--pad) 4px}
+  #deltaValue{font-size:15px}#changes{padding-block:1px 2px}
+  #health{grid-template-columns:1fr}.statusbar{font-size:10px;flex-wrap:wrap;gap:4px;padding-block:4px}
+  .rows button{min-height:28px}
 }
-@media(max-width:380px){
-  .seg button,#periods button{padding-left:6px;padding-right:6px}.tools .icon{width:25px}.tools .icon:first-child{margin-right:3px}
-  .bar h2 i{display:none}.bar h2{font-size:12px}.tradeRow .side{display:none}.tradeRow{grid-template-columns:.9fr 1.95fr 1.1fr}
-  .ring{width:85px}.range{gap:4px}#summary>div{padding:0 8px}
-  .val b,#ivBox .val b{font-size:15px}.stat label{font-size:10.5px}.strikeRow span{font-size:10.5px}
-  .icon svg{width:14px}.tools{gap:0}.chartbar{padding:0 7px}
+@media(max-width:480px){
+  #ohlc{display:none}#plot:focus-within{outline-offset:-2px}
+  .primary:has(#pointer svg) #studies{display:none}
+  .primary:has(#pointer svg) #ohlc{display:flex;flex:1;font-size:10.5px}
+  .study .bar{height:26px}.bar{gap:3px}
+  .study .bar h2{font-size:11.5px}.levelRow,.levelPrice,.levelName,#changes,#changes b{font-size:11px}
+  #demoNav{gap:4px}#symbols button{padding:4px 7px}.preview{font-size:10px}
+}
+@media(max-width:400px){
+  #summary{grid-template-columns:1.28fr 1fr 1fr}#ivBox,.brand svg,.mix .ring,#changeTime{display:none}
+  .brand{font-size:14px}.val b{font-size:15px}
+  .tools .icon{width:26px}#periods button{padding-inline:7px}
+  #nearInfo,.subline,#deltaUnit{font-size:10px}
+  .study .bar>span{font-size:9.5px}.study .bar h2{font-size:11px}
+  #mix{gap:5px}.mixLegend{gap:6px}.levelName{gap:4px}
+}
+@media(max-width:350px){
+  :root{--pad:6px}.chartbar{padding-inline:4px}
+  #demoNav .brand{font-size:0}#demoNav .brand svg{display:block}
+  .tools .icon{width:24px}#periods button{padding-inline:5px}
+  #levelScope{display:none}.strikeRow span{font-size:10.5px}
+  .tradeRow .side{display:none}.tradeRow{grid-template-columns:1fr 1.8fr 1fr}
+  .mixLegend .dot{display:none}
+  .bar h2{font-size:11px}#nearInfo,.subline{font-size:9px}
+}
+
+@media(max-width:680px){
+  .short .study .bar{height:25px}
+  .short #nearChart{padding-top:3px}
+  .short #deltaUnit{font-size:10px}
+  .short #changes:has(+ #recent:not([hidden]))>div:nth-child(2){display:none}
+  .short .statusbar{font-size:10px}
+  .tiny #summary{padding-block:4px}
+  .tiny .context{min-height:28px;padding-block:1px}
+  .tiny .chartbar{height:32px}
+  .tiny .legend,.tiny #studies button{min-height:18px;height:18px}
+  .tiny .study .bar{height:23px}
+  .tiny .empty{padding:4px;font-size:10.5px}
+  .tiny #deltaValue{font-size:13px}
+  .tiny #changes,.tiny #changes b{font-size:10.5px}
+}
+@media(min-width:981px){
+  .short #summary{padding-block:6px}
+  .short .bar{height:32px}
+  .short .chartbar{height:37px}
+  .short .context{min-height:31px}
 }

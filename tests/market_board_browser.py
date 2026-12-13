@@ -16,7 +16,8 @@ def demo(ticker):
     read = read_workspace(desk)
     tape, feed = desk.tape(min_premium=250_000)
     return workspace_payload(desk, read, {"status": "WAIT", "score": 0}, tape, feed,
-                             premium=250_000, order_type="Calls & puts")
+                             premium=250_000, order_type="Calls & puts",
+                             nearest=(0, desk.expiry, read["gamma_feed"]))
 
 
 def smoke(page, url):
@@ -26,16 +27,34 @@ def smoke(page, url):
     page.goto(url)
     page.wait_for_selector("button[data-trade]")
     assert page.locator("#symbol").inner_text() == "SPY"
-    for width in (1440, 1024, 820, 768, 390, 320):
-        page.set_viewport_size({"width": width, "height": 900})
+    for width, height in ((1440, 900), (1366, 768), (1024, 720), (820, 700), (768, 768),
+                          (440, 796), (390, 700), (320, 640)):
+        page.set_viewport_size({"width": width, "height": height})
         for ticker in ("SPY", "QQQ", "SPX"):
             page.locator(f'[data-symbol="{ticker}"]').click()
             assert page.locator("#symbol").inner_text() == ticker
             assert page.locator('[data-study="vwap"]').is_disabled() == (ticker == "SPX")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.evaluate("scrollTo(0, 0)")
+            page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+            assert page.evaluate("""() => ['#drawing', '.flowLabel', '.nearest', '.levels', '.delta', '.changes']
+                .every(selector => {
+                    const el = document.querySelector(selector);
+                    const bounds = el.getBoundingClientRect();
+                    return bounds.width > 0 && bounds.height > 0 && bounds.top >= 0 &&
+                        bounds.bottom <= innerHeight && bounds.left >= 0 && bounds.right <= innerWidth &&
+                        el.scrollHeight <= el.clientHeight+1;
+                })"""), (width, height, ticker)
+            assert page.locator('#nearChart [data-near]').count() > 0
+            assert page.locator('#deltaChart svg').is_visible() == (ticker != 'SPX')
+            assert page.locator('#changes > div').count() == 4
             assert page.evaluate("""Array.from(document.querySelectorAll('.bar,.levelRow,.context,.stat'))
                 .every(b => b.scrollWidth <= b.clientWidth + 1)"""), (ticker, width)
     page.locator('[data-symbol="SPY"]').click()
+    page.locator('[data-near]').first.click()
+    assert "Net GEX" in page.locator("#pin").inner_text()
+    assert page.locator("[data-near]").first.get_attribute("aria-pressed") == "true"
+    page.locator("#pin").click()
     page.locator('[data-type="Put"]').click()
     assert set(page.locator(".tradeRow .right").all_inner_texts()) == {"P"}
     page.locator('[data-sort="premium"]').click()

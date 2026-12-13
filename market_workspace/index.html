@@ -60,27 +60,41 @@
       <div id="plot" tabindex="0" role="group" aria-label="Price and net premium. Use arrows to inspect bars, plus and minus to zoom, Escape to clear.">
         <svg id="drawing" aria-hidden="true"></svg>
         <div id="pointer" aria-hidden="true"></div>
-        <div class="flowLabel"><span>Net premium</span><button id="flowMode" data-action="flow" title="Switch between five-minute and cumulative premium">5m <i data-icon="swap"></i></button><b id="binValue"></b></div>
+        <div class="flowLabel"><span>Options flow</span><button id="flowMode" data-action="flow" title="Switch between five-minute and cumulative premium">5m <i data-icon="swap"></i></button><b id="binValue"></b></div>
         <div id="noBars" class="empty" hidden></div>
         <div id="noFlow" hidden></div>
       </div>
       <div class="plotFooter"><span id="chartSource"></span><button id="pin" data-action="clear" title="Clear selection" hidden></button><span class="grow"></span><span id="chartTime"></span></div>
     </section>
-    <aside>
-      <section class="card levels">
+    <section class="card study nearest">
+      <div class="bar"><h2><i data-icon="histogram"></i>Gamma by strike</h2><span class="grow"></span><span id="nearExpiry"></span></div>
+      <div id="nearChart" role="group" aria-label="Nearest-expiry net gamma per 1% price move"></div>
+      <div id="nearInfo"></div>
+    </section>
+      <section class="card study levels">
         <div class="bar"><h2><i data-icon="levels"></i>Key levels</h2><span class="grow"></span><span id="levelScope"></span></div>
         <div id="levels"></div>
       </section>
+    <section class="card study delta">
+      <div class="bar"><h2><i data-icon="pulse"></i>Volume delta</h2><span class="grow"></span><span id="deltaSymbol"></span></div>
+      <div id="deltaRead"><b id="deltaValue"></b><span id="deltaUnit"></span></div>
+      <div id="deltaChart" role="img" aria-label="Cumulative volume delta"></div>
+      <div class="subline" id="deltaFoot"></div>
+    </section>
+    <section class="card study changes">
+      <div class="bar"><h2><i data-icon="changes"></i>Session changes</h2><span class="grow"></span><span id="changeTime"></span></div>
+      <div id="changes"></div>
+      <div id="recent" tabindex="0" hidden></div>
+    </section>
+  </div>
+  <div class="lower">
       <section class="card mix">
         <div class="bar"><h2><i data-icon="donut"></i>Premium mix</h2><div class="grow"></div><span id="printCount"></span></div>
         <div id="mix"></div>
       </section>
-    </aside>
-  </div>
-  <div class="lower">
     <section class="card ladder">
       <div class="bar">
-        <h2><i data-icon="layers"></i>Gamma by strike</h2><div class="grow"></div>
+        <h2><i data-icon="layers"></i>Gamma ladder</h2><div class="grow"></div>
         <div class="seg" role="group" aria-label="Gamma view">
           <button data-gamma="split">Calls / puts</button><button data-gamma="net">Net</button>
         </div>
@@ -108,5 +122,6 @@
   <div id="announce" class="sr" role="status"></div>
 </main>
 <script src="chart.js"></script>
+<script src="studies.js"></script>
 <script src="desk.js"></script>
 </body></html>

@@ -10,7 +10,7 @@ from market_session import rth_bounds
 from terminal_demo import DEMO_AT, DemoStore
 from terminal_views import Desk, read_workspace
 from tradytics_feed import Feed, FeedError, Snapshot
-from workspace_data import workspace_payload
+from workspace_data import futures_delta, spy_delta, workspace_payload
 
 
 @pytest.mark.parametrize("ticker", ["SPX", "SPY", "QQQ"])
@@ -131,3 +131,75 @@ def test_rare_large_print_is_distinct_from_delayed_tape():
     result = workspace_payload(ctx, read, decision, tape, cached)
     assert result["health"]["prints"]["state"] == "Delayed"
     assert result["prints"][0]["time"] == "09:31:00"
+
+
+def test_nearest_model_independent_of_scope_must_match_session_expiry_and_ticker():
+    ctx, read, decision, tape, feed = frozen()
+    model = {**read["gamma_feed"].obj, "expiry": "2026-11-30", "levels": {"flip": 7102},
+             "rows": [dict(strike=7105, net=100), dict(strike=7090, net=-50)]}
+    nearest = Feed(Snapshot(model, {}, ctx.now))
+
+    def project():
+        return workspace_payload(ctx, read, decision, tape, feed, nearest=(3, "2026-11-30", nearest))
+
+    payload = project()
+    assert payload["gamma"][0]["net"] == 0
+    assert payload["nearestGamma"] == dict(dte=3, expiry="2026-11-30", time="09:35:00", flip=7102,
+                                           rows=[dict(strike=7090, net=-50), dict(strike=7105, net=100)])
+    for fault in (dict(expiry="2026-11-27"), dict(symbol="SPY"), dict(synthetic=True),
+                  dict(time=(ctx.now + MINUTE).isoformat())):
+        nearest = Feed(Snapshot({**model, **fault}, {}, ctx.now))
+        assert project()["nearestGamma"]["rows"] == []
+        assert project()["gamma"]
+
+
+def test_share_cvd_uses_only_valid_completed_minutes_and_keeps_gaps():
+    ctx = Desk("SPY", DEMO_AT, DemoStore("SPY"), True, False, 0, False)
+    read = read_workspace(ctx)
+    opened, _ = rth_bounds(ctx.session)
+    read["candles"] = [dict(time_utc=opened + i * MINUTE, open=600, close=601, high=602, low=599, volume=10)
+                       for i in [0, 1, 2, 3, 3, 4, 166]]
+    read["candles"][1]["delayed"] = True
+    payload = workspace_payload(ctx, read, {}, [], Feed())
+    delta = payload["delta"]
+    assert delta["symbol"] == "SPY" and delta["unit"] == "shares"
+    assert delta["points"] == [dict(time="09:31", value=10), dict(time="09:33", value=20),
+                               dict(time="09:35", value=30)]
+    read["bars_usable"] = False
+    assert not workspace_payload(ctx, read, {}, [], Feed())["delta"]["points"]
+
+
+def test_index_comparison_keeps_its_own_symbol_and_rejects_wrong_feed():
+    ctx, read, decision, tape, feed = frozen()
+    assert not workspace_payload(ctx, read, decision, tape, feed)["delta"]["points"]
+    bars = [dict(read["candles"][0], volume=75, close=7101)]
+    assert not spy_delta(ctx, bars, read["bars"], "Schwab")["points"]
+    proxy = Feed(Snapshot({"candles": bars}, dict(symbol="SPY", source="Schwab"), ctx.now))
+    delta = spy_delta(ctx, bars, proxy, "Schwab")
+    assert delta["symbol"] == "SPY" and delta["points"] == [dict(time="09:31", value=75)]
+
+
+def test_index_delta_requires_its_own_completed_sample_or_footprint():
+    ctx, *_ = frozen()
+    points = [dict(time=ctx.now - 3 * MINUTE, cvd=120, volume=500),
+              dict(time=ctx.now - 2 * MINUTE, cvd=None, volume=300),
+              dict(time=ctx.now - MINUTE, cvd=0, volume=100),
+              dict(time=ctx.now, cvd=30, volume=200),
+              dict(time=ctx.now + MINUTE, cvd=1000, volume=5000)]
+    exact = dict(contract="MESZ26", points=points, footprint_received_at=ctx.now - MINUTE)
+    meta = dict(symbol="MESZ26", delay_minutes=0)
+
+    def render(data, metadata):
+        feed = Feed(Snapshot(data, metadata, ctx.now))
+        return futures_delta(ctx, "MES", feed=feed, source="Webull")
+
+    assert render(exact, meta)["points"] == [dict(time="09:32", value=120), dict(time="09:34", value=0)]
+    assert not render({**exact, "footprint_received_at": None}, meta)["points"]
+    assert not render(exact, {**meta, "symbol": "ESZ26"})["points"]
+    assert not render(exact, {**meta, "delay_minutes": 15})["points"]
+    assert not render(exact, {**meta, "sandbox": True})["points"]
+    sampled = futures_delta(ctx, "ES", leg={"contract": "/ESZ26", "history": points}, source="Schwab")
+    assert sampled["symbol"] == "ES" and sampled["unit"] == "sampled contracts"
+    assert sampled["points"][-1] == dict(time="09:35", value=30)
+    ctx.paused = True
+    assert not render(exact, meta)["points"]

@@ -650,20 +650,21 @@ def price_panel(ctx, read):
         return prints, prints_feed
 
 
-def show_session_changes(ctx, read, prints, prints_feed):
-    session_key = (ctx.ticker, ctx.scope, ctx.preview, ctx.price_provider, ctx.session)
+def show_session_changes(ctx, read, prints, prints_feed, payload):
+    session_key = (ctx.ticker, ctx.scope, ctx.preview, ctx.price_provider, ctx.session, ctx.paused)
     snap = {}
-    timeline, gamma_feed, vol = read["flow"], read["gamma_feed"], read["vol"]
-    if timeline.rows and not timeline.error:
-        snap["Net premium"] = (read["flow_stamp"].isoformat(), net_sum(timeline.rows, "net_premium_usd"), True)
-    gamma_stamp = source_stamp("exposure", gamma_feed, ctx.ticker)
-    if read["gamma"] and isinstance(gamma_stamp, datetime):
-        for key, label, _, _ in LEVELS[:3]:
-            snap[label] = (gamma_stamp.isoformat(), positive(option_levels(read["gamma"]).get(key)), False)
-        snap["Net GEX"] = (gamma_stamp.isoformat(), numeric(read["gamma"].get("total")), True)
-    iv_stamp = time_or_none(field(vol.obj, "time", "updated_at"))
-    if iv_stamp and iv_stamp <= ctx.now and not vol.error and source_stamp("volatility", vol, ctx.ticker) == ctx.session:
-        snap["30D IV"] = (iv_stamp.isoformat(), numeric(vol.obj.get("atm_iv_30d")), False)
+    # Compare only observations used by the board, keeping the expiry scope
+    # separate from the independent nearest-expiration gamma chart.
+    if payload["flow"]:
+        snap["Net premium"] = (payload["flow"][-1]["time"], net_sum(payload["flow"], "net"), True)
+    gamma_stamp = payload["health"]["gamma"]["time"]
+    if gamma_stamp:
+        for field_name, label in (("putWall", "Put wall"), ("flip", "Gamma flip"), ("callWall", "Call wall")):
+            snap[label] = (gamma_stamp, payload[field_name], False)
+        snap["Net GEX"] = (gamma_stamp, payload["gex"], True)
+    iv_stamp = time_or_none(field(read["vol"].obj, "time", "updated_at"))
+    if iv_stamp and iv_stamp <= ctx.now and payload["iv30"] is not None:
+        snap["30D IV"] = (iv_stamp.isoformat(), payload["iv30"], False)
     state_key = "qd_last_observation"
     previous_key, prior, previous_changes = st.session_state.get(state_key, (None, {}, []))
     if session_key != previous_key:
@@ -682,7 +683,7 @@ def show_session_changes(ctx, read, prints, prints_feed):
             changes.append(f"Bias {previous_bias} → {bias}")
         snap["bias"] = bias
     # Compare the same print filter only; toggling the filter should never count as new activity.
-    if prints_feed.snapshot and not prints_feed.error:
+    if prints_feed.snapshot and not prints_feed.error and len(payload["prints"]) == len(prints):
         filter_key = (st.session_state.get(f"price_min_{ctx.ticker}"), st.session_state.get("price_order_type"))
         stamp = prints_feed.snapshot.received_at
         current_ids = {str(row["id"]) for row in prints if row.get("id") is not None}
@@ -699,9 +700,12 @@ def show_session_changes(ctx, read, prints, prints_feed):
             st.caption("Compared with the previous observation for this ticker and expiry scope.")
         else:
             st.caption("Changes will appear here as new observations arrive on this page.")
+    return previous_changes
 
 
 def cvd_panel(ctx, candles, feed):
+    from workspace_data import futures_delta, spy_delta
+
     with st.container(border=True):
         panel_header("Cumulative volume delta", "cvd", "overview_cvd", "Session volume delta")
         source, name = ctx.price_provider, ctx.ticker
@@ -716,22 +720,22 @@ def cvd_panel(ctx, candles, feed):
             if proxy == schwab_es:
                 if ctx.preview or not ctx.schwab_store:
                     st.caption("Schwab ES volume delta requires a configured live Schwab feed.")
-                    return
+                    return futures_delta(ctx, "ES", source="Schwab")
                 from schwab_futures import fetch_context
                 target = ctx.now.replace(second=0, microsecond=0)
                 sampled = fetch_context(ctx, target, include_history=True)
                 es = (sampled or {}).get("legs", {}).get("ES")
                 if not es:
                     st.caption("Waiting for a completed ES minute with fresh Schwab trades and usable coverage.")
-                    return
+                    return futures_delta(ctx, "ES", source="Schwab")
                 plot(cvd_figure(es["history"], unit="sampled contracts"), "overview_schwab_es_cvd")
                 st.caption(f"Schwab {es['contract']} · Estimated CVD from sampled trades · "
                            f"{es['coverage']:.0%} classified volume in measured intervals · {et_time(es['time'])}")
-                return
+                return futures_delta(ctx, "ES", source="Schwab", leg=es)
             if proxy in ("ES", "MES"):
                 if not ctx.webull_store:
                     st.caption("Webull futures data is needed for this view.")
-                    return
+                    return futures_delta(ctx, proxy, source="Webull")
                 futures = ctx.webull_store.futures_activity(proxy, ctx.now, ctx.session, paused=ctx.paused)
                 points = futures.obj.get("points", [])
                 contract = futures.obj.get("contract", proxy)
@@ -742,7 +746,7 @@ def cvd_panel(ctx, candles, feed):
                                "Compare volume and the slope of CVD with SPX price.")
                     if not any(p["cvd"] is not None for p in points):
                         st.caption("Footprint CVD unavailable. It requires buy and sell contract totals from Webull.")
-                return
+                return futures_delta(ctx, proxy, source="Webull", feed=futures)
             candles, feed = ctx.history(symbol="SPY")
             source = (feed.snapshot.meta.get("source") if feed.snapshot else None) or ("Preview" if ctx.preview else "Broker")
             name = "SPY"
@@ -758,6 +762,8 @@ def cvd_panel(ctx, candles, feed):
             empty(feed, "Share volume is unavailable for this ticker and session.")
         if source == "Tradytics":
             feed_stamp("bars", feed, ctx)
+        if name != ctx.ticker:
+            return spy_delta(ctx, candles, feed, source)
 
 
 def overview(ctx):
@@ -772,27 +778,16 @@ def overview(ctx):
     spot, change = positive(quote.get("price")), numeric(quote.get("change_pct"))
     net = net_sum(flow.rows, "net_premium_usd")
 
-    # Reserve the top slot, then reuse the chart's already filtered tape. All
-    # tabs render eagerly to keep controls, data requests and study state intact.
+    # Reserve the top slot. The full studies supply the same snapshots to
+    # the compact grid, including the separate nearest expiry and CVD proxy.
     board = st.container(key="qd_workspace_slot")
     with st.container(horizontal=True, gap="small"):
         nav_button("Open Trade Plan", "Trade Plan", "overview_open_plan")
         nav_button("Open Movement Intelligence", "Movement Detector", "overview_open_movement")
-    chart, dealer, options, delta, changes = st.tabs(
-        ["Detailed chart", "Gamma & levels", "Options flow", "Volume delta", "Session changes"],
-        key="overview_studies",
-    )
-    with chart:
+    with st.expander("Detailed chart", expanded=True, key="overview_price_study"):
         prints, prints_feed = price_panel(ctx, read)
-    payload = workspace_payload(
-        ctx, read, decision, prints, prints_feed,
-        premium=st.session_state.get(f"price_min_{ctx.ticker}"),
-        order_type=st.session_state.get("price_order_type"),
-    )
-    with board:
-        render_market_board(payload)
-    with dealer:
-        overview_gamma(ctx, read, spot)
+    with st.expander("Gamma & levels", expanded=True, key="overview_gamma_study"):
+        nearest = overview_gamma(ctx, read, spot)
         with st.container(border=True):
             st.subheader("Dealer levels")
             if read.get("gamma_issue"):
@@ -801,7 +796,7 @@ def overview(ctx):
                 st.caption(f"Historical dealer levels · {ctx.session}")
             level_list(gamma, spot)
             feed_stamp("exposure", read["gamma_feed"], ctx)
-    with options:
+    with st.expander("Options flow", expanded=True, key="overview_flow_study"):
         panel_header("Cumulative flow & momentum", "net_flow", "overview_momentum", ctx.scope)
         render_chart(flow_desk_figure(flow.rows, "5m"), "overview_flow_chart", flow)
         feed_stamp("timeline", flow, ctx)
@@ -809,10 +804,17 @@ def overview(ctx):
             panel_header("Session net flow", "net_flow", "overview_flow", "Cumulative directional premium")
             render_chart(flow_figure(flow.rows, compact=True), "overview_flow_spark", flow)
             feed_stamp("timeline", flow, ctx)
-    with delta:
-        cvd_panel(ctx, read["candles"], read["bars"])
-    with changes:
-        show_session_changes(ctx, read, prints, prints_feed)
+    with st.expander("Volume delta", expanded=True, key="overview_delta_study"):
+        delta = cvd_panel(ctx, read["candles"], read["bars"])
+    payload = workspace_payload(
+        ctx, read, decision, prints, prints_feed, nearest=nearest, delta=delta,
+        premium=st.session_state.get(f"price_min_{ctx.ticker}"),
+        order_type=st.session_state.get("price_order_type"),
+    )
+    with st.expander("Session changes", expanded=True, key="overview_changes_study"):
+        payload["changes"] = show_session_changes(ctx, read, prints, prints_feed, payload)
+    with board:
+        render_market_board(payload)
 
     with st.expander("Decision details", key="overview_decision_detail"):
         summary = payload["decision"]
@@ -877,6 +879,7 @@ def overview_gamma(ctx, read, spot):
             st.caption("Nearby strikes around spot (±0.6%). Net gamma exposure is a provider model estimate, "
                        "not observed dealer inventory. Open Dealer Positioning for the wider view.")
             feed_stamp("exposure", zero_feed, ctx)
+            return dte, selected_expiry, zero_feed
         else:
             st.info("No fresh gamma exposure found for 0DTE or the next seven calendar days.")
 
