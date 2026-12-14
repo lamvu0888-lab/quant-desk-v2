@@ -175,3 +175,65 @@ def test_shared_trade_plan_carries_shadow_proxy_without_modifying_entry_gates():
     assert plan["movement_v3"]["features"]["proxy_es"]==1
     assert plan["movement_v3"]["cross_market"]["source"]=="Schwab"
     assert plan["cvd_proxy"] is None  # Existing observed-flow gate cannot consume an estimate.
+
+
+def test_resolved_quarterly_batch_keys_require_matching_active_delivery():
+    body = quotes(OPEN, 400)
+    leg = body.pop("/ES")
+    leg["symbol"] = "/ESZ26"
+    body["/ESZ26"] = leg
+    tracker = SampledFutures()
+    assert tracker.observe(body, OPEN)["ES"]["contract"] == "/ESZ26"
+
+    # Never substitute a second quarterly month just because it is present.
+    body["/ESH27"] = body.pop("/ESZ26")
+    assert "ES" not in tracker.observe(body, OPEN)
+    body["/ES"] = leg
+    assert "ES" not in tracker.observe(body, OPEN)
+
+
+@pytest.mark.parametrize(("path", "value", "reason"), [
+    (("realtime",), False, "delayed quote"),
+    (("realtime",), None, "real-time status absent"),
+    (("quote", "tradeTime"), None, "trade time missing"),
+    (("quote", "lastSize"), 0, "last size missing or invalid"),
+    (("quote", "totalVolume"), -1, "total volume missing or invalid"),
+    (("quote", "delayed"), True, "stale, delayed or unverified source"),
+    (("reference", "sandbox"), True, "stale, delayed or unverified source"),
+    (("reference", "futureIsActive"), False, "inactive or unverified contract"),
+    (("reference", "futureActiveSymbol"), "private example", "active symbol unverified"),
+    (("reference", "futureMultiplier"), 5, "multiplier mismatch"),
+    (("reference", "product"), "/MES", "contract mismatch"),
+    (("reference", "futureExpirationDate"), "invalid", "expired or invalid expiry"),
+])
+def test_one_invalid_leg_does_not_mask_healthy_sibling(monkeypatch, path, value, reason):
+    body = quotes(OPEN, 400)
+    target = body["/ES"]
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    body["/ES"]["message"] = "private example"
+    api = SchwabMarketData(None)
+    api._get = Mock(return_value=body)
+    clock = Mock()
+    clock.now.return_value = OPEN
+    monkeypatch.setattr("schwab_feed.datetime", clock)
+    snap = api.get("futures_proxy")
+    assert set(snap.data) == {"MES"}
+    assert snap.meta == {**META, "futures_issues": {"ES": reason}}
+    assert "private example" not in repr(snap)
+
+
+def test_rest_snapshot_explains_unusable_pair_and_clears_diagnostics_on_recovery(monkeypatch):
+    api = SchwabMarketData(None)
+    now = OPEN + MINUTE
+    stale = quotes(OPEN, 400)
+    del stale["/MES"]
+    api._get = Mock(side_effect=[stale, quotes(now, 500)])
+    clock = Mock()
+    clock.now.return_value = now
+    monkeypatch.setattr("schwab_feed.datetime", clock)
+    rejected = api.get("futures_proxy")
+    assert rejected.data == {} and rejected.meta["delay_minutes"] is None
+    assert rejected.meta["futures_issues"] == {"ES": "trade older than 12 seconds", "MES": "symbol missing"}
+    assert api.get("futures_proxy").meta == META

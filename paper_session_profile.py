@@ -166,15 +166,15 @@ def capture(ctx, read, plans, *, archive=False, still_allowed=None):
         else:
             if archive or not getattr(ctx, "schwab_store", None):
                 return {"coverage": coverage}
-            from schwab_profile import LABEL, MIN_BARS, sample_window
-            contract, rows, status = sample_window(ctx)
+            from schwab_profile import MIN_BARS, sample_window
+            contract, rows, provider, status = sample_window(ctx)
             if len(rows) < MIN_BARS:
                 return {"coverage": status}
             bars = _minutes(rows, contract, ctx.now)
             sampled_start = rows[0]["time_utc"]
             if not _full(bars, sampled_start, expected):
                 return {"coverage": "Incomplete Schwab sample"}
-            instrument, source = contract, LABEL
+            instrument, source = contract, provider
             basis = bars[expected-MINUTE]["close"] - recent[-1]["close"]
             recent = _full(bars, expected-2*MINUTE, expected)
     elif callable(getattr(store, "stock_footprint", None)):
@@ -192,7 +192,10 @@ def capture(ctx, read, plans, *, archive=False, still_allowed=None):
     # Freeze the developing profile before both test bars to avoid testing the breakout against itself.
     developing = distribution(bars, prints, sampled_start or opened, max(opened, expected-2*MINUTE), tick)
     if sampled_start and developing:
-        developing.update(method="Sampled quote estimate", start=sampled_start.isoformat())
+        from schwab_profile import BARS
+        developing.update(start=sampled_start.isoformat(), volume_source=source)
+        if source != BARS:
+            developing["method"] = "Sampled quote estimate"
     _, prior, _ = _periods(ctx.session)
     previous_day = str(prior[0].astimezone(ET).date())
     archived = ctx.journal.records(ctx.ticker, ARCHIVE, scope=previous_day, limit=16)

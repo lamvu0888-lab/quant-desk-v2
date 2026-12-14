@@ -45,7 +45,7 @@ def family_actions(rows):
     return actions
 
 
-def review(scans, abc_scans, symbol, session, horizon=5):
+def review(scans, abc_scans, symbol, session, horizon=5, *, cash_paths=None):
     bars = defaultdict(dict)
     decisions = []
     seen = set()
@@ -80,12 +80,24 @@ def review(scans, abc_scans, symbol, session, horizon=5):
     examples = []
     first_confirmation = {}
     near_zone = Counter()
+    comparison = Counter()
     for origin, at, p in decisions:
         start = origin.replace(second=0, microsecond=0)
         if start < origin:
             start += MINUTE
-        path = [bars[p["source"]].get(start + i*MINUTE) for i in range(1, horizon+1)]
-        if any(bar is None for bar in path):
+        ends = [start + i*MINUTE for i in range(1, horizon+1)]
+        path = [bars[p["source"]].get(end) for end in ends]
+        complete = all(bar is not None for bar in path)
+        if cash_paths is not None:
+            # Compare coverage only. Training and the primary report still use
+            # the exact bars saved by the original scan path.
+            history = cash_paths.get(p["source"], {})
+            covered = all(end in history for end in ends)
+            comparison["scan_complete"] += int(complete)
+            comparison["archive_complete"] += int(covered)
+            comparison["archive_only"] += int(covered and not complete)
+            comparison["neither"] += int(not covered and not complete)
+        if not complete:
             missing["incomplete_future_minutes"] += 1
             continue
         change = 10000 * (path[-1]["close"]/path[0]["open"] - 1)
@@ -184,14 +196,21 @@ def review(scans, abc_scans, symbol, session, horizon=5):
     # Rates can be undefined. Counter.update adds counts and cannot add None.
     near_zone["precision"] = rate("correct_entries","entry_signals")
     near_zone["recall"] = rate("correct_entries","directional_moves")
-    return ({"near_zone_half_atr_price_events":dict(near_zone), "first_confirmation_delay_sec":{key:{"n":len(times),"median":median(times)} for key,times in delays.items()},
+    report = {"near_zone_half_atr_price_events":dict(near_zone), "first_confirmation_delay_sec":{key:{"n":len(times),"median":median(times)} for key,times in delays.items()},
              "observations":sum(statuses.values()), "distinct_origins":len(decisions), "statuses":dict(statuses),
              "horizon_minutes":horizon, "missing":dict(missing), "paired_underlying":dict(pairs),
              "tp1_vs_stop":dict(geometry), "nonentries_with_geometry":dict(missed_geometry),
              "five_minute_level_responses":dict(level_responses), "by_gamma_environment":dict(gamma_results),
              "by_confirmation":dict(timing), "level_family_outcomes":dict(reactions),
              "metric":"Future completed underlying bars only. Abstentions score zero signed bp. No option costs or fills inferred.",
-             "promotion":False}, examples)
+             "promotion":False}
+    if cash_paths is not None:
+        report["cash_history_coverage"] = dict(
+            horizon_minutes=horizon, origins=len(decisions), providers=sorted(cash_paths),
+            scan_complete=comparison["scan_complete"], archive_complete=comparison["archive_complete"],
+            archive_only=comparison["archive_only"], neither=comparison["neither"],
+            label_only=True, promotion=False)
+    return report, examples
 
 
 def compare_features(prior, current):
@@ -238,11 +257,15 @@ def compare_features(prior, current):
             "label":"Five-minute underlying direction. Overlapping origins, no profitability inference."}
 
 
-def session_review(journal, symbol, session, now, train):
+def session_review(journal, symbol, session, now, train, *, cash_paths=None):
     scans = journal.records(symbol, "kli_scan", scope=session, limit=6000)
     if not scans:
         return {}
-    summary, labels = review(scans, journal.records(symbol, "gemini_scan", scope=session, limit=1200), symbol, session)
+    if cash_paths is None:
+        from cash_replay import verified_cash_paths
+        cash_paths = verified_cash_paths(journal, symbol, session, now)
+    summary, labels = review(scans, journal.records(symbol, "gemini_scan", scope=session, limit=1200),
+                             symbol, session, cash_paths=cash_paths)
     if train and labels:
         previous = journal.records(symbol,"kli_research_labels",limit=65)
         prior = [r for row in previous if row["scope"] < session for r in row["payload"].get("rows",[])]

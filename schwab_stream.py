@@ -1,0 +1,304 @@
+"""Worker-only, read-only futures stream. No order or account subscriptions."""
+from collections import deque
+from datetime import datetime, timezone
+import json
+import re
+from threading import Event, Lock, Thread
+import time
+from urllib.parse import urlsplit
+
+import requests
+
+from market_session import rth_bounds
+from schwab_futures import MAX_GAP, MINUTE, MULTIPLIER
+from schwab_profile import BARS, LIVE, MIN_BARS, ProfileSampler, Window
+from terminal_data import numeric, positive, time_or_none
+
+PREFERENCES = "https://api.schwabapi.com/trader/v1/userPreference"
+LEVEL = "LEVELONE_FUTURES"
+CHART = "CHART_FUTURES"
+
+
+def clock():
+    return datetime.now(timezone.utc)
+
+
+class StreamIssue(Exception):
+    """Static, safe-to-display categories only."""
+
+
+def preferences(tokens):
+    token = tokens.access_token()
+    for attempt in range(2):
+        response = requests.get(PREFERENCES, headers={"Authorization": "Bearer " + token,
+                                "Accept": "application/json"}, timeout=(4, 8), allow_redirects=False)
+        if response.status_code == 401 and not attempt:
+            token = tokens.access_token(rejected=token)
+            continue
+        break
+    if response.status_code != 200:
+        raise StreamIssue(f"Schwab streamer preferences HTTP {response.status_code}")
+    try:
+        item = response.json()["streamerInfo"][0]
+        info = {k:item[k] for k in ("schwabClientCustomerId", "schwabClientCorrelId",
+                "schwabClientChannel", "schwabClientFunctionId", "streamerSocketUrl")}
+        if not all(isinstance(v, str) and v.strip() for v in info.values()):
+            raise ValueError()
+        url = urlsplit(info["streamerSocketUrl"])
+        if (url.scheme != "wss" or url.port not in (None,443) or url.username is not None
+                or url.query or url.fragment or "\\" in info["streamerSocketUrl"]
+                or not re.fullmatch(r"(?:[a-z0-9-]+\.)+(?:schwab|schwabapi)\.com", url.hostname or "")):
+            raise ValueError()
+    except (KeyError, IndexError, ValueError, TypeError):
+        raise StreamIssue("Missing or invalid Schwab streamer preferences") from None
+    return info, token
+
+
+class Leg:
+    """Bind one continuous symbol to one identified, active quarterly at a time."""
+    def __init__(self, root, bounds):
+        self.root, self.bounds = root, bounds
+        self.reset("waiting for real-time contract")
+
+    def reset(self, reason):
+        self.fields = {}
+        self.realtime = False
+        self.restart(reason)
+
+    def restart(self, reason):
+        # A delta usually omits the active symbol and entitlement bit. Retain
+        # those on same-contract continuity breaks, never the old observations.
+        self.active_since = None
+        self.last = None
+        self.trades = deque(maxlen=64)
+        self.sampler = ProfileSampler()
+        self.sampled = []
+        self.charts = deque(maxlen=390)
+        self.reason = reason
+
+    def accept(self, service, row, received, delayed=None):
+        if any(d is not None and d is not False for d in (delayed,row.get("delayed"))):
+            self.reset("delayed")
+            return
+        if service == CHART:
+            self.chart(row,received)
+            return
+        if "34" in row and self.fields.get("34") not in (None,row["34"]):
+            live = self.realtime
+            self.reset("contract roll")
+            self.realtime = live
+        if delayed is False or row.get("delayed") is False:
+            self.realtime = True
+        self.fields.update({k:row[k] for k in ("3","31","32","34","35") if k in row})
+        code = self.fields.get("34")
+        if not self.realtime or not isinstance(code,str) or not re.fullmatch("/"+self.root+r"[HMUZ]\d{2}",code):
+            return
+        expiry = time_or_none(self.fields.get("35"))
+        day = self.bounds[0].date()
+        months = (2000+int(code[-2:])-day.year)*12+dict(H=3,M=6,U=9,Z=12)[code[-3]]-day.month
+        if (not 0 <= months <= 12 or self.fields.get("32",True) is not True
+                or "31" in self.fields and numeric(self.fields["31"]) != MULTIPLIER[self.root]
+                or "35" in self.fields and (not expiry or expiry < received)):
+            self.restart("inactive or invalid contract")
+            return
+        if "11" not in row or "8" not in row:
+            return  # Never count a changed bid or offer as a trade.
+        at = time_or_none(row["11"])
+        price, total = positive(self.fields.get("3")), positive(row["8"])
+        if (not at or not self.bounds[0] <= at < self.bounds[1] or not at <= received <= at+MAX_GAP
+                or not price or not total or not total.is_integer()):
+            self.restart("stale or invalid trade")
+            return
+        if self.last and (at < self.last["at"] or total < self.last["total"]):
+            self.restart("out-of-order trade or volume reset")
+            return
+        if self.last and (at-self.last["at"] > MAX_GAP or received-self.last["received"] > MAX_GAP):
+            self.restart("gap in live contract observations")
+        self.active_since = self.active_since or received
+        self.last = dict(at=at, last=price, total=total, received=received, contract=code)
+        self.trades.append(self.last)
+        self.sampled = self.sampler.update(self.last)
+        self.reason = "warming"
+
+    def chart(self,row,received):
+        # A chart update cannot identify a roll by itself. Require the same
+        # verified active contract since before the minute and at decision time.
+        start = time_or_none(row.get("1"))
+        if (not self.last or not start or start.second or start.microsecond
+                or not self.active_since <= start or not self.bounds[0] <= start < self.bounds[1]
+                or not start+MINUTE <= received < start+2*MINUTE):
+            return
+        o,h,l,c,v = (positive(row.get(str(i))) for i in range(2,7))
+        if not all((o,h,l,c,v)) or not l <= min(o,c) <= max(o,c) <= h or not v.is_integer():
+            return
+        if self.charts:
+            prev = self.charts[-1]["time_utc"]
+            if start < prev:
+                return
+            if start == prev:
+                self.charts.pop()
+            elif start != prev+MINUTE:
+                self.charts.clear()
+        self.charts.append(dict(symbol=self.last["contract"][1:], time_utc=start, received_at=received,
+                                open=o, high=h, low=l, close=c, volume=v))
+
+    def window(self,now):
+        end = now.replace(second=0,microsecond=0)
+        if not self.last:
+            return Window(status=self.reason)
+        trade = next((item for item in reversed(self.trades) if item["received"] <= now),None)
+        if (not trade or not end <= trade["at"] <= trade["received"] <= now <= trade["at"]+MAX_GAP
+                or not self.bounds[0] <= now < self.bounds[1]):
+            return Window(status="waiting for current trade")
+        code = self.last["contract"][1:]
+        charts = [b for b in self.charts if b["received_at"] <= now]
+        if not charts or charts[-1]["time_utc"] != end-MINUTE:
+            charts = []
+        sampled = self.sampled if self.sampled and self.sampled[-1]["time_utc"] == end-MINUTE else []
+        use_chart = len(charts) >= MIN_BARS or len(charts) > len(sampled)
+        rows = charts if use_chart else sampled
+        return Window(code, tuple(rows), BARS if use_chart else LIVE, f"{len(rows)}/{MIN_BARS} min")
+
+
+class StreamBook:
+    def __init__(self,session):
+        self.bounds = rth_bounds(session)
+        self.legs = {root:Leg(root,self.bounds) for root in MULTIPLIER}
+
+    def consume(self,message,received):
+        service = message.get("service")
+        if service not in (LEVEL,CHART):
+            return
+        if message.get("delayed") is True:
+            for leg in self.legs.values():
+                leg.reset("delayed")
+            return
+        for row in message.get("content",[]):
+            key = row.get("key") or row.get("0")
+            if key in ("/ES","/MES") and row.get("0",key) == key:
+                self.legs[key[1:]].accept(service,row,received,message.get("delayed"))
+
+    def window(self,now):
+        options = {root:leg.window(now) for root,leg in self.legs.items()}
+        best = max(options.values(),key=lambda w:(w.source==BARS and len(w.rows)>=MIN_BARS,len(w.rows)))
+        if len(best.rows)>=MIN_BARS:
+            return best
+        return Window(status=" · ".join(f"{k} {v.status}" for k,v in options.items()))
+
+
+def send(ws,info,rid,service,command,parameters):
+    ws.send(json.dumps({"requests":[dict(service=service,command=command,requestid=str(rid),
+            SchwabClientCustomerId=info["schwabClientCustomerId"],
+            SchwabClientCorrelId=info["schwabClientCorrelId"],parameters=parameters)]}))
+
+
+class FuturesStream:
+    """One socket per elected paper worker. Never run from a Streamlit tab."""
+    def __init__(self,tokens):
+        self.tokens = tokens
+        self.lock = Lock()
+        self.stop = Event()
+        self.status = "Starting Schwab futures"
+        self.book = self.thread = None
+        self.retry_after = 0.
+        self.conflict_session = None
+        self.failures = 0
+
+    def window(self,now):
+        with self.lock:
+            return self.book.window(now) if self.book else Window(status=self.status)
+
+    def start(self,session,authorized):
+        if (self.stop.is_set() or self.conflict_session == session or time.monotonic()<self.retry_after
+                or self.thread and self.thread.is_alive()):
+            return
+        end = rth_bounds(session)[1]
+
+        def allowed():
+            return not self.stop.is_set() and clock()<end and authorized()
+
+        self.thread = Thread(target=self._run,args=(session,allowed),daemon=True,name="schwab-paper-futures")
+        self.thread.start()
+
+    def close(self):
+        self.stop.set()
+        if self.thread:
+            self.thread.join(timeout=4)
+
+    def _run(self,session,allowed):
+        from websockets.sync.client import connect
+        reason = "Schwab stream paused"
+        try:
+            if not allowed():
+                return
+            info,token = preferences(self.tokens)
+            if not allowed():
+                return
+            with connect(info["streamerSocketUrl"],open_timeout=8,close_timeout=2,max_size=2**20) as ws:
+                if allowed():
+                    self._listen(ws,info,token,session,allowed)
+        except StreamIssue as exc:
+            reason = str(exc)
+        except Exception as exc:
+            # Never log response content, headers, IDs, URLs or token errors.
+            reason = "Schwab stream unavailable · "+type(exc).__name__
+        finally:
+            with self.lock:
+                self.book = None
+                self.status = reason
+            if allowed():
+                self.failures += 1
+                self.retry_after = time.monotonic()+min(900,30*2**min(self.failures,5))
+                print(reason,flush=True)
+
+    def _listen(self,ws,info,token,session,allowed):
+        send(ws,info,1,"ADMIN","LOGIN",dict(Authorization=token,SchwabClientChannel=info["schwabClientChannel"],
+                                             SchwabClientFunctionId=info["schwabClientFunctionId"]))
+        pending = {"1":"ADMIN"}
+        enabled = set()
+        started = last = time.monotonic()
+        while allowed():
+            now = time.monotonic()
+            if (("1" in pending or "2" in pending) and now-started>25) or now-last>60:
+                raise StreamIssue("Schwab futures stream timed out")
+            try:
+                frame = json.loads(ws.recv(timeout=1))
+            except TimeoutError:
+                continue
+            if not allowed():
+                return
+            received = clock()
+            for item in frame.get("notify",[]) + frame.get("response",[]):
+                # No raw server text leaves this process.
+                if re.search(r"duplicate (?:connection|login|session)|already logged in|other (?:connection|session)|too many (?:connections|sessions)",str(item),re.I):
+                    self.conflict_session = session
+                    raise StreamIssue("Schwab session conflict · stream paused for today")
+            for reply in frame.get("response",[]):
+                rid = str(reply.get("requestid"))
+                service = pending.pop(rid,None)
+                if not service or service != reply.get("service"):
+                    raise StreamIssue("Unexpected Schwab stream response")
+                if reply.get("content",{}).get("code") != 0:
+                    if service == CHART:
+                        continue  # Level One can still supply a separately labeled estimate.
+                    raise StreamIssue("Schwab stream declined "+service)
+                enabled.add(service)
+                if service=="ADMIN":
+                    send(ws,info,2,LEVEL,"SUBS",dict(keys="/ES,/MES",fields="0,3,8,11,31,32,34,35"))
+                    send(ws,info,3,CHART,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,4,5,6"))
+                    pending.update({"2":LEVEL,"3":CHART})
+                elif service==LEVEL:
+                    with self.lock:
+                        self.book = StreamBook(session)
+                    print("Schwab paper futures Level One subscribed.",flush=True)
+            for msg in frame.get("data",[]):
+                if msg.get("service") in enabled and msg.get("service") in (CHART,LEVEL):
+                    fresh = False
+                    with self.lock:
+                        if self.book:
+                            self.book.consume(msg,received)
+                            fresh = any(leg.last and leg.last["received"] == received for leg in self.book.legs.values())
+                    if msg["service"]==LEVEL and fresh:
+                        last = time.monotonic()
+                        if last-started>120:
+                            self.failures = 0

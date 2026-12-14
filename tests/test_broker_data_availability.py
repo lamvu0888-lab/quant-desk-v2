@@ -106,6 +106,24 @@ def test_permission_revocation_stops_followup_cache_reads(tmp_path):
     webull.options.assert_not_called()
 
 
+def test_futures_stream_requires_current_spx_paper_grant_and_open_session(tmp_path):
+    watch = watchlist(tmp_path, ("SPX",))
+    schwab = Mock()
+    schwab.paper_stream = Mock()
+    schwab.get.return_value = Feed()
+    scheduler.warm_paper_inputs(watch, None, schwab, None, rth_bounds(NOW.date())[1])
+    schwab.paper_stream.start.assert_not_called()
+    scheduler.warm_paper_inputs(watch, None, schwab, None, NOW)
+    start = schwab.paper_stream.start
+    start.assert_called_once()
+    session, authorized = start.call_args.args
+    assert str(session) == DAY and authorized()
+    watch.snapshot = None
+    assert not authorized()
+    scheduler.warm_paper_inputs(watch, None, schwab, None, NOW)
+    start.assert_called_once()
+
+
 def test_provider_failure_keeps_other_broker_warm(tmp_path, monkeypatch):
     watch = watchlist(tmp_path, ("SPY",))
     webull, schwab = Mock(), Mock()

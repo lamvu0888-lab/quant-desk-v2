@@ -81,3 +81,32 @@ def test_persistence_requires_current_and_one_previous_score(monkeypatch, hot, e
         {"crash": 0, "rally": 70 if i in hot else 69} for i in range(len(data)-14)])
     assert study(data, DAY)[1]["alert_et"] == "09:45"
     assert study(data, DAY, persistent=True)[1]["alert_et"] == expected
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_relabel_same_replay_without_lookahead_or_changing_default(monkeypatch, direction):
+    import warning_backtest
+    from unittest.mock import Mock
+    bars = sample([direction*.1]*20)
+    base = study(bars, DAY)
+    run = Mock(wraps=warning_backtest.replay)
+    monkeypatch.setattr(warning_backtest, "replay", run)
+    compared = study(bars, DAY, compare_moves=True)
+    assert run.call_count == 1
+    assert compared[:2] == [dict(r, move_pct=2.) for r in base]
+    by_size = {r["move_pct"]:r for r in compared if r["side"] == ("Crash" if direction < 0 else "Rally")}
+    assert {r["alert_et"] for r in by_size.values()} == {"09:45"}
+    assert by_size[1.5]["event_et"] == "09:45" and by_size[1.5]["outcome"] == "Late"
+    assert by_size[1.75]["event_et"] == "09:48" and by_size[1.75]["lead_minutes"] == 3
+    assert by_size[2.]["event_et"] == "09:50" and by_size[2.]["lead_minutes"] == 5
+    assert study(bars[:-1], DAY, compare_moves=True) == []
+
+
+def test_comparison_uses_prior_extreme_and_does_not_round_near_misses():
+    # A high formed during the 09:45 candle is eligible only from the next minute.
+    rows = sample([0]*15)
+    rows[14]["high"] = 101.76
+    result = study(rows, DAY, compare_moves=True)
+    assert [r["event_et"] for r in result if r["side"] == "Crash"] == [None,None,"09:46"]
+    near = study(sample([0]*15 + [-1.995]), DAY, compare_moves=True)
+    assert [r["event_et"] for r in near if r["side"] == "Crash"] == [None,"09:46","09:46"]

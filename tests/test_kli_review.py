@@ -38,3 +38,20 @@ def test_ablation_excludes_current_session_and_gates_small_samples():
              for d in range(1,14) for i in range(10)]
     report=compare_features(prior,[sample])
     assert report["promotion"] is False and report["full_brier"] < report["brier_without_group"]["a"]
+
+
+def test_after_close_archive_comparator_preserves_live_report_and_labels():
+    rows = [scan(i) for i in range(7)]
+    baseline, labels = review(rows, [], "SPX", SESSION)
+    # Five complete minute closes after the next boundary are required.
+    paths = {"Schwab": {AT+timedelta(minutes=i): rows[0]["payload"]["ohlcv"] for i in range(2, 8)}}
+    report, same = review(rows, [], "SPX", SESSION, cash_paths=paths)
+    assert report.pop("cash_history_coverage") == {
+        "horizon_minutes":5, "origins":7, "providers":["Schwab"], "scan_complete":1,
+        "archive_complete":2, "archive_only":1, "neither":5, "label_only":True, "promotion":False}
+    assert report == baseline and same == labels
+    # An archive for a different provider cannot create a matching path.
+    rows[1]["payload"]["source"] = "Webull"
+    report, _ = review(rows, [], "SPX", SESSION, cash_paths=paths)
+    assert report["cash_history_coverage"]["archive_only"] == 0
+    assert report["cash_history_coverage"]["archive_complete"] == 1
