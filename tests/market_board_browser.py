@@ -70,6 +70,7 @@ def smoke(page, url):
             page.evaluate("scrollTo(0, 0)")
             drawn()
             assert page.locator("#symbol").inner_text() == ticker
+            assert "Possible support" in page.locator("#gammaGuide").inner_text()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert page.evaluate("""() => ['.primary', '.nearest', '.levels', '.delta', '.changes']
                 .every(selector => {

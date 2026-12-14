@@ -339,3 +339,13 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   #bubbleSettings{width:16px}
   .chartbar h2{font-size:11px}
 }
+
+#gammaGuide{padding:10px var(--pad);color:var(--soft);font-size:12px}
+#gammaGuide strong{color:var(--ink);font-size:13px}
+#gammaGuide .guideHead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+#gammaGuide .guideGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr));gap:8px;margin:9px 0}
+#gammaGuide .guideGrid div{border-left:2px solid var(--edge);padding-left:8px;color:var(--muted)}
+#gammaGuide b{display:block;color:var(--ink);font:600 14px var(--mono);margin:3px 0}
+#gammaGuide .caution{color:var(--gold)}
+#gammaGuide details{margin-top:5px;color:var(--muted)}
+#gammaGuide summary{cursor:pointer;width:fit-content}

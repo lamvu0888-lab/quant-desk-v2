@@ -459,6 +459,12 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             except Exception as exc:
                                 payload["profile_evaluation_error"] = True
                                 print(f"Profile entry evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                        try:
+                            from gamma_guide import capture as gamma_capture
+                            payload.update(gamma_capture(ctx, read, payload))
+                        except Exception as exc:
+                            payload["gamma_review"] = {"issue": "Gamma review unavailable"}
+                            print(f"Gamma review unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
                         if rank_attempts:

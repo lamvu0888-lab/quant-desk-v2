@@ -1410,6 +1410,7 @@ def trade_plan(ctx):
     from kli_views import key_level_panel
     from market_session import session_state
     from movement_command import confirmed_direction
+    from profile_plan_view import panel as profile_panel
     from paper_scan_health import panel as paper_worker_status
     from profile_books import PROFILE_BOOKS
     from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
@@ -1423,6 +1424,7 @@ def trade_plan(ctx):
             st.markdown("**WAIT** · Paper position status unavailable")
             st.write("No new strategy is shown until this dashboard can check for open paper positions.")
             st.link_button("Open Paper Trading ledger", ledger_url)
+        profile_panel(ctx)
         paper_worker_status(ctx)
         trade_movement_review(ctx)
         return
@@ -1479,6 +1481,7 @@ def trade_plan(ctx):
                            "Status": "Exit pending" if p.get("exit_qty") else p.get("exit_status", "HOLD"),
                            "Details": p.get("reason")} for p in profiles], hide_index=True, width="stretch")
             st.link_button("Open Paper Trading ledger", ledger_url)
+    profile_panel(ctx)
     paper_worker_status(ctx)
     with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:
         if details.open:

@@ -34,7 +34,7 @@ def feed(data, now, **meta):
 
 
 def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=None, footprint=True,
-           fill_quotes=None, finish_window=False):
+           fill_quotes=None, finish_window=False, gamma_factory=None):
     monkeypatch.setenv("QD_FOOTPRINT_ENABLED", "true" if footprint else "false")
     args = synthetic_inputs()
     candles = deepcopy(args["candles"])
@@ -196,7 +196,7 @@ def replay(tmp_path, monkeypatch, symbol, family, fault=None, *, native_reads=No
         return {**prices,"buckets":chart_buckets(prices["candles"],5),"flow":five,
                 "flow_stamp":now-(5*minute if fault=="late_flow" else timedelta()),
                 "flow_state":"Flow late" if fault=="late_flow" else "Aligned",
-                "gamma_feed":Feed(),"vol":Feed(),"regime":dict(atr=atr,label="Expanding"),
+                "gamma_feed":gamma_factory(ctx, spot) if gamma_factory else Feed(),"vol":Feed(),"regime":dict(atr=atr,label="Expanding"),
                 "gex":None,"levels":[] if family==KLI else args["levels"],
                 "reasons":[] if prices["bars_ready"] else ["Cash candles unavailable."]}
 

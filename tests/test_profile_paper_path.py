@@ -20,7 +20,7 @@ REVERSALS = {"Value area reversal", "Liquidity sweep reversal"}
 CONTINUATIONS = {"Breakout retest", "Low-volume acceleration"}
 
 
-def run_profile(tmp_path, monkeypatch, symbol="SPY", side=1, reversal=True, fault=None, *, exit_price=None):
+def run_profile(tmp_path, monkeypatch, symbol="SPY", side=1, reversal=True, fault=None, *, exit_price=None, gamma_factory=None):
     inputs = fixture.synthetic_inputs(side)
     now = inputs["now"]
     prior = calendar().previous_session(str(inputs["session"])).date()
@@ -47,6 +47,8 @@ def run_profile(tmp_path, monkeypatch, symbol="SPY", side=1, reversal=True, faul
         # The shared fixture rescales cash to 7,050 for its SPXW chain. ES trades ten points higher.
         for key in ("val", "poc", "vah"):
             levels[key] = 7060 + 25 * (levels[key] - inputs["spot"])
+        for key in ("nodes", "low_volume_nodes"):
+            levels[key] = [7060 + 25 * (price - inputs["spot"]) for price in levels[key]]
     levels.update(through=closed.isoformat(), minutes=(closed-opened)//timedelta(minutes=1),
                   method="minute-bar approximation", volume=390000)
     workers = []
@@ -114,7 +116,7 @@ def run_profile(tmp_path, monkeypatch, symbol="SPY", side=1, reversal=True, faul
     scenario = ("cache_replaced_stale_prior" if fault == "stale_rank" else
                 "cache_replaced" if symbol == "SPX" else fault)
     positions, requested, journal = fixture.replay(
-        tmp_path, monkeypatch, symbol, BASELINE, fault=scenario,
+        tmp_path, monkeypatch, symbol, BASELINE, fault=scenario, gamma_factory=gamma_factory,
         finish_window=fault in {"wide_quote", "wrong_contract", "stale_book", "equal_book", "no_size", "no_new_cash"})
     trades = [p for p in positions if p["track"] in PROFILE_BOOKS]
     return trades, requested, journal, workers[0]

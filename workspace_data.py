@@ -372,7 +372,9 @@ def workspace_payload(ctx, read, decision, prints, prints_feed, *, premium=None,
         delta = _share_delta(ctx, candles)
     for bar in candles:
         bar["time"] = _clock(bar.pop("time_utc"), minute=True)
-    return dict(nearestGamma=near, gammaFigure=gamma_chart, delta=delta, changes=[],
+    from gamma_guide import overview
+    guide = overview(ctx, read.get("gamma_feed"), quote, decision if ctx.preview or not display_plan(decision) else {})
+    return dict(gammaGuide=guide, nearestGamma=near, gammaFigure=gamma_chart, delta=delta, changes=[],
                 priceFigure=chart, interval=interval, orderLabels=order_labels,
                 ticker=ctx.ticker, provider="Preview" if ctx.preview else ctx.price_provider,
                 mode="Preview" if ctx.preview else "Paused" if ctx.paused else "Live",
