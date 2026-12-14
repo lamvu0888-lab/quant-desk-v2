@@ -83,6 +83,7 @@ def _plan(ctx, obs, signal):
                 trigger=trigger, entry=entry, invalidation=invalid, stop=stop, structural_risk=dict(policy, reason=signal["reason"]),
                 tp1=target, tp2=signal.get("tp2"), rr=room, hold=15, regime=obs.get("regime"),
                 profile=profile, profile_through=frozen["through"], profile_instrument=obs["instrument"],
+                profile_volume_source=frozen.get("volume_source"), profile_start=frozen.get("start"),
                 profile_level=signal["level"], target_basis=signal["target_basis"], confirmation=signal["reason"])
     if not valid_plan(plan):
         return None, "Invalid profile plan"

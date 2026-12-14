@@ -165,7 +165,7 @@ def _previous(journal, symbol, instrument, source, bounds, asof, basis):
 
 
 def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
-           prints=None, journal=None, source="Replay", preview=False):
+           prints=None, journal=None, source="Replay", preview=False, sampled_start=None):
     if symbol not in ("SPY", "QQQ", "SPX"):
         return _empty(symbol, "Unsupported instrument")
     bounds = rth_bounds(session)
@@ -182,7 +182,7 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
     if symbol == "SPX":
         if not listed_contract(contract) or futures_bars is None:
             return _empty(symbol, "No synchronized ES/MES volume")
-        if source != "Replay":
+        if source != "Replay" and sampled_start is None:
             source = "Webull"
         instrument, tick = contract, .25
         bars = _minutes(_validated(futures_bars, contract, asof, source=source, named=True), contract, asof)
@@ -193,6 +193,9 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
         basis_at = freeze if count > 2 else end
         at = basis_at - MINUTE
         basis = round(bars[at]["close"] - cash[at]["close"], 6)
+    if sampled_start is not None:
+        opened = sampled_start
+        count = (end-opened)//MINUTE
     prior_bounds = rth_bounds(calendar().previous_session(str(session)).date())
     prints = prints or {}
     current = _profile(bars, prints, opened, end, tick, basis)
@@ -204,7 +207,7 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
         if earlier:
             migration = round(developing["poc"]-earlier["poc"], 6)
     prior = None
-    if symbol != "SPX" or count > 2:
+    if sampled_start is None and (symbol != "SPX" or count > 2):
         prior = _profile(bars, prints, *prior_bounds, tick, basis)
         if not prior and journal is not None:
             prior = _previous(journal, symbol, instrument, source, prior_bounds, asof, basis)
@@ -214,6 +217,12 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
             # candles came from another provider.
             profile["volume_source"] = "Webull" if profile["method"] == EXACT else source
     coverage = f"{count}/{count} regular minutes" if current else "Incomplete regular-session volume"
+    if sampled_start is not None:
+        if not current or not developing:
+            return _empty(symbol, "Incomplete Schwab sample")
+        coverage = f"{count} consecutive sampled minutes from {opened.astimezone(ET):%H:%M} ET"
+        for profile in (current, developing):
+            profile.update(method="Sampled quote estimate", start=opened.isoformat())
     return dict(available=bool(current or developing or prior), instrument=instrument, basis=basis,
                 basis_at=basis_at.isoformat(), through=end.isoformat(), current=current,
                 prior=prior, developing=developing, migration=migration, coverage=coverage,
@@ -327,4 +336,13 @@ def build(ctx, read, *, chart=False, validated_rows=None):
             return candidate
         if not result["available"]:
             result = candidate
+    if getattr(ctx, "schwab_store", None) is not None:
+        from schwab_profile import sample_window, LABEL, MIN_BARS
+        contract, rows, status = sample_window(ctx)
+        if len(rows) >= MIN_BARS:
+            sampled = _build(cash, session, asof, symbol, futures_bars=rows, contract=contract,
+                             source=LABEL, sampled_start=rows[0]["time_utc"])
+            if sampled["current"]:
+                return sampled
+        result["fallback"] = status
     return result
