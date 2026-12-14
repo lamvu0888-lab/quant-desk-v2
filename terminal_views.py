@@ -715,6 +715,8 @@ def overview(ctx):
         orders_enabled=settings["price_show_orders"], order_labels=settings["price_order_labels"],
         interval=timeframe, price_options=price_options,
     )
+    from market_warnings import strip
+    payload["warningStrip"] = strip(ctx, read, decision)
     from smart_flow import flow_view
     payload["smartFlow"] = flow_view(st.session_state, ctx, payload, prints_feed, default_premium)
     payload["chartControls"] = controls
@@ -1925,7 +1927,15 @@ def health_page(ctx):
         st.caption("Schwab and Webull provide cash candles and option quotes. Tradytics provides index references, flow and dealer models.")
 
 
-PAGES = {"Contracts": contracts_v3, "Learning": learning_v3, "Overview": overview, "Movement Detector": movement_page, "Options Flow": options_flow, "Money Map": money_map, "Positioning": positioning,
+def warnings_page(ctx):
+    from warning_view import render
+    from decision_flow import build_decision
+    read = read_workspace(ctx)
+    decision, _ = build_decision(ctx, read, defer_contract=True)
+    render(ctx, read, decision)
+
+
+PAGES = {"Market Warnings": warnings_page, "Contracts": contracts_v3, "Learning": learning_v3, "Overview": overview, "Movement Detector": movement_page, "Options Flow": options_flow, "Money Map": money_map, "Positioning": positioning,
          "Volatility": volatility_page, "Dark Pool": dark_pool, "Trade Plan": trade_plan, "Signals": signals_page,
          "Forecast": forecast_page, "Scanner": scanner, "TradingView": tradingview_page, "Data Health": health_page}
 

@@ -331,3 +331,17 @@ Select a completed scan and either Swing or LEAPS. Use the entry decision table 
 ### Open positions and trade history
 
 Use the standalone Paper Trading dashboard to review simulated results and broker-quote timestamps. Older share simulations remain labeled as historical. Each independent Swing and LEAPS test book shares a $20,000 debit limit across its open option positions, separate from intraday controls.
+
+## Market Warnings
+
+### Read the two meters
+
+The intraday scores describe pressure in the selected ticker on a scale from 0 to 100. A reading of 70 is the research warning threshold. It does not mean a 70% chance of a crash or rally. SPY and SPX represent much of the same market, so avoid counting agreement twice. Historical readings describe the last completed session.
+
+### Compare dates and pressure
+
+The separate three-session study compares past periods with similar five-day direction and range conditions. A conditional date refers to a 2% touch relative to the last completed close. The date stays blank when there are too few examples or insufficient evidence of an elevated rate. A touch can occur in either direction in the same period.
+
+### Inspect false alarms
+
+Choose a session to replay the price path against intraday scores. Archived candles cannot recreate missing real-time flow, gamma, volume or receipt times. Review the actual recorded scans separately. An alert can occur after a large move has already begun. Lead time measures time remaining until a 2% closing-minute move from a prior extreme, not time before the move began. This page never changes orders or entries.

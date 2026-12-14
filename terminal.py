@@ -35,6 +35,7 @@ WEBULL_CHART_PAGES = {"Overview", "Movement Detector"}
 PAGES_LABEL = {
     "Contracts": ("Options Contract Intelligence", "Compare contracts, target timing and premium scenarios.", "◇"),
     "Learning": ("AI Learning Center", "Forward coverage, matured outcomes and research candidates.", "▤"),
+    "Market Warnings": ("Market warnings", "Intraday pressure, conditional dates and historical replay.", "◉"),
     "Overview": ("Market overview", "Entry timing, market direction, flow and nearby levels.", "◈"),
     "Movement Detector": ("Movement Intelligence", "Track pressure, ignition and the next Trade Plan check.", "⇥"),
     "Trade Plan": ("Trade plan", "A checklist for the next price level, with supporting and conflicting evidence.", "▷"),
@@ -146,7 +147,7 @@ def open_symbol():
         st.session_state["desk_symbol_error"] = str(exc)
 
 
-PRIMARY_PAGES = ("Overview", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
+PRIMARY_PAGES = ("Overview", "Market Warnings", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
                  "Forecast", "Swing & LEAPS", "Learning", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
@@ -375,7 +376,7 @@ def main():
     if price_provider == "Schwab" and not schwab:
         st.info("Set SCHWAB_CLIENT_ID and SCHWAB_CLIENT_SECRET privately, then run AUTHORIZE_SCHWAB_SPX.cmd.")
     journal = None
-    if not preview and page in ("Overview", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
+    if not preview and page in ("Overview", "Market Warnings", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
         journal = journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"), config_value(local, "MONITOR_JOURNAL_DSN"))
 
     fast_quotes = bool(not paused and page in WEBULL_CHART_PAGES and

@@ -66,7 +66,10 @@
     // Leave clearance for Streamlit's header and the floating phone toolbar.
     const available=height-(hosted?(width<=680?Math.max(134,Math.min(183,height-562)):139):72);
     const root=document.documentElement;
-    root.style.setProperty('--room',Math.round(available)+'px');
+    const warningBox=$('warnings'), upper=document.querySelector('.upper');
+    if(width<=805){if(upper.nextElementSibling!==warningBox)upper.after(warningBox);}
+    else if(upper.previousElementSibling!==warningBox)upper.before(warningBox);
+    root.style.setProperty('--room',Math.round(available-(width>805?65:0))+'px');
     root.classList.toggle('short',available<680);
     root.classList.toggle('tiny',available<530);
   }
@@ -184,6 +187,25 @@
     const at=$('strikes').querySelector('.atm');
     if(at)$('strikes').scrollTop=at.offsetTop-$('strikes').offsetTop-Math.floor($('strikes').clientHeight/at.offsetHeight/2)*at.offsetHeight;
   }
+  function warnings(){
+    const w=data.warningStrip, box=$('warnings');
+    box.hidden=!w;
+    if(!w)return;
+    box.disabled=Boolean(offline);
+    const tag=w.at?w.mode+' · '+w.session+' · '+w.at+' ET':w.reason;
+    const meter=(key,title)=>{
+      const item=w[key], score=item.score;
+      return `<span class="wmeter ${key}"><span><b>${title}</b> <strong>${num(score)?score+'/100':dash}</strong>
+        <span>${esc(item.level)}</span></span>
+        <span class="wrail"><i style="width:${num(score)?score:0}%"></i></span>
+        <span class="wdate">${key==='crash'?'−':'+'}2% timing · ${esc(item.window)}</span></span>`;
+    };
+    box.innerHTML=`<span class="wlabel"><b>Market warnings ${offline?'':'↗'}</b><span>${esc(tag)}</span></span>
+      ${meter('crash','Crash')}${meter('rally','Rally')}
+      <span class="wlabel"><b>3-session study · ${esc(w.asof||'No close')}</b><span>${esc(w.horizon)}</span></span>`;
+    box.title="Intraday pressure points, not probabilities. Date estimates use a separate close-based study. "+(w.reason||'');
+  }
+
   function gammaGuide(){
     const g=data.gammaGuide, box=$('gammaGuide');
     if(!g || g.issue){
@@ -293,7 +315,7 @@
     if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
     if(offline)buttons('symbol',data.ticker);
-    stats();gammaGuide();sources();levelsPanel();premium();ladder(reset);tape();
+    stats();warnings();gammaGuide();sources();levelsPanel();premium();ladder(reset);tape();
     filters.update(data,Boolean(offline));
     studies.update(data);
     if(pin){
@@ -332,6 +354,10 @@
     const b=e.target.closest('button');if(!b||!data)return;
     if(b.closest('#priceFilters,#filterToggle,#profileReadout'))return;
     const attr=b.dataset;
+    if(b.id==='warnings'){
+      if(!offline)post('setComponentValue',{dataType:'json',value:{action:'warnings',ticker:data.ticker,request:Date.now()}});
+      return;
+    }
     if(b.id==='contextButton')return togglePanel('details');
     if(b.id==='healthButton')return togglePanel('health');
     if(attr.scope){

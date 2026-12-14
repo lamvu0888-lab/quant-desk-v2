@@ -465,6 +465,14 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         except Exception as exc:
                             payload["gamma_review"] = {"issue": "Gamma review unavailable"}
                             print(f"Gamma review unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                        if "paper" in grant.features and still_allowed():
+                            try:
+                                from market_warnings import record as record_warning
+                                warning = record_warning(ctx, read, plan, payload.get("_profile_shadow"), now_fn)
+                                if warning:
+                                    payload["market_warning"] = warning
+                            except Exception as exc:
+                                print(f"Warning observation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
                         if rank_attempts:
