@@ -245,9 +245,31 @@ def check_filter_submit(browser, path, data):
     render(data["SPY"]["1D"])
     frame.locator("#profileReadout").wait_for(state="hidden")
     assert page.evaluate("events.length") == 1
-    # The component may request a published print ID, never an arbitrary symbol.
     spy, qqq = data["SPY"]["5m"], data["QQQ"]["5m"]
+    # A contract midpoint remains a reference even when direction is inferred.
+    source = spy["prints"][-1]
+    row = frame.locator(f'button[data-key="{source["flowId"]}"]')
+    mid = dict(source, price=None, bid=None, ask=None, midPrice=4.975, hit="MID REF",
+               reading="Bullish estimate", side="Buy", bias=1)
+    render(dict(spy, prints=[*spy["prints"][:-1], mid],
+                smartFlow=dict(spy["smartFlow"], summaryCount=1)))
+    basis = frame.locator("#flowBasis")
+    basis.wait_for()
+    assert "Mid = contract midpoint" in basis.inner_text() and "checked side and aggression" in basis.inner_text()
+    assert "Mid $4.975" in row.inner_text() and "@" not in row.inner_text()
+    tip = row.get_attribute("title")
+    assert "Contract midpoint $4.975" in tip and "Execution price unavailable" in tip
+    assert "Estimated premium" in tip and "Bid" not in tip and "Ask" not in tip
+    row.click()
+    assert frame.locator("#printDetail").inner_text() == tip
+    row.click()
+    render(dict(spy, prints=[*spy["prints"][:-1], mid], smartFlow=dict(spy["smartFlow"], summaryCount=0)))
+    frame.wait_for_function("() => !document.querySelector('#flowBasis').textContent.includes('aggression')")
+    assert basis.is_visible() and "Mid = contract midpoint" in basis.inner_text()
     render(spy)
+    basis.wait_for(state="hidden")
+    assert "@ $" in row.inner_text() and "Execution price $" in row.get_attribute("title")
+    # The component may request a published print ID, never an arbitrary symbol.
     frame.locator('[data-scope="focus"]').click()
     page.wait_for_function("() => events.length === 2")
     event = page.evaluate("events[1]")

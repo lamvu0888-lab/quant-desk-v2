@@ -153,3 +153,50 @@ def test_directional_windows_use_receipt_and_stop_at_the_session_close():
         view=flow_view({},ctx,data,Feed(Snapshot([],{},close-lag)),default_premium)
         assert view["clock"]=="16:00:00" and view[group]==["SPY"]
         assert view["windows"]["All"][0]["bear"]==(500000 if group=="ready" else 0)
+
+
+@pytest.mark.parametrize("right,side,score,bias", [
+    ("call","bought",2,1), ("call","sold",-1,-1),
+    ("put","bought",1,-1), ("put","sold",-3,1),
+])
+def test_aggregated_flow_uses_checked_side_and_midpoint_without_inventing_fill(right,side,score,bias):
+    from desk_analytics import order_rows
+    from market_session import rth_bounds
+    from workspace_data import _tape
+    ctx=Desk("SPY",NOW,TapeStore(),False,False,None,True)
+    raw = dict(symbol="SPY", id=1001, time=NOW.isoformat(), type=right, strike=710,
+               expiry="2026-12-18", kind="sweep", size=500, mid_price=4.125, premium_usd=206250,
+               side=side, side_checked=True, aggression=score)
+    feed=Feed(Snapshot([raw],{"symbol":"SPY"},NOW))
+    rows=order_rows(feed.rows,"SPY",NOW,session=ctx.session)
+    prints, _, _, _ = _tape(ctx,rows,feed,*rth_bounds(ctx.session),100000,None,[])
+    item, = prints
+    assert item["price"] is item["bid"] is item["ask"] is None
+    assert item["midPrice"]==4.125 and item["hit"]=="MID REF"
+    assert item["bias"]==bias and item["reading"].endswith("est.")
+    assert ("Aggressive" in item["reading"]) == (abs(score)>=2)
+    data=dict(mode="Live",status="OPEN",orderType="Calls & puts",ordersEnabled=True,prints=prints)
+    view=flow_view({},ctx,data,feed,default_premium)
+    key="bull" if bias>0 else "bear"
+    assert view["summaryCount"]==1
+    assert view["windows"][right.title()][0][key]==206250
+
+
+@pytest.mark.parametrize("changes", [
+    dict(aggression=0),dict(aggression=-2),dict(aggression=None),dict(aggression=True),
+    dict(aggression=4),dict(aggression=1.5),dict(mid_price=-1),dict(condition="complex"),
+    dict(multi_leg=True),dict(bid=0),dict(price="invalid"),dict(ask=5),dict(spread_id="X"),
+])
+def test_aggregate_midpoint_does_not_override_bad_or_incomplete_evidence(changes):
+    item=execution(price=None,bid=None,ask=None)
+    item[2].update({"mid_price":4.98,"aggression":2,**changes})
+    annotate("SPY",[item])
+    assert item[1]["bias"]==0 and item[1]["price"] is None
+
+
+def test_aggregate_midpoint_never_overrides_real_quote_or_unchecked_side():
+    for fields in [dict(checked=False,price=None,bid=None,ask=None),dict(price=4.95),dict(price=4.975)]:
+        item=execution(**fields)
+        item[2].update(mid_price=4.975,aggression=2)
+        annotate("SPY",[item])
+        assert item[1]["bias"]==0

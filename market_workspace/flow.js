@@ -5,6 +5,12 @@ function createFlowPanel({$,num,fmt,money,esc,set,strike,date,sign,buttons}) {
   hint.hidden=true;
   hint.innerHTML='One expiry can omit stocks. Select <b>All DTE</b> in the sidebar for all expirations.';
   $('flowWindows').after(hint);
+  const basis=document.createElement('div');
+  basis.id='flowBasis';
+  basis.hidden=true;
+  hint.before(basis);
+  const midpointOnly=row=>!num(row.price) && num(row.midPrice);
+  const dollars=price=>'$'+fmt(price,Math.abs(price*100-Math.round(price*100))>1e-8?3:2);
   function windows(flow, side) {
     const available=flow.ready.length>0;
     $('flowWindows').innerHTML=flow.windows[side].map(w=>{
@@ -40,24 +46,37 @@ function createFlowPanel({$,num,fmt,money,esc,set,strike,date,sign,buttons}) {
       <p>${f.ready.length?'Unclassified premium · '+notes:'No fresh sample for totals.'}
       ${f.clipped?'Showing the latest 250 additional prints.':''}</p>`;
     windows(f, side);
-    return [...(f.names.includes(data.ticker) && (!f.watch || f.ready.includes(data.ticker)) ? data.prints:[]),...f.others];
+    const rows=[...(f.names.includes(data.ticker) && (!f.watch || f.ready.includes(data.ticker)) ? data.prints:[]),...f.others];
+    const hasMid=rows.some(row=>midpointOnly(row) && (side==='All' || row.type===side));
+    const estimates=f.summaryCount>0;
+    basis.hidden=!hasMid && !estimates;
+    basis.textContent=[
+      hasMid?'Mid = contract midpoint. Execution price unavailable.':'',
+      estimates?'Aggregate totals estimate direction using Tradytics’ checked side and aggression.':''
+    ].filter(Boolean).join(' ');
+    return rows;
   }
   function trade(row,i,key,delayed) {
     const call=row.type==='Call', side=row.side==='Unknown'?'Side unverified':row.side;
     const size=num(row.size)?fmt(row.size,0)+' contracts':'Size unavailable';
-    const price=num(row.price)?'$'+fmt(row.price):'—';
+    const mid=midpointOnly(row);
+    const price=mid?'Mid '+dollars(row.midPrice):num(row.price)?'@ '+dollars(row.price):'Price unavailable';
+    const hit=num(row.price) && row.hit!=='—'?row.hit:'';
+    const priceDetail=mid?'Contract midpoint '+dollars(row.midPrice)+' · Execution price unavailable':
+      num(row.price)?'Execution price '+dollars(row.price):'Execution price unavailable';
+    const quote=[num(row.bid)?'Bid '+dollars(row.bid):'',num(row.ask)?'Ask '+dollars(row.ask):''].filter(Boolean).join(' / ');
     const streak=delayed?'':row.repeat5>1?`×${row.repeat5} / 5m`:row.repeat15>1?`×${row.repeat15} / 15m`:'';
     const tag=row.flag?(row.unusual?'★ ':'')+row.flag:'';
     const execution=[row.side==='Unknown'?'':side,num(row.size)?fmt(row.size,0):''].filter(Boolean).join(' · ');
     const detail=[row.time+' ET',row.symbol,row.expiry+' '+strike(row.strike)+' '+row.type,
-      size+' at '+price, money(row.premium,false,2),side,'Bid '+fmt(row.bid)+' / Ask '+fmt(row.ask),
+      size,priceDetail,(mid?'Estimated premium ':'Premium ')+money(row.premium,false,2),side,quote,
       row.classification,delayed?'Delayed sample':row.reading,
       row.repeat15>1?`Same direction · ${row.repeat5} in 5m · ${row.repeat15} in 15m`:''].filter(Boolean).join(' · ');
     const tone=delayed?'muted':sign(row.bias)||'muted';
     return `<button class="tradeRow" data-trade="${i}" data-key="${esc(key)}" title="${esc(detail)}" aria-label="${esc(detail)}">
       <span class="flowAmount ${tone}"><b>${money(row.premium)}</b><time>${esc(row.time)}</time></span>
       <span class="flowTrade"><span><b>${esc(row.symbol)}</b> ${strike(row.strike)}<b class="right">${call?'C':'P'}</b>
-        <span class="flowExpiry">${esc(date(row.expiry))}</span> @ ${price} <b class="flowHit">${esc(row.hit)}</b></span>
+        <span class="flowExpiry">${esc(date(row.expiry))}</span> <span class="${mid?'flowMid':''}">${price}</span> <b class="flowHit">${esc(hit)}</b></span>
         <span class="flowRead"><strong class="${tone}">${esc(delayed?'Delayed':row.reading)}</strong>
         ${tag?`<em class="${row.unusual?'gold':''}">${esc(tag)}</em>`:''}${streak?`<em class="repeat">${esc(streak)}</em>`:''}
         <small>${esc(execution)}</small></span></span></button>`;

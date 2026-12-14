@@ -7,14 +7,19 @@ import re
 
 from focus_universe import AS_OF, FOCUS_SYMBOLS
 from market_session import ET, rth_bounds
+from terminal_data import numeric, positive
 
 MULTI = re.compile(r"spread|complex|multi[ _-]?leg|combination|straddle|strangle|butterfly|condor|combo|package", re.I)
 
 
 def direction(row, raw):
-    """Infer execution pressure only when a checked side agrees with a two-sided quote."""
+    """Separate checked aggregate estimates from executions at an observed bid or ask."""
     price,bid,ask = row["price"],row["bid"],row["ask"]
-    hit = "—"
+    # Tradytics /options/flow supplies mid_price instead of individual fills.
+    # A partial or contradictory execution record cannot fall back to this path.
+    aggregate = (row.get("midPrice") and not any((price,bid,ask))
+                 and all(raw.get(k) is None for k in ("price","bid","ask")))
+    hit = "MID REF" if aggregate else "—"
     if price and bid and ask and bid < ask:
         hit = ("ASK" if price == ask else "BID" if price == bid else
                "OUTSIDE" if not bid < price < ask else
@@ -24,6 +29,17 @@ def direction(row, raw):
         return hit, 0, "Multi-leg"
     if not row["checked"] or row["side"] not in ("Buy","Sell"):
         return hit, 0, "Side unverified" if hit != "MID" else "Midpoint"
+    if aggregate:
+        score = numeric(raw.get("aggression"))
+        if score not in (-3,-2,-1,1,2,3):
+            return hit, 0, "Aggression unverified"
+        if (score > 0) != (row["side"] == "Buy"):
+            return hit, 0, "Side conflict"
+        bullish = (score > 0) == (row["type"] == "Call")
+        label = "Bullish" if bullish else "Bearish"
+        if abs(score) >= 2:
+            label = "Aggressive " + label.lower()
+        return hit, 1 if bullish else -1, label + " est."
     if hit not in ("BID","ASK"):
         return hit, 0, {"MID":"Midpoint","INSIDE":"Inside spread","OUTSIDE":"Outside quote"}.get(hit,"Quote unverified")
     if (hit == "ASK") != (row["side"] == "Buy"):
@@ -38,6 +54,7 @@ def annotate(symbol, items, floor=None):
     """Label only after scope checks and sorting. Never look ahead for repeat tags."""
     prior = defaultdict(deque)
     for at,row,raw in items:
+        row["midPrice"] = positive(raw.get("mid_price"))
         hit, bias, label = direction(row,raw)
         kind = str(raw.get("kind") or "").lower()
         flag = kind.title() if kind in ("block","sweep") else ""
@@ -150,7 +167,10 @@ def flow_view(state, ctx, data, feed, default_floor):
                 or not 0 <= now-pin["started"] <= 30 or pin["context"][:2]!=cache_key[:2]):
         state.pop("flow_pin",None)
         pin=None
+    summary_count = sum(1 for row in sample if row.get("hit")=="MID REF" and row["bias"]
+                        and 0 <= anchor.timestamp()-row["epoch"] < 1800)
     return dict(watch=watch,asOf=AS_OF,names=list(names),others=extra,ready=ready,waiting=waiting,
+                summaryCount=summary_count,
                 late=late,missing=missing,floors=floors,clipped=clipped,clock=anchor.astimezone(ET).strftime("%H:%M:%S"),
                 windows=totals(sample,anchor.timestamp()),pin=pin["flowId"] if pin else None)
 
