@@ -19,7 +19,8 @@
 #flowWindows span{font:600 12px var(--mono);text-align:right}
 .flowRail{grid-column:1/-1;height:3px;border-radius:4px;overflow:hidden;background:var(--edge)}
 .flowRail.active{background:var(--red)}.flowRail i{display:block;height:100%;background:var(--green)}
-#flowScopeHint{padding:4px var(--pad);color:var(--soft);font-size:11px}
+#flowScopeHint,#flowBasis{padding:4px var(--pad);color:var(--soft);font-size:11px}
+.flowMid{color:var(--blue);white-space:nowrap}
 #flowScopeHint b{color:var(--gold)}
 .flowTools{display:flex;align-items:center;min-height:34px;padding:2px var(--pad);gap:6px;border-block:1px solid var(--line)}
 .flowTools>button{display:inline-flex;align-items:center;gap:3px;color:var(--muted);padding:5px 2px}
