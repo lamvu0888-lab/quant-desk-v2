@@ -71,6 +71,8 @@ def smoke(page, url):
             drawn()
             assert page.locator("#symbol").inner_text() == ticker
             assert "Possible support" in page.locator("#gammaGuide").inner_text()
+            assert "Crash" in page.locator("#warnings").inner_text() and "Rally" in page.locator("#warnings").inner_text()
+            assert page.locator("#warnings .wrail").count()==2
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert page.evaluate("""() => ['.primary', '.nearest', '.levels', '.delta', '.changes']
                 .every(selector => {
@@ -295,6 +297,10 @@ def check_filter_submit(browser, path, data):
     render(dict(qqq,smartFlow=dict(qqq["smartFlow"],watch=True,pin="no-longer-available")))
     frame.locator("#locateStatus").wait_for()
     assert page.evaluate("events.length")==3
+    frame.locator("#warnings").click()
+    page.wait_for_function("() => events.length === 4")
+    assert page.evaluate("events[3].action") == "warnings"
+    assert page.evaluate("events[3].ticker") == "QQQ"
     page.close()
 
 

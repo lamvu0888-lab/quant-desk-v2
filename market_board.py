@@ -121,6 +121,9 @@ def apply_chart_change(state, change):
 def _chart_changed():
     change = st.session_state.get("overview_board")
     if isinstance(change,dict) and "action" in change:
+        if change.get("action") == "warnings" and change.get("ticker") == st.session_state.get("desk_ticker"):
+            st.session_state["desk_page"] = "Market Warnings"
+            return
         from smart_flow import handle_action
         from ticker_workspace import select
         handle_action(st.session_state,change,select)

@@ -349,3 +349,21 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
 #gammaGuide .caution{color:var(--gold)}
 #gammaGuide details{margin-top:5px;color:var(--muted)}
 #gammaGuide summary{cursor:pointer;width:fit-content}
+
+#warnings{width:100%;display:grid;grid-template-columns:1.12fr 1fr 1fr 1.1fr;align-items:center;gap:18px;
+  text-align:left;padding:7px 12px;margin-bottom:var(--gap);font-size:11px;color:var(--muted)}
+#warnings:disabled{opacity:1}
+#warnings:enabled:hover{border-color:var(--blue);background:#151f2c}
+#warnings b{color:var(--ink);font-size:12px}#warnings .wlabel{display:grid;gap:3px}
+#warnings .wlabel:first-child b{color:var(--blue);font-size:13px}
+.wmeter{display:grid;gap:3px;--tone:var(--red)}.wmeter.rally{--tone:var(--green)}
+.wmeter>span:first-child{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.wmeter strong{font:600 13px var(--mono);color:var(--tone);margin-right:auto}
+.wrail{height:4px;border-radius:4px;background:#293545;overflow:hidden}
+.wrail i{display:block;height:100%;background:var(--tone)}
+#desk.focus #warnings{display:none}
+@media(max-width:805px){
+  #warnings{margin-top:var(--gap);grid-template-columns:1fr 1fr;padding:10px;gap:10px}
+  #warnings .wlabel{grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 8px}
+  #warnings .wlabel:last-child{border-top:1px solid var(--edge);padding-top:6px}
+}

@@ -157,8 +157,7 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             callable(getattr(ctx.webull_store, "futures_activity", None)) and minute_close and not ctx.paused):
         for root in ("ES", "MES"):
             feed = ctx.webull_store.futures_activity(root, ctx.now, ctx.session, paused=ctx.paused)
-            if getattr(ctx, "paper_risk_clock", None):
-                read.setdefault("paper_futures_bars", {})[root] = feed
+            read.setdefault("paper_futures_bars", {})[root] = feed
             health = pressure_health(feed,root,minute_close,ctx.now,future=True,disabled=not use_footprint)
             pressure_diagnostics[root] = health
             if use_footprint and getattr(ctx, "paper_risk_clock", None) and hasattr(ctx.webull_store, "cached_futures_footprint"):
