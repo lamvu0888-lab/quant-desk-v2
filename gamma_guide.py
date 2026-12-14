@@ -93,7 +93,7 @@ def capture(ctx, read, payload):
         comparisons[key] = comparison(guide, plan)
     # The scan event already stores the full profile observation. Project only
     # the fields needed by Trade Plan into the single latest health row.
-    summary = {k: obs.get(k) for k in ("regime", "trend", "structure_3m", "instrument", "coverage", "basis")}
+    summary = {k: obs.get(k) for k in ("regime", "trend", "structure_3m", "instrument", "coverage", "basis", "volume_source", "fallback")}
     for field in ("prior", "developing"):
         summary[field] = {k: (obs.get(field) or {}).get(k) for k in ("val", "poc", "vah")}
     summary["signals"] = {name: {k: s.get(k) for k in ("side", "trigger", "entry", "stop", "tp1", "reason")}

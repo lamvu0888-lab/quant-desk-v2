@@ -232,3 +232,72 @@ def test_spx_legacy_prior_requires_matching_contract_and_maps_native_levels_once
     assert p["poc"] == 115 and p["nodes"] == [114]
     row["payload"]["instrument"] = "ESH7"
     assert build(ctx, read)["prior"] is None
+
+
+def sampled_workspace(skip=(), start=OPEN):
+    from schwab_futures import SampledFutures
+    book = SampledFutures()
+    ctx, read = workspace("SPX")
+    for sec in range(0, 601, 5):
+        if sec in skip:
+            continue
+        at = start + timedelta(seconds=sec)
+        body = {"/"+root: dict(symbol="/"+root, realtime=True, assetMainType="FUTURE",
+                reference=dict(futureActiveSymbol="/"+root+"Z26"),
+                quote=dict(tradeTime=int(at.timestamp()*1000), lastPrice=110+(sec%20)*.25,
+                           totalVolume=1000+sec, lastSize=1)) for root in ("ES","MES")}
+        data = book.observe(body, at)
+    snap = Snapshot(data, {"source":"Schwab","delay_minutes":0}, at)
+    ctx.schwab_store = SimpleNamespace(client=SimpleNamespace(supports_futures_proxy=True),
+                                       get=Mock(return_value=Feed(snap)))
+    return ctx, read, snap
+
+
+def test_sampled_fallback_freezes_basis_and_volume_then_yields_to_webull():
+    ctx, read, snap = sampled_workspace()
+    data = build(ctx,read)
+    assert data["instrument"] == "ESZ26" and data["basis"] == 13.75
+    assert data["source"] == "Schwab sampled ES/MES" and not data["prior"]
+    assert data["developing"]["minutes"] == 8 and data["developing"]["volume"] == 8*55
+    assert data["current"]["volume"] == 10*55 and data["current"]["method"] == "Sampled quote estimate"
+    ctx.schwab_store.get.assert_called_once_with("futures_proxy",paused=True)
+    snap.data["ES"]["profile_bars"].pop()
+    assert build(ctx,read)["instrument"] == "MESZ26"
+    points = [{**row,"time":row["time_utc"]+M} for row in candles("ESZ6",bump=5)]
+    read["paper_futures_bars"] = {"ES":feed(dict(contract="ESZ6",points=points),"ESZ6")}
+    assert build(ctx,read)["source"] == "Webull"
+
+
+def test_sampled_fallback_rejects_gaps_delay_future_receipt_and_stale_data():
+    ctx,read,snap = sampled_workspace(skip=(300,305,310))
+    assert not build(ctx,read)["available"]
+    ctx,read,snap = sampled_workspace()
+    snap.meta["delay_minutes"] = 15
+    assert not build(ctx,read)["available"]
+    snap.meta["delay_minutes"] = 0
+    for seconds in (-13,1):
+        ctx.schwab_store.get.return_value = Feed(Snapshot(snap.data,snap.meta,NOW+timedelta(seconds=seconds)))
+        assert not build(ctx,read)["available"]
+
+
+def test_midday_restart_discloses_partial_window():
+    ctx, read, snap = sampled_workspace(start=OPEN+60*M)
+    ctx.now = NOW+60*M
+    read.update(minute_close=ctx.now, bars=feed([], "SPX",at=ctx.now), candles=candles("SPX",70))
+    result = build(ctx, read)
+    assert "10:30 ET" in result["coverage"] and result["developing"]["minutes"] == 8
+
+
+def test_worker_keeps_frozen_sample_when_new_quote_arrives_and_never_archives_partial():
+    from paper_session_profile import capture
+    ctx,read,snap = sampled_workspace()
+    ctx.journal = Mock()
+    ctx.journal.records.return_value = []
+    ctx.profile_quotes = Feed(snap)
+    ctx.schwab_store.get.return_value = Feed()
+    result = capture(ctx,read,{})
+    assert result["source"] == "Schwab sampled ES/MES"
+    assert result["developing"]["volume"] == 440 and result["prior"] is None
+    assert build(ctx,read)["instrument"] == "ESZ26"
+    capture(ctx,read,{},archive=True)
+    ctx.journal.insert.assert_not_called()

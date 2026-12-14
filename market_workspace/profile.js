@@ -9,7 +9,7 @@ function createProfileLayer($){
   const time=v=>num(Date.parse(v))?et.format(new Date(v))+' ET':'—';
   const stamp=v=>num(Date.parse(v))?day.format(new Date(v))+' · '+time(v):'—';
   const side=e=>e.side===1?'↑':'↓';
-  const method=p=>p?.method==='volume at price'?'Volume at price':p?.method==='minute-bar approximation'?'1m estimate':'Unknown source';
+  const method=p=>p?.method==='volume at price'?'Volume at price':p?.method==='minute-bar approximation'?'1m estimate':p?.method==='Sampled quote estimate'?'Schwab sampled estimate':'Unknown source';
   let study, flags, events, identity, wantProfile, histogramWidth;
   function close(){
     detail.hidden=true;
@@ -25,12 +25,13 @@ function createProfileLayer($){
       const {current,prior,instrument,basis,basis_at,coverage,migration}=study;
       row('Volume profile · '+(instrument||'Unavailable')+(study.preview?' · Preview':''),'profileTitle');
       if(coverage)row(coverage);
+      if(study.fallback)row(study.fallback);
       if(instrument && instrument!=='SPY' && instrument!=='QQQ' && num(basis)){
         row('Futures minus SPX '+signed(basis)+' at '+time(basis_at)+' · levels in cash points');
       }
       for(const [name,profile] of [['Session',current],['Prior',prior]]){
         if(!profile){row(name+' profile unavailable');continue;}
-        row(name+' · '+method(profile)+' · '+stamp(profile.through),name==='Session'?'profileNow':'profilePrior');
+        row((profile.start?'Sample window':name)+' · '+method(profile)+' · '+stamp(profile.through),name==='Session'?'profileNow':'profilePrior');
         row(['vah','poc','val'].map(k=>k.toUpperCase()+' '+price(profile[k])).join('   '),'profileNumbers');
       }
       if(current){
@@ -81,7 +82,7 @@ function createProfileLayer($){
     const useCurrent=flags.profile_histogram||flags.profile_current||flags.profile_lvn;
     const p=useCurrent?now:prior;
     $('profileSource').textContent=wantProfile && p?[study.instrument,method(p)].filter(Boolean).join(' · '):'';
-    const prefix=width<=500&&p?.method==='minute-bar approximation'?'Est. ':'';
+    const prefix=width>500?'':p?.method==='Sampled quote estimate'?'Schwab est. ':p?.method==='minute-bar approximation'?'Est. ':'';
     $('profilePoint').textContent=wantProfile?
       (p?prefix+(useCurrent?'POC ':'Prior POC ')+price(p.poc):'Profile unavailable'):
       (last?side(last)+' '+last.kind+' · '+time(last.at):'Structure · '+(study.regime||'Unavailable'));

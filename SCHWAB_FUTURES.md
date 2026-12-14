@@ -20,3 +20,23 @@ Schwab also documents Level One Futures streaming. Public client documentation d
 ## Validation
 
 With live V3 recording enabled, the daily research report compares the same eligible SPX decision timestamps and subsequent price-barrier outcomes for ES, MES, composite and the existing Webull footprint method. It separately counts availability, common origins, directional calls and correct calls. Duplicate option scopes should be evaluated separately in research; overlapping scans do not represent independent trades. The measurements begin with detector build 3.0-shadow.3. A fresh installation has no validated weights, accuracy or economic edge. The observed Webull footprint continues to be the separate input for existing trade qualification and paper fills.
+
+## SPX paper volume profile fallback
+
+The four SPX profile setups first try synchronized Webull ES and MES bars.
+When both lack a current profile, the worker can use the same combined Schwab
+quote cache as the CVD display. The fallback uses unsigned changes in total
+volume between observations within a minute. It excludes increments spanning a
+minute boundary. Sampled prices can miss extremes. The distribution across
+the sampled low-to-high range is an estimate. No inferred CVD direction is
+used to approve entries.
+
+Each leg needs ten consecutive completed cash-session minutes with positive
+observed volume, six distinct trade timestamps per minute and no gaps over
+12 seconds. A roll, missing quote, time reversal, counter reset, worker restart
+or long interruption requires a new window. Prefer the longer qualified window,
+then ES on ties. The last two minutes test the earlier frozen levels. The
+strategy uses the futures minus SPX basis at the freeze. No historical session
+is reconstructed from a partial sample. Trade Plan displays the worker's
+source and sample start. The Overview chart uses its own process cache and
+may warm up separately. The fallback has no effect on real orders.

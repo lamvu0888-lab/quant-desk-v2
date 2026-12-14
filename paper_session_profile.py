@@ -138,6 +138,8 @@ def capture(ctx, read, plans, *, archive=False, still_allowed=None):
     store = ctx.webull_store
     instrument, basis, feed = ctx.ticker, 0., None
     bars = cash
+    source = ctx.price_provider if ctx.ticker != "SPX" else "Webull"
+    sampled_start = None
     if instrument == "SPX":
         coverage = "Verified ES/MES futures bars unavailable"
         for root in ("ES", "MES"):
@@ -162,7 +164,19 @@ def capture(ctx, read, plans, *, archive=False, still_allowed=None):
                 _, feed = store.cached_futures_footprint(root, ctx.session)
             break
         else:
-            return {"coverage": coverage}
+            if archive or not getattr(ctx, "schwab_store", None):
+                return {"coverage": coverage}
+            from schwab_profile import LABEL, MIN_BARS, sample_window
+            contract, rows, status = sample_window(ctx)
+            if len(rows) < MIN_BARS:
+                return {"coverage": status}
+            bars = _minutes(rows, contract, ctx.now)
+            sampled_start = rows[0]["time_utc"]
+            if not _full(bars, sampled_start, expected):
+                return {"coverage": "Incomplete Schwab sample"}
+            instrument, source = contract, LABEL
+            basis = bars[expected-MINUTE]["close"] - recent[-1]["close"]
+            recent = _full(bars, expected-2*MINUTE, expected)
     elif callable(getattr(store, "stock_footprint", None)):
         feed = store.stock_footprint(instrument, paused=True)
     prints = print_bins(feed, instrument, ctx.now)
@@ -176,11 +190,12 @@ def capture(ctx, read, plans, *, archive=False, still_allowed=None):
                                              if ctx.ticker != "SPX" else "Webull"})
         return {}
     # Freeze the developing profile before both test bars to avoid testing the breakout against itself.
-    developing = distribution(bars, prints, opened, max(opened, expected-2*MINUTE), tick)
+    developing = distribution(bars, prints, sampled_start or opened, max(opened, expected-2*MINUTE), tick)
+    if sampled_start and developing:
+        developing.update(method="Sampled quote estimate", start=sampled_start.isoformat())
     _, prior, _ = _periods(ctx.session)
     previous_day = str(prior[0].astimezone(ET).date())
     archived = ctx.journal.records(ctx.ticker, ARCHIVE, scope=previous_day, limit=16)
-    source = ctx.price_provider if ctx.ticker != "SPX" else "Webull"
     previous = None
     for row in archived:
         record = row["payload"]

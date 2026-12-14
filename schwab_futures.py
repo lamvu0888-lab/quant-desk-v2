@@ -74,6 +74,8 @@ class SampledFutures:
         self.day = None
         self.previous = {}
         self.buckets = {}
+        from schwab_profile import ProfileSampler
+        self.profile = {root: ProfileSampler() for root in MULTIPLIER}
 
     def _reset(self, root):
         self.previous.pop(root, None)
@@ -86,17 +88,19 @@ class SampledFutures:
             self.day = day
             for root in MULTIPLIER:
                 self._reset(root)
+                self.profile[root].update(None)
         if not bounds or not bounds[0] <= received <= bounds[1]:
             return {}
         result = {}
         for root in MULTIPLIER:
             sample = parse_quote(body, root, received, bounds)
+            bars = self.profile[root].update(sample)
             if not sample:
                 self._reset(root)
                 continue
             self._append(root, sample)
             result[root] = {"contract": sample["contract"], "last_trade": sample["at"].isoformat(),
-                            "points": self._completed(root, received)}
+                            "points": self._completed(root, received), "profile_bars": bars}
         return result
 
     def _append(self, root, sample):

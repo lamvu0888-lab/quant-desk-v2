@@ -165,6 +165,9 @@ def warm_paper_inputs(watchlist, webull, schwab, store, now):
                 return Feed()
 
         if schwab:
+            if symbol == "SPX":
+                from schwab_futures import request_feed
+                read(request_feed, schwab)
             read(schwab.get, "quote", symbol=symbol)
             read(schwab.get, "history", symbol=symbol)
             listing = read(schwab.get, "option_expirations", symbol=symbol)
@@ -335,6 +338,12 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 ctx.monitor_features = tuple(feature for feature in flags if feature in ("monitor", "paper", "history", "ai", "ml"))
                 if report and symbol in SYMBOLS:
                     ctx.paper_rank_attempts = rank_attempts
+            if report and symbol == "SPX" and getattr(getattr(schwab, "client", None), "supports_futures_proxy", False) is True:
+                # Pin before the other strategies run. A later refresh may postdate this decision.
+                try:
+                    ctx.profile_quotes = schwab.get("futures_proxy", paused=True)
+                except Exception:
+                    ctx.profile_quotes = None
             ctx.target_room_revision = grant.revision if target_room_enabled and {"paper", "ai"}.issubset(flags) else None
             now = ctx.now
             source = ctx.price_provider
