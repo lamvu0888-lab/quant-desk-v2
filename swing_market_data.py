@@ -6,6 +6,7 @@ from focus_universe import FOCUS_SYMBOLS
 from instrument_universe import INDEX_SYMBOLS, is_security
 from market_session import ET, calendar, rth_bounds
 from my_webull_adapter import aggregate_candles, category_for, normalize_candles
+from schwab_feed import SchwabMarketData
 from terminal_data import numeric, positive, time_or_none
 from tradytics_feed import FeedError, Snapshot
 from v3_provenance import display_only
@@ -112,8 +113,11 @@ class SwingMarketData:
             raise FeedError("HISTORY UNAVAILABLE", "Schwab equity history unavailable.")
         # Synchronous, ticker-scoped read on the existing background lane.
         # The dashboard's asynchronous cache may still hold a previous session.
-        snap = (self.schwab.client.get("daily", symbol=symbol) if session is None else
-                self.schwab.client.get("history", symbol=symbol, session=session))
+        client = self.schwab.client
+        # Only the raw Schwab reader needs to preserve evidence before normalization.
+        options = {"verify_history": True} if isinstance(client, SchwabMarketData) else {}
+        snap = (client.get("daily", symbol=symbol, **options) if session is None else
+                client.get("history", symbol=symbol, session=session, **options))
         received = time_or_none(snap.received_at)
         if (snap.meta.get("source") != "Schwab" or snap.meta.get("symbol") != symbol
                 or snap.meta.get("session") != session or not _clean(snap.meta, symbol)
@@ -130,8 +134,8 @@ class SwingMarketData:
     def bars_15m(self, symbol, opening, close, now):
         session = opening.astimezone(ET).date()
         if (not is_security(symbol) or symbol in INDEX_SYMBOLS or (opening, close) != rth_bounds(session)
-                or not opening + QUARTER <= now < close):
-            raise FeedError("INVALID SESSION", "No active regular session.")
+                or not opening + QUARTER <= now <= close):
+            raise FeedError("INVALID SESSION", "No completed regular-session interval.")
         cutoff = opening + ((now - opening) // QUARTER) * QUARTER
         try:
             rows, received = self._schwab_history(symbol, cutoff, session=str(session))

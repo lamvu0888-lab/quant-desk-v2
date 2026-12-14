@@ -136,7 +136,7 @@ def news_for(items, symbol, start, now):
 def _matches_call(match, symbol, row):
     # Preserve exact roots for older observations. A condensed class symbol
     # (BRKB for BRK.B) also requires broker-verified standard share terms.
-    return (match and not display_only(row) and not row.get("adjusted")
+    return (match and row.get("symbol", symbol)==symbol and not display_only(row) and not row.get("adjusted")
             and row.get("type","call")=="call" and row.get("standard",True) is True
             and row.get("multiplier",100)==100 and root_matches(match[1],symbol,row)
             and (row.get("deliverable_symbol") in (None,symbol))
@@ -144,6 +144,28 @@ def _matches_call(match, symbol, row):
             and (match[1]==symbol or (row.get("symbol")==symbol and row.get("standard") is True
                                        and row.get("multiplier")==100))
             and int(match[3])>0 and row.get("strike",int(match[3])/1000)==int(match[3])/1000)
+
+
+def _entry_expirations(plan, ideas, today):
+    """Recheck the ranked contracts on the actual entry date, including weekends."""
+    minimum, maximum = OPTION_WINDOW[plan["mode"]][:2]
+    session = day(plan["session"])
+    eligible = {}
+    aged_out = False
+    for idea in [ideas.get("call"), *(ideas.get("alternatives") or [])]:
+        if not isinstance(idea, dict):
+            continue
+        code = idea.get("code")
+        root = OCC.fullmatch(code) if isinstance(code, str) else None
+        expiry = day(idea.get("expiry"))
+        if not (_matches_call(root, plan["symbol"], idea) and expiry and expiry.strftime("%y%m%d")==root[2]):
+            continue
+        remaining = (expiry-today).days
+        if minimum <= remaining <= maximum:
+            eligible[code] = expiry
+        elif remaining < minimum and session and minimum <= (expiry-session).days <= maximum:
+            aged_out = True
+    return eligible, aged_out
 
 
 def option_ideas(items, symbol, scan_day, trigger, mode="LEAPS"):
@@ -643,6 +665,38 @@ class Worker:
             return candidates
         return [p for p in candidates if p.get("symbol") in eligible_symbols(p["mode"],scope)]
 
+    def _closing_exits(self,session,now):
+        """Record confirmed exits through the final close. Never price a fill out of hours."""
+        opening,close=rth_bounds(session)
+        if now<close:
+            return
+        if getattr(self,"_checked_close",None)!=close:
+            self._checked_close=close
+            self._checked_symbols=set()
+            self._next_close_check=close
+        if self._next_close_check is None or now<self._next_close_check:
+            return
+        # Retry missing tails without rereading successful symbols on every poll.
+        self._next_close_check=now+timedelta(minutes=15)
+        groups={}
+        for p in self.book.items("OPEN"):
+            opened=time_or_none(p.get("opened"))
+            if (p.get("exit_signal_at") or not opened or opened>=close
+                    or p["symbol"] in self._checked_symbols):
+                continue
+            groups.setdefault(p["symbol"],[]).append(p)
+        for symbol,positions in groups.items():
+            series,_=data_status(self.get_bars,symbol,opening,close,close)
+            if not series or series[-1][0]+timedelta(minutes=15)!=close:
+                continue
+            for p in positions:
+                signal,reason=next_exit(p,series)
+                if signal:
+                    self.book.put(p["id"],dict(p,exit_signal_at=signal.isoformat(),exit_reason=reason),"OPEN")
+            self._checked_symbols.add(symbol)
+        if self._checked_symbols.issuperset(groups):
+            self._next_close_check=None
+
     def poll(self):
         now=self.now()
         today=now.astimezone(ET).date()
@@ -654,6 +708,11 @@ class Worker:
         rth=opened<=now<closed
         # After-close and overnight bootstrap (use the last fully published scan, never today before close).
         if not rth:
+            try:
+                self._closing_exits(today if now>=closed else prior,now)
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).warning("Swing closing exit check failed (%s).",type(exc).__name__)
             scan_day=after_close(now)
             payload=latest_scan(self.journal,scan_day)
             if not payload:
@@ -782,8 +841,10 @@ class Worker:
         if not p["trigger"]<=entry[4]<=p["max_entry"]:
             return "The underlying moved outside the permitted entry range.",None
         ideas=p.get("contracts") or {}
-        if not ideas.get("call") and p.get("contract_status") != "available":
-            # Bridge a failed/retired listing source once per confirmed setup.
+        expirations,aged_out=_entry_expirations(p,ideas,today)
+        unavailable=not ideas.get("call") and p.get("contract_status") != "available"
+        if not expirations and (unavailable or aged_out):
+            # If discovery failed or the calls aged out, retry once per confirmed setup.
             # Keep the original frozen levels, successful empty scans and journal intact.
             key=(p["session"],p["mode"],p["symbol"])
             if key not in self.option_context:
@@ -791,17 +852,8 @@ class Worker:
             ideas,status=self.option_context[key]
             if status!="available":
                 return f"Call discovery unavailable ({status}).",None
-            ideas=ideas or {}
-        ordered=[c for c in [ideas.get("call"),*(ideas.get("alternatives") or [])] if c and c.get("code")]
-        codes=[]
-        for idea in ordered:
-            code=idea["code"]
-            root=OCC.fullmatch(code)
-            expiry=day(idea.get("expiry"))
-            if (_matches_call(root,p["symbol"],idea) and expiry
-                    and expiry.strftime("%y%m%d")==root[2] and expiry>today):
-                if code not in codes:
-                    codes.append(code)
+            expirations,_=_entry_expirations(p,ideas or {},today)
+        codes=list(expirations)
         if not codes:
             return "No qualifying call contract was available for this horizon.",None
         missing=[code for code in codes if code not in shared_quote]
@@ -838,7 +890,7 @@ class Worker:
         code,q=selected
         filled_at=time_or_none(q["at"]).isoformat()
         max_sessions=10 if p["mode"]=="Swing" else 63
-        expiry=day(next(x["expiry"] for x in ordered if x["code"]==code))
+        expiry=expirations[code]
         deadline=calendar().session_offset(str(today),max_sessions).date()
         if expiry<deadline:
             deadline=calendar().date_to_session(str(expiry),direction="previous").date()

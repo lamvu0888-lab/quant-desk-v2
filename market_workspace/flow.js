@@ -1,5 +1,10 @@
 /* The server validates each print and supplies the side-filtered rolling sums. */
 function createFlowPanel({$,num,fmt,money,esc,set,strike,date,sign,buttons}) {
+  const hint=document.createElement('div');
+  hint.id='flowScopeHint';
+  hint.hidden=true;
+  hint.innerHTML='One expiry can omit stocks. Select <b>All DTE</b> in the sidebar for all expirations.';
+  $('flowWindows').after(hint);
   function windows(flow, side) {
     const available=flow.ready.length>0;
     $('flowWindows').innerHTML=flow.windows[side].map(w=>{
@@ -14,6 +19,7 @@ function createFlowPanel({$,num,fmt,money,esc,set,strike,date,sign,buttons}) {
   }
   function update(data, side, offline) {
     const f=data.smartFlow;
+    hint.hidden=!f.watch || !data.ordersEnabled || data.mode==='Paused' || data.scope==='All DTE';
     buttons('scope',f.watch?'focus':'ticker');
     set('flowTicker',data.ticker.length>5?'Current':data.ticker);
     $('flowTicker').title=`Only ${data.ticker}`;

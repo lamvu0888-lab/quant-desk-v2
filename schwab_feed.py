@@ -113,7 +113,7 @@ def normalize_quote(body, now, symbol="SPX"):
     return Snapshot(quote, {"symbol": symbol, "source": "Schwab"}, now)
 
 
-def normalize_history(body, now, *, daily=False, symbol="SPX"):
+def normalize_history(body, now, *, daily=False, symbol="SPX", verify_history=False):
     requested = broker_symbol(symbol)
     identity = body.get("symbol")
     index = symbol in INDEX_SYMBOLS
@@ -125,6 +125,20 @@ def normalize_history(body, now, *, daily=False, symbol="SPX"):
     raw = body.get("candles")
     if not isinstance(raw, list) or body.get("empty") is True or not raw:
         raise FeedError("NO CANDLES", f"Schwab returned no {symbol} candles for this request.", 15)
+    if verify_history:
+        # The chart normalizer coalesces repeated timestamps and discards raw
+        # provider flags. A Swing confirmation must survive both checks first.
+        from contract_sources import clean_broker_record
+        if not clean_broker_record(body, "Schwab"):
+            raise FeedError("UNVERIFIED BARS", "Schwab history failed source validation.")
+        seen = set()
+        for row in raw:
+            if not clean_broker_record(row, "Schwab") or row.get("symbol", requested) != requested:
+                raise FeedError("UNVERIFIED BARS", "Schwab history contains an unverified candle.")
+            stamp = time_or_none(row.get("datetime"))
+            if stamp is None or stamp in seen:
+                raise FeedError("AMBIGUOUS BARS", "Missing or repeated Schwab candle time.")
+            seen.add(stamp)
     rows = [{**r, "symbol": symbol, "time": r.get("datetime")} for r in raw
             if isinstance(r, dict) and r.get("symbol", requested) == requested]
     meta = {"symbol": symbol, "source": "Schwab"}
@@ -184,28 +198,35 @@ class SchwabMarketData:
             raise FeedError("READ ERROR", "Schwab returned an unrecognized market-data response.")
         return body
 
-    def get(self, name, *, session=None, symbol=None, expiry=None, right=None):
+    def get(self, name, *, session=None, symbol=None, expiry=None, right=None, verify_history=False):
         if name == "paper_option_quotes":
+            from contract_sources import clean_option_book
             from instrument_universe import OCC
             codes = symbol.split(",")
             if not 1 <= len(codes) <= 20 or not all(OCC.fullmatch(code) for code in codes):
                 raise FeedError("INVALID CONTRACT", "Invalid batch of option identifiers.")
             padded = [code[:-15].ljust(6) + code[-15:] for code in codes]
             payload = self._get("/quotes", {"symbols": ",".join(padded), "fields":"quote"})
-            seen = datetime.now(UTC)
-            entries = []
+            received = datetime.now(UTC)
+            entries, seen, duplicates = [], set(), set()
             for key, record in payload.items():
                 code = str(key).replace(" ", "")
-                if (code not in codes or not isinstance(record, dict) or record.get("assetMainType") != "OPTION"
+                if code in seen:
+                    duplicates.add(code)
+                seen.add(code)
+                if (code not in codes or not clean_option_book(record, "Schwab") or record.get("assetMainType") != "OPTION"
                         or record.get("realtime") is not True or str(record.get("symbol",key)).replace(" ","") != code):
                     continue
-                quote = record.get("quote") or {}
+                quote = record.get("quote")
+                if not clean_option_book(quote, "Schwab") or not clean_option_book(record.get("reference", {}), "Schwab"):
+                    continue
                 stamp = time_or_none(quote.get("quoteTime"))
                 if stamp:
                     entries.append(dict(contract=code, at=stamp, bid=positive(quote.get("bidPrice")),
                                         ask=positive(quote.get("askPrice")), bid_size=numeric(quote.get("bidSize")),
                                         ask_size=numeric(quote.get("askSize"))))
-            return Snapshot(entries, {"source":"Schwab","delay_minutes":0}, seen)
+            entries = [item for item in entries if item["contract"] not in duplicates]
+            return Snapshot(entries, {"source":"Schwab","delay_minutes":0}, received)
         if name == "instrument_search":
             body = self._get("/instruments", {"symbol": symbol, "projection": "desc-search"})
             matches = {}
@@ -261,7 +282,7 @@ class SchwabMarketData:
         raw = self._get("/pricehistory", params)
         received = datetime.now(UTC)
         # A minute forming when the request began may appear closed when the HTTP call returns.
-        rows = normalize_history(raw, now, daily=daily, symbol=symbol)
+        rows = normalize_history(raw, now, daily=daily, symbol=symbol, verify_history=verify_history)
         if not daily:
             rows = [r for r in rows if start <= time_or_none(r["time_utc"]) < end]
         if rolling:

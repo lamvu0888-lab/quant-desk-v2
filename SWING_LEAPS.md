@@ -85,9 +85,11 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   out, and LEAPS looks 365–850 days out. Each horizon samples up to the first
   three verified expirations in range. Research uses Schwab with Webull fallback.
   It requires a verified chain and quotes less than 120 seconds old at the
-  close or at the intraday research time. A confirmed setup can retry unavailable
-  discovery once per worker session, preserving frozen levels. A successful
-  search with no qualifying call does not trigger this retry.
+  close or at the intraday research time. The worker checks calendar days to
+  expiration again on the entry date and uses any remaining eligible alternatives
+  in rank order. If discovery failed or all valid choices have aged out, a
+  confirmed setup can retry discovery once per worker session with the same
+  frozen levels. A successful empty search does not trigger a retry.
 - The separate execution book requires the exact contract, a quote after the
   entry bar closes, a valid receipt time, displayed size on both sides, a maximum
   quote age of 30 seconds and a spread of at most 15% of ask. The Swing thread
@@ -105,8 +107,10 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   entry fee. Recommendations use existing close and conditional morning
   slots and never cause a new call on each poll.
 - Options exit on executable bids after a completed 15-minute invalidation or
-  target, or 10 (Swing)/63 (LEAPS) exchange sessions. Missing option quotes are
-  not filled synthetically; losing the entire debit is possible.
+  target, or 10 (Swing)/63 (LEAPS) exchange sessions. The worker checks the
+  final candle after the regular or early close and can recover that check
+  before the next open. A closing signal stays pending until a regular-session
+  check finds a fresh executable bid. The entire debit can be lost.
 
 ## Verification
 

@@ -19,6 +19,8 @@
 #flowWindows span{font:600 12px var(--mono);text-align:right}
 .flowRail{grid-column:1/-1;height:3px;border-radius:4px;overflow:hidden;background:var(--edge)}
 .flowRail.active{background:var(--red)}.flowRail i{display:block;height:100%;background:var(--green)}
+#flowScopeHint{padding:4px var(--pad);color:var(--soft);font-size:11px}
+#flowScopeHint b{color:var(--gold)}
 .flowTools{display:flex;align-items:center;min-height:34px;padding:2px var(--pad);gap:6px;border-block:1px solid var(--line)}
 .flowTools>button{display:inline-flex;align-items:center;gap:3px;color:var(--muted);padding:5px 2px}
 .flowTools>button[aria-pressed=true]{color:var(--ink)}
@@ -51,7 +53,8 @@
   #flowWindows>div{padding-inline:7px;gap:3px;grid-template-columns:1fr 1fr}
   #flowWindows span{font:550 11px var(--sans);text-align:left}#flowWindows .down{text-align:right}
   #flowWindows strong{grid-column:1/-1;font-size:10px}
-  .flowRead small{display:none}
+  .flowRead{gap:3px 5px}
+  .flowRead small{font-size:10.5px;white-space:nowrap;color:var(--soft)}
   #trades .tradeRow{grid-template-columns:66px minmax(0,1fr);gap:7px}
   .flowAmount,.flowTrade{font-size:11.5px}
   .flowAmount time{padding-left:0}

@@ -305,3 +305,43 @@ def test_brkb_scoped_broker_expiration_chain_and_exact_ledger_call(tmp_path,monk
     now[0]=ENTRY
     outcome,record=_entry(worker,plan)
     assert outcome=="filled" and record["option_code"]==code and record["entry_book"]["source"]=="Schwab"
+
+
+@pytest.mark.parametrize("mode", ["Swing", "LEAPS"])
+def test_aged_out_scan_contract_never_reaches_quote_reader(tmp_path, mode):
+    # The first listed contract qualified at the close but is one day too short at entry.
+    prior_expiry = DAY + timedelta(days=q.OPTION_WINDOW[mode][0])
+    old = dict(code=f"NVDA{prior_expiry:%y%m%d}C00095000", expiry=str(prior_expiry))
+    plan = dict(q.candidate(row(), mode, DAY), contract_status="available", contracts={"call": old})
+    reader = Mock(side_effect=_quotes)
+    worker = _worker(tmp_path, option_quotes=reader)
+    outcome, trade = _entry(worker, plan)
+    assert outcome == "filled" and trade["option_code"] != old["code"]
+    assert reader.call_args.args[0] == [trade["option_code"]]
+    assert [name for name, _ in worker.client.calls] == ["chain"]
+    assert plan["contracts"] == {"call": old}
+
+
+def test_in_window_alternative_used_after_weekend_without_new_search(tmp_path):
+    old = dict(code="NVDA261218C00095000", expiry="2026-12-18")
+    good = dict(code=SWING_CODE, expiry="2027-01-15")
+    plan = dict(_plan(), session="2026-11-27", contract_status="available",
+                contracts={"call":old, "alternatives":[good]})
+    reader = Mock(side_effect=_quotes)
+    worker = _worker(tmp_path, option_quotes=reader)
+    outcome, trade = _entry(worker,plan)
+    assert outcome == "filled" and trade["option_code"] == SWING_CODE
+    reader.assert_called_once_with([SWING_CODE])
+    assert not worker.client.calls
+
+
+@pytest.mark.parametrize("mode", ["Swing", "LEAPS"])
+def test_expiration_range_is_inclusive_and_matches_issuer(mode):
+    plan = dict(mode=mode, symbol="NVDA", session=str(DAY))
+    lo,hi = q.OPTION_WINDOW[mode][:2]
+    def call(dte):
+        expiry = ENTRY.date()+timedelta(days=dte)
+        return dict(code=f"NVDA{expiry:%y%m%d}C00095000", expiry=str(expiry))
+    both, aged = q._entry_expirations(plan, {"call":call(lo), "alternatives":[
+        call(hi), call(hi+1), dict(call(lo+1), symbol="META")]}, ENTRY.date())
+    assert list(both) == [call(lo)["code"],call(hi)["code"]] and not aged
