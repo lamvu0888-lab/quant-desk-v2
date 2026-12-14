@@ -113,6 +113,22 @@ def broker_attribution_issue(fields, source):
     return None
 
 
+def clean_broker_record(row, source):
+    """Reject adverse raw fields before normalization drops them. Timing is checked separately."""
+    return (isinstance(row, dict) and not broker_attribution_issue(row, source)
+            and not any(row.get(key) for key in ("stale", "delayed", "isDelayed"))
+            and row.get("realtime", True) is True
+            and numeric(row.get("delay_minutes", 0)) == 0)
+
+
+def clean_option_book(row, source):
+    """An exact quote cannot contradict the standard terms of the selected series."""
+    return (clean_broker_record(row, source) and row.get("standard", True) is True
+            and not any(row.get(key) for key in ("adjusted", "nonStandard", "mini", "isMini"))
+            and all(numeric(row.get(key, 100)) == 100
+                    for key in ("multiplier", "contract_multiplier", "contractMultiplier")))
+
+
 def reported_quote_source(fields):
     source = fields.get("source")
     if source in (None, "Webull", "Schwab", "Tradytics"):

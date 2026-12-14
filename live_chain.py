@@ -13,16 +13,18 @@ UTC=timezone.utc
 from instrument_universe import OCC
 
 
-def unwrap(payload):
+def unwrap(payload, *, verify_envelope=None):
     if isinstance(payload,list): return payload,None
     if not isinstance(payload,dict): raise DataError('Unknown option response type')
+    if verify_envelope is not None and not verify_envelope(payload):
+        raise DataError('Unverified option response metadata')
     cursor=field(payload,'pagination_key','paginationKey','next_page_key','nextPageKey')
     if payload.get('has_more') is True and not cursor:
         raise DataError('Option response reports more pages but omits its pagination cursor')
     for key in ('list','items','contracts','rows','data','result'):
         if isinstance(payload.get(key),list): return payload[key],cursor
         if isinstance(payload.get(key),dict):
-            rows,inner=unwrap(payload[key]);return rows,cursor or inner
+            rows,inner=unwrap(payload[key],verify_envelope=verify_envelope);return rows,cursor or inner
     raise DataError('Unknown option list response schema')
 
 

@@ -50,6 +50,7 @@
   const chart=createChart({$,buttons,bubbles,tradeKey,pick:row=>selectTrade(row,true)});
   const filters=createPriceFilters({$,post});
   const studies=createStudies({$,num,fmt,money,pct,sign,esc,set,strike,date});
+  const flow=createFlowPanel({$,num,fmt,money,esc,set,strike,date,sign,buttons});
   const embedded=window.parent!==window;
 
   // The Streamlit iframe sizes itself to its contents. Use the available
@@ -75,7 +76,7 @@
     if(embedded)parent.visualViewport?.addEventListener('resize',fitBoard);
   } catch { /* Cross-origin hosts use the conservative height above. */ }
   let data, identity, levels=[], ordered=[], pin, gammaView='split', tapeType='All', sort='time', reverse=true;
-  let offline=null, lastLadder='',lastTape='', lastLevels='';
+  let appliedPin=null,offline=null, lastLadder='',lastTape='', lastLevels='';
   const empty=message=>`<div class="empty">${esc(message)}</div>`;
   function replaceRows(id,html){
     // Preserve the user's position and keyboard focus on one-second snapshots.
@@ -207,15 +208,20 @@
     if(html!==lastLadder){const first=!$('strikes').querySelector('button');replaceRows('strikes',html);lastLadder=html;if(first||reset)center();}
   }
   function tradeKey(row){
-    return [row.time,row.expiry,row.strike,row.type,row.size,row.price,row.premium,row.spot,row.side,row.classification,row.bubblePrice,row.bubbleBasis].join('/');
+    return row.flowId;
   }
   function selectTrade(row,fromChart=false){
+    if(!row)return;
+    if(row.symbol!==data.ticker){
+      post('setComponentValue',{dataType:'json',value:{action:'locate',ticker:data.ticker,flowId:row.flowId,request:Date.now()}});
+      return;
+    }
     const key=tradeKey(row);
     const button=Array.from($('trades').children).find(b=>b.dataset.key===key);
-    if(!button)return;
+    if(!button && !fromChart)return;
     const title=`${row.time} ET · ${strike(row.strike)} ${row.type} · ${money(row.premium)}`;
-    select({key,time:row.time,price:row.spot,detail:button.title,title:title+(num(row.spot)?'':' · time only')});
-    if(fromChart && pin){
+    select({key,time:row.time,price:row.spot,detail:button?.title||title,title:title+(num(row.spot)?'':' · time only')});
+    if(fromChart && pin && button){
       const list=$('trades');
       list.scrollTop+=button.getBoundingClientRect().top-list.getBoundingClientRect().top-(list.clientHeight-button.offsetHeight)/2;
     }
@@ -227,21 +233,15 @@
       b.querySelector('i').innerHTML=sort===b.dataset.sort?glyph(reverse?'arrow':'rise'):'';
       b.title='Sort by '+b.dataset.sort;
     }
-    ordered=data.prints.filter(r=>tapeType==='All'||r.type===tapeType).sort((a,b)=>
-      (reverse?-1:1)*(sort==='time'?a.time.localeCompare(b.time):a.premium-b.premium));
-    const max=Math.max(1,...data.prints.map(r=>r.premium));
-    const html=ordered.map((row,i)=>{
-      const call=row.type==='Call';
-      const execution=[num(row.size)?fmt(row.size,0)+' contracts':'Size unavailable',num(row.price)?'at $'+fmt(row.price):'· Price unavailable'].join(' ');
-      const tip=`${row.classification} · ${row.time} ET · ${row.expiry} ${strike(row.strike)} ${row.type} · ${execution} · ${money(row.premium,false,2)} · ${row.side==='Unknown'?'Side unverified':row.side}`;
-      return `<button class="tradeRow" data-trade="${i}" data-key="${esc(tradeKey(row))}" title="${esc(tip)}" aria-label="${esc(tip)}">
-      <span>${esc(row.time)}</span><span><span class="right ${call?'up':'down'}">${call?'C':'P'}</span>${strike(row.strike)}<span class="exp">${esc(date(row.expiry))}</span></span>
-      <span class="side ${row.side==='Buy'?'up':row.side==='Sell'?'down':'muted'}">${row.side==='Unknown'?dash:esc(row.side)}</span>
-      <span class="size">${fmt(row.size,0)}</span><span class="tradePrice">${fmt(row.price)}</span>
-      <span class="gross" style="--pct:${row.premium*100/max}%;--tone:var(--${call?'green':'red'})">${money(row.premium)}</span></button>`;
-    }).join('')||empty(data.prints.length?'No trades on this side in the loaded sample.':'No matching trades. Check Large order markers and the premium filter under Price chart filters.');
+    const rows=flow.update(data,tapeType,Boolean(offline)),f=data.smartFlow;
+    ordered=rows.filter(r=>tapeType==='All'||r.type===tapeType).sort((a,b)=>
+      (reverse?-1:1)*(sort==='time'?a.epoch-b.epoch:a.premium-b.premium));
+    const message=!data.ordersEnabled?'Enable Large order markers in Price chart filters.':
+      data.mode==='Paused'?'Flow paused.':!f.ready.length?(f.waiting.length?'Loading option prints…':'No verified tapes. Check coverage below.'):
+      'No matching trades. Check premium, expiry and side filters.';
+    const html=ordered.map((row,i)=>flow.trade(row,i,tradeKey(row),f.late.includes(row.symbol))).join('')||empty(message);
     if(lastTape!==html){replaceRows('trades',html);lastTape=html;}
-    set('shown',`${ordered.length} of ${data.prints.length} prints`);
+    set('shown',ordered.length+' of '+rows.length+' prints');
   }
   function mark(){
     for(const b of document.querySelectorAll('[data-key]'))b.setAttribute('aria-pressed',!!pin&&b.dataset.key===pin.key);
@@ -256,7 +256,7 @@
     mark();chart.selection(pin);notify(pin?.title||'Selection cleared');
   }
   function render(newData) {
-    const key=[newData.ticker,newData.provider,newData.mode,newData.session,newData.scope,newData.premium,newData.orderType].join('|');
+    const key=[newData.ticker,newData.provider,newData.mode,newData.session,newData.scope,newData.premium,newData.orderType,newData.smartFlow.watch].join('|');
     const reset=key!==identity;
     if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
@@ -267,10 +267,24 @@
     if(pin){
       const match=Array.from(document.querySelectorAll('[data-key]')).find(b=>b.dataset.key===pin.key);
       if(!match)pin=null;
+      else if(pin.time)pin.detail=match.title;
       else if(match.dataset.near!==undefined)pin.title=match.title;
     }
     if(pin?.level && !levels.some(([n,v])=>n===pin.level && v===pin.price))pin=null;
     mark();chart.setData(data,reset,pin);
+    const target=data.smartFlow.pin;
+    if(!target)appliedPin=null;
+    $('locateStatus').hidden=true;
+    if(target && appliedPin!==target){
+      const entry=data.prints.find(r=>r.flowId===target);
+      if(entry && ordered.includes(entry)){
+        appliedPin=target;
+        selectTrade(entry,true);
+      }else{
+        $('locateStatus').hidden=false;
+        set('locateStatus','Selected print unavailable in this chart sample.');
+      }
+    }
   }
   function togglePanel(name){
     const el=$(name),b=$(name==='details'?'contextButton':'healthButton');
@@ -288,6 +302,12 @@
     const attr=b.dataset;
     if(b.id==='contextButton')return togglePanel('details');
     if(b.id==='healthButton')return togglePanel('health');
+    if(attr.scope){
+      const watch=attr.scope==='focus';
+      if(!offline && watch!==data.smartFlow.watch)
+        post('setComponentValue',{dataType:'json',value:{action:'scope',ticker:data.ticker,watch,request:Date.now()}});
+      return;
+    }
     if(attr.symbol && offline)return render(offline[attr.symbol][data.interval]);
     if(attr.period && attr.period!==data.interval){
       if(offline)return render(offline[data.ticker][attr.period]);

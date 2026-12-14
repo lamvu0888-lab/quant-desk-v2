@@ -55,16 +55,25 @@ decisions. The standalone Paper Trading page still shows simulated results only.
 
 ## Rules and limits in this version
 
-- Per completed session, ranks up to 500 liquid stock/ETF/ADR screener rows,
-  not a fixed ticker list. Users can inspect another covered ticker on demand.
-  We use the provider's screener scan date, price, technicals, 5-day flow,
-  popularity/liquidity and signal patterns. Compare with SPY and the available
-  liquid sector cohort; do not treat flow, headline sentiment or the score as
-  a win probability. LEAPS require a positive longer-term screen, weekly trend
-  and limited fundamentals; reported valuation is context, not a price target.
+- The automatic watchlist uses the same [13 symbols as Smart Money Flow](docs/MARKET_WORKSPACE.md#smart-money-flow).
+  The ten companies are AAPL, MSFT, NVDA, GOOGL, AMZN, AVGO, META, LLY, BRK.B and TSLA.
+  SPY and QQQ can qualify for Swing. LEAPS requires company fundamentals.
+  Cash SPX appears in flow and coverage only. The 500-row reference sample still
+  provides sector context. Only eligible watchlist names can make the top five
+  in each horizon. Missing screener rows are checked by exact ticker.
+- **Watchlist coverage** shows saved blockers by symbol. Older scans retain
+  their original names. Only the overlap can produce new entries. Previously
+  opened positions remain under exit management. Legacy share simulations
+  stay separate from option results and do not consume option slots.
+- Tradytics supplies screen, signals, news, earnings and optional listing dates.
+  LEAPS weekly trend uses at least 20 completed prior weeks of Schwab daily
+  history, including the actual final session of a holiday week. Missing weekly
+  inputs are flagged separately from a failed trend.
 - The scan starts 15 minutes after the exchange close, respecting half-days.
   During the next regular session, the worker checks recent completed 15-minute
-  candles about every five minutes. Requires two consecutive closes above a
+  candles about every five minutes from 9:45 to 11:30 a.m. ET for entries.
+  Each 15-minute candle needs continuous regular-session minutes from a single
+  source, first Schwab then eligible Webull history. The setup requires two consecutive closes above a
   frozen trigger, acceptable extension and next-bar open, known earnings
   calendar coverage for equities and no earnings through the next session.
   Missing/stale/ineligible input skips rather than forcing an entry.
@@ -73,8 +82,20 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   is a headline keyword heuristic, not verification of materiality. Separate
   books compare returns, not recommendations; the initial signal is long-only.
 - New entries are long calls only: Swing research looks 21–60 calendar days
-  out, and LEAPS looks 365–850 days out. An exact broker bid/ask must pass
-  freshness and the 15% spread limit. Debit spreads remain research-only.
+  out, and LEAPS looks 365–850 days out. Each horizon samples up to the first
+  three verified expirations in range. Research uses Schwab with Webull fallback.
+  It requires a verified chain and quotes less than 120 seconds old at the
+  close or at the intraday research time. The worker checks calendar days to
+  expiration again on the entry date and uses any remaining eligible alternatives
+  in rank order. If discovery failed or all valid choices have aged out, a
+  confirmed setup can retry discovery once per worker session with the same
+  frozen levels. A successful empty search does not trigger a retry.
+- The separate execution book requires the exact contract, a quote after the
+  entry bar closes, a valid receipt time, displayed size on both sides, a maximum
+  quote age of 30 seconds and a spread of at most 15% of ask. The Swing thread
+  can wait up to three seconds for an outstanding Schwab book via cache-only
+  reads. The simulator pays the ask and takes the bid on exit with a $0.65 fee
+  each way. Debit spreads remain research-only.
   Stock prices determine triggers and exits but no new share trades are opened.
   Historical share records are retained and labeled, not converted.
 - Each independent rule book has $20,000 of combined open Swing and LEAPS
@@ -86,15 +107,26 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   entry fee. Recommendations use existing close and conditional morning
   slots and never cause a new call on each poll.
 - Options exit on executable bids after a completed 15-minute invalidation or
-  target, or 10 (Swing)/63 (LEAPS) exchange sessions. Missing option quotes are
-  not filled synthetically; losing the entire debit is possible.
+  target, or 10 (Swing)/63 (LEAPS) exchange sessions. The worker checks the
+  final candle after the regular or early close and can recover that check
+  before the next open. A closing signal stays pending until a regular-session
+  check finds a fresh executable bid. The entire debit can be lost.
 
 ## Verification
 
 `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false` before testing. Run
-`python -m pytest -q tests/test_swing_leaps.py tests/test_paper_abc_scheduler.py
+`python -m pytest -q tests/test_swing*.py tests/test_leaps_expiration_calendar.py tests/test_paper_abc_scheduler.py
 tests/test_paper_dashboard.py tests/test_openai_intelligence.py`.
 Fixtures stub providers and AI, cover two workspaces, dual cohorts, delayed
 and stale inputs, scheduled review deduplication, simulated fills and exits.
 Live entitlements, the first live scan, and first long-dated quote still need
 a private deployment smoke test.
+
+
+## Release checks
+
+After an approved deployment, compare the first saved watchlist coverage and
+broker statuses with the worker revision. Distinguish unavailable input from
+a failed setup, a budget skip and a simulated option fill. A valid session can
+have zero fills. To roll back this release, restore the previous worker and
+dashboard revisions together. Keep the original journal and configuration.

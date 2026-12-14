@@ -11,7 +11,10 @@ ET = ZoneInfo('America/New_York')
 @lru_cache(maxsize=1)
 def calendar():
     import exchange_calendars as xc
-    return xc.get_calendar('XNYS')
+    # The default XNYS range stops about one year ahead, inside the 850-day
+    # LEAPS window. Retain the default historical range and normal session rules.
+    end = datetime.now(timezone.utc).date() + timedelta(days=3 * 366)
+    return xc.get_calendar('XNYS', end=end.isoformat())
 
 
 def session_state(now=None):

@@ -107,15 +107,6 @@ h2 i{color:#a0b2c8}h2 i svg{width:17px;height:17px}
 .rows button{width:100%;height:var(--row);text-align:right;position:relative;border-top:1px solid #1c2531}
 .rows button:first-child{border:0}
 .tradeRow,.strikeRow{display:grid;align-items:center;text-align:right;color:var(--soft)}
-.tradeRow{grid-template-columns:1fr 2.2fr .83fr .85fr .86fr 1.38fr;gap:8px;padding:0 var(--pad)}
-.tradeRow>:nth-child(-n+2){text-align:left}
-.tradeRow>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tradeRow .right{font:600 10px var(--sans);display:inline-block;padding:2px 0;width:16px;border-radius:3px;text-align:center;margin:0 6px 0 0}
-.tradeRow .right.up{background:#14362f}.tradeRow .right.down{background:#3e222e}
-.tradeRow .exp{font:11px var(--sans);color:var(--muted);margin-left:7px}
-.tradeRow .side{font:550 11px var(--sans)}
-.tradeRow .gross{position:relative;padding:3px 4px 3px 0;color:#f0f5ff}
-.gross:before{content:"";position:absolute;top:0;bottom:0;right:0;width:var(--pct);background:var(--tone);border-radius:2px;opacity:.13}
 .strikeRow{grid-template-columns:1.18fr .74fr 1.18fr 1fr;padding:0 10px}
 .strikeRow.net{grid-template-columns:1fr .74fr 1fr 1fr}
 .strikeRow span{position:relative;padding:0 8px;min-width:0;overflow:hidden;display:flex;align-items:center;justify-content:end;height:100%}
@@ -163,7 +154,7 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
 @media(max-width:1290px){
   :root{--pad:10px}.seg button{padding:3px 7px}.stat small{display:none}
   .levelRow{gap:5px;grid-template-columns:minmax(0,1fr) auto 50px}.distance{font-size:10.5px}
-  .tradeRow{gap:5px}.strikeRow{padding:0 4px}.strikeRow span{padding:0 4px}
+  .strikeRow{padding:0 4px}.strikeRow span{padding:0 4px}
   .mixLegend>div{gap:4px}.mixLegend>div span:last-child{min-width:28px}
   .mixLegend b{font-size:12px}.val svg{width:46px}
   .ring{flex-basis:32%}.ring b{font-size:16px}
@@ -173,7 +164,6 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   .quote{gap:5px}.quote strong{font-size:21px}#change{font-size:11.5px}
   .val svg{max-width:31%}.levelPrice,.levelName{font-size:11.5px}
   .bar{gap:5px}.levelName{gap:5px}
-  .tradeRow .tradePrice,.tradeRow .size{display:none}.tradeRow{grid-template-columns:1fr 2fr .8fr 1.15fr}
   #mix{flex-direction:column;gap:4px;padding:5px var(--pad)}
   .ring{flex:0 0 auto;width:clamp(54px,calc(var(--rows-height) - 32px),104px)}
   .ring small{font-size:9px}.mixLegend{width:100%;flex:none;row-gap:5px}.mixLegend small{padding-top:5px}
@@ -258,7 +248,6 @@ footer{justify-content:space-between;gap:5px}footer i svg{width:13px;height:13px
   #demoNav .brand{font-size:0}#demoNav .brand svg{display:block}
   .tools .icon{width:24px}#periods button{padding-inline:5px}
   #levelScope{display:none}.strikeRow span{font-size:10.5px}
-  .tradeRow .side{display:none}.tradeRow{grid-template-columns:1fr 1.8fr 1fr}
   .mixLegend .dot{display:none}
   .bar h2{font-size:11px}#nearInfo,.subline{font-size:9px}
 }

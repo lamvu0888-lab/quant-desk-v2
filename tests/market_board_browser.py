@@ -97,6 +97,14 @@ def smoke(page, url):
             assert page.locator('#chart').evaluate("g => !g.data.some(t => /^EMA /.test(t.name))")
             assert page.locator('#deltaChart svg').is_visible() == (ticker != 'SPX')
             assert page.locator('#changes > div').count() == 4
+            assert page.locator('#flowScopeHint').is_hidden()
+            assert page.evaluate("""() => {
+                const rows = [...document.querySelectorAll('#trades .tradeRow')];
+                const fills = rows.map(row => row.querySelector('.flowRead small'))
+                    .filter(el => /^(Buy|Sell) · [0-9]/.test(el.textContent));
+                return fills.length > 0 && fills.every(el => el.offsetWidth > 0 && el.offsetHeight > 0)
+                    && rows.every(row => row.scrollWidth <= row.clientWidth + 1);
+            }"""), (ticker, width)
             assert page.evaluate("""Array.from(document.querySelectorAll('.bar,.levelRow,.context,.stat'))
                 .every(b => b.scrollWidth <= b.clientWidth + 1)"""), (ticker, width)
     page.set_viewport_size({"width": 440, "height": 796})
@@ -237,6 +245,33 @@ def check_filter_submit(browser, path, data):
     render(data["SPY"]["1D"])
     frame.locator("#profileReadout").wait_for(state="hidden")
     assert page.evaluate("events.length") == 1
+    # The component may request a published print ID, never an arbitrary symbol.
+    spy, qqq = data["SPY"]["5m"], data["QQQ"]["5m"]
+    render(spy)
+    frame.locator('[data-scope="focus"]').click()
+    page.wait_for_function("() => events.length === 2")
+    event = page.evaluate("events[1]")
+    assert event["action"]=="scope" and event["watch"] and event["ticker"]=="SPY"
+    target = next(r for r in qqq["prints"] if r["printX"] is not None)
+    key = target["flowId"]
+    focus = dict(spy["smartFlow"], watch=True, names=["SPY","QQQ"], ready=["SPY","QQQ"],
+                 floors={"SPY":250000,"QQQ":250000}, others=[target])
+    render(dict(spy,smartFlow=focus,scope="0 DTE · "+spy["session"]))
+    frame.locator("#flowScopeHint").wait_for()
+    assert "All DTE" in frame.locator("#flowScopeHint").inner_text()
+    render(dict(spy,smartFlow=focus,scope="All DTE"))
+    frame.locator("#flowScopeHint").wait_for(state="hidden")
+    frame.locator(f'button[data-key="{key}"]').click()
+    page.wait_for_function("() => events.length === 3")
+    event=page.evaluate("events[2]")
+    assert event["action"]=="locate" and event["ticker"]=="SPY" and event["flowId"]==key
+    render(dict(qqq,smartFlow=dict(qqq["smartFlow"],watch=True,pin=key)))
+    frame.locator(f'button[data-key="{key}"][aria-pressed="true"]').wait_for()
+    assert frame.locator("#pin").is_visible()
+    assert frame.locator("#flowTicker").inner_text()=="QQQ"
+    render(dict(qqq,smartFlow=dict(qqq["smartFlow"],watch=True,pin="no-longer-available")))
+    frame.locator("#locateStatus").wait_for()
+    assert page.evaluate("events.length")==3
     page.close()
 
 

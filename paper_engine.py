@@ -11,6 +11,7 @@ import psycopg
 
 from adaptive_exits import POLICY
 from cash_pair import CASH_SOURCES, CASH_STATES, error_code, feed_issue
+from contract_sources import clean_broker_record, clean_option_book
 from data_utils import DataError, reported_delay
 from target_room_ai import required_room
 from entry_score import MIN_ENTRY_SCORE
@@ -394,7 +395,8 @@ def snapshot_quotes(webull, codes, get_now=clock):
         raw = webull._option_request("Paper option snapshots",
                                      webull._client().data.option_market_data.get_option_snapshot,
                                      symbols=",".join(group), category="US_OPTION")
-        rows, _ = unwrap(raw)
+        # A per-row zero delay must not mask adverse metadata on a response wrapper.
+        rows, _ = unwrap(raw, verify_envelope=lambda row: clean_broker_record(row, "Webull"))
         now = get_now()
         seen, duplicates = set(), set()
         for row in rows:
@@ -406,6 +408,8 @@ def snapshot_quotes(webull, codes, get_now=clock):
             if code in seen:
                 duplicates.add(code)
             seen.add(code)
+            if not clean_option_book(row, "Webull"):
+                continue
             at = time_or_none(row.get("quote_time"))
             delay = reported_delay(row)
             if delay is None:

@@ -39,6 +39,35 @@ def config(name, default=""):
     return os.getenv(name) or LOCAL.get(name) or default
 
 
+def _swing_quote_reader(webull, schwab, get_now):
+    """Only the five-minute Swing lane waits for an outstanding Schwab batch."""
+    from paper_engine import executable_quotes
+    from tradytics_feed import Feed
+    from v3_provenance import simulated_feed
+
+    class SwingBooks:
+        def get(self, name, *, symbol):
+            # One normal request, then cache-only reads. Without this wait a
+            # cold book would not be seen until the next poll, when it is stale.
+            feed = schwab.get(name, symbol=symbol)
+            deadline = time.monotonic() + 3
+            while feed.loading and time.monotonic() < deadline:
+                time.sleep(.05)
+                feed = schwab.get(name, symbol=symbol, paused=True)
+            if (feed.loading or simulated_feed(feed) or
+                    feed.snapshot and feed.snapshot.meta.get("source") != "Schwab"):
+                return Feed()
+            return feed
+
+    books = SwingBooks() if schwab is not None else None
+
+    def read(codes, accept):
+        return executable_quotes(webull, books, codes, get_now,
+                                 accept=lambda row: bool(row.get("received_at")) and accept(row))
+
+    return read
+
+
 def run_worker(once=False):
     stopping = Event()
     previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
@@ -149,11 +178,11 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
             try:
                 from swing_leaps import Worker as SwingWorker
-                from paper_engine import executable_quotes
-                swing = SwingWorker(journal, tradytics.client, config,
-                                    option_quotes=lambda codes: executable_quotes(webull, schwab, codes, clock),
-                                    entry_option_quotes=lambda codes, accept: executable_quotes(
-                                        webull, schwab, codes, clock, accept=accept))
+                from swing_market_data import SwingMarketData
+
+                swing_quotes = _swing_quote_reader(webull, schwab, clock)
+                swing = SwingWorker(journal, SwingMarketData(tradytics.client, schwab, webull), config,
+                                    entry_option_quotes=swing_quotes, exit_option_quotes=swing_quotes)
                 swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
                 print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
             except Exception as exc:

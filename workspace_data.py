@@ -259,6 +259,8 @@ def _tape(ctx, prints, feed, opened, closed, floor, order_type, candles):
                               classification=str(kind or "Other").title()[:24]), row))
     rows.sort(key=lambda pair: pair[0])
     rows = rows[-250:]
+    from smart_flow import annotate
+    annotate(ctx.ticker,rows,floor)
     # Match by row index so simultaneous prints retain their own contracts and
     # prices. Only the chart may use a labeled, immediately preceding close.
     # The original spot and time-only tape pins must stay unchanged.
