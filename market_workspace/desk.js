@@ -184,6 +184,38 @@
     const at=$('strikes').querySelector('.atm');
     if(at)$('strikes').scrollTop=at.offsetTop-$('strikes').offsetTop-Math.floor($('strikes').clientHeight/at.offsetHeight/2)*at.offsetHeight;
   }
+  function gammaGuide(){
+    const g=data.gammaGuide, box=$('gammaGuide');
+    if(!g || g.issue){
+      box.innerHTML='<strong>Gamma interpretation</strong> · '+esc(g?.issue||'Waiting for ladder');
+      return;
+    }
+    const expanded=box.querySelector('details')?.open;
+    const hint={
+      Positive:'Watch for a value area reversal or liquidity sweep reversal after a reclaim.',
+      Negative:'Watch for a breakout retest or low-volume acceleration with follow-through.',
+      Neutral:'Mixed conditions. Wait for price structure to confirm.'
+    }[g.regime];
+    const metric=(name,k)=>`<div>${esc(name)}<b>${strike(k)}</b>${num(k)?
+      fmt(Math.abs(k-g.spot))+' pts · '+pct(100*(k-g.spot)/g.spot):'None in range'}</div>`;
+    const p=g.plan, nearest=g.nearest;
+    const room=num(p.wall)?'Plan to positive GEX at '+strike(p.wall)+(num(p.room_r)?' · '+fmt(p.room_r)+'R':''):
+      num(p.strike)?'Next on plan path '+strike(p.strike)+' · '+fmt(p.gap)+' pts':'';
+    box.innerHTML=`<div class="guideHead"><strong>Gamma interpretation · ${esc(g.regime)} GEX</strong>
+      <span class="muted">${esc(data.mode==='Preview'?'Preview':data.health.gamma.state)} · ${esc(g.scope)} · ${esc(g.at)} ET</span>
+      <span>${esc(hint)}</span></div>
+      <div class="guideGrid">${metric('Possible support',g.below)}${metric('Possible resistance',g.above)}
+      ${metric('Nearest '+(nearest[1]>0?'+':'−')+'GEX',nearest[0])}${metric('Possible pin',g.pin)}
+      ${metric('Acceleration watch',g.accel)}</div>
+      ${esc(room)} <span class="caution">${esc(p.note||'')}</span>
+      <details ${expanded?'open':''}><summary>How to read these levels</summary>
+      Major strikes have at least half the largest absolute net GEX within 2% of spot.
+      Positive levels may slow moves. A positive level within 0.1% of spot in positive gamma marks possible pinning.
+      Negative levels mark possible acceleration either way. Entry proximity uses 0.1% of spot.
+      R measures distance from entry to the next positive level divided by initial stop risk.
+      These are estimates. Gamma alone gives no direction or entry signal.</details>`;
+  }
+
   function ladder(reset){
     const split=gammaView==='split';
     buttons('gamma',gammaView);
@@ -261,7 +293,7 @@
     if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
     if(offline)buttons('symbol',data.ticker);
-    stats();sources();levelsPanel();premium();ladder(reset);tape();
+    stats();gammaGuide();sources();levelsPanel();premium();ladder(reset);tape();
     filters.update(data,Boolean(offline));
     studies.update(data);
     if(pin){

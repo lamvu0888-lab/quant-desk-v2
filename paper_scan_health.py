@@ -429,6 +429,9 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            view = payload.get("_profile_view")
+            if view:
+                payload = {k: v for k, v in payload.items() if k != "_profile_view"}
             shadow = payload.get("_profile_shadow")
             if "_profile_shadow" in payload:
                 payload = {k: v for k, v in payload.items() if k != "_profile_shadow"}
@@ -450,7 +453,7 @@ def save(journal, rows):
                 if counts:
                     payload["rank_counts"] = counts
             db.execute(sql, (f"{KIND}:{symbol}", symbol, KIND, SCOPE, ts,
-                             json.dumps(payload, allow_nan=False, separators=(",", ":"))))
+                             json.dumps({**payload, "profile_view": view} if view else payload, allow_nan=False, separators=(",", ":"))))
             if "paper" in (payload.get("scan_grants") or ()) and payload.get("phase") != "stale_watchlist":
                 from paper_evidence import EVENT
                 from paper_rank_audit import KIND as RANK_ATTEMPT
