@@ -92,8 +92,16 @@ _research(ctx)
     app.session_state["db"]=str(journal.path)
     app.run()
     assert not app.exception and app.dataframe[0].value.iloc[0]["Early"]==1
+    aggregate = app.dataframe[0].value
+    assert list(aggregate["Move"]) == ["2%","2%","1.75%","1.75%","1.5%","1.5%"]
+    assert set(aggregate["Sessions"]) == {1}
+    assert app.dataframe[1].value.iloc[0]["Event ET"] == "09:50"
     app.selectbox(key="mw_rule").set_value("2 of 3 minutes").run()
     assert not app.exception and app.dataframe[1].value.iloc[0]["Alert ET"]=="09:46"
+    app.selectbox(key="mw_move").set_value(1.75).run()
+    assert not app.exception and app.dataframe[1].value.iloc[0]["Event ET"] == "09:48"
+    assert app.dataframe[1].value.iloc[0]["Alert ET"] == "09:46"
+    assert any("first 1.75% event" in c.value for c in app.caption)
 
 
 def test_workspace_preview_and_overview(overview_payload):

@@ -155,6 +155,20 @@ def trade_learning_evidence(ctx):
             if counts["displayed"] >= 2:
                 break
     if report:
+        horizons = (report.get("label_path_coverage") or {}).get("horizons", [])
+        coverage = next((row for row in horizons if row.get("horizon") == 5), None)
+        kli = (report.get("key_level_intelligence") or {}).get("cash_history_coverage")
+        if coverage or kli:
+            st.write("Five-minute price coverage")
+            if coverage:
+                st.caption(f"Movement · Scans cover {coverage['recorded']} of {coverage['eligible']} eligible windows. "
+                           f"Provider changes interrupted {coverage['provider_switch_only']} windows. "
+                           f"{coverage['missing_scans']} had missing scans. "
+                           f"Same-provider archives cover {coverage['archive_only']} additional windows.")
+            if kli:
+                st.caption(f"Key Level Intelligence · Scans cover {kli['scan_complete']} of {kli['origins']} decisions. "
+                           f"Same-provider archives cover {kli['archive_only']} additional windows.")
+            st.caption("Archive-only windows are excluded from training and paper results.")
         buckets = public_wait_counts(report.get("wait_observations"))
         for key, label in (("directional_scans","Scan blockers"),("feed_health","Feed-health blockers")):
             group = buckets.get(key,{})

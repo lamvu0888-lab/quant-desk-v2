@@ -7,7 +7,7 @@ from market_session import ET, rth_bounds
 from market_warnings import SYMBOLS, VERSION
 from terminal_data import numeric, time_or_none
 from tradytics_shadow import _history, _origin
-from warning_backtest import study, timeline
+from warning_backtest import EVENT_MOVES, study, timeline
 
 
 def archive(journal, symbol, cutoff, session=None):
@@ -31,15 +31,24 @@ def archive(journal, symbol, cutoff, session=None):
     return {day: sessions[day] for day in sorted(sessions, reverse=True)[:15]}
 
 
-def backtest(sessions, threshold, persistent):
+def backtest(sessions, threshold, persistent, *, compare_moves=False):
     rows = []
     for day, (source, bars) in sessions.items():
-        for result in study(bars, day, threshold=threshold, persistent=persistent):
+        for result in study(bars, day, threshold=threshold, persistent=persistent, compare_moves=compare_moves):
             rows.append(dict(result, source=source))
     return rows
 
 
 def summary(rows):
+    # A session can cross multiple barriers. Never pool the nested outcomes.
+    if rows and "move_pct" in rows[0]:
+        return [{"Move": f"{move:g}%", **result}
+                for move in EVENT_MOVES
+                for result in _summary([r for r in rows if r["move_pct"] == move])]
+    return _summary(rows)
+
+
+def _summary(rows):
     results = []
     for side in ("Crash", "Rally"):
         records = [r for r in rows if r["side"] == side]

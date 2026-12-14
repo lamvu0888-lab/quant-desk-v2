@@ -9,7 +9,7 @@ from market_session import rth_bounds
 from terminal_data import time_or_none
 from market_warnings import SYMBOLS, level, project
 from terminal_style import AMBER, BLUE, GRID, INK, MUTED, PANEL, RED, TEAL, VIOLET, plot
-from warning_backtest import timeline
+from warning_backtest import EVENT_MOVES, timeline
 from warning_history import archive, backtest, movement, peers, recorded, replay_tape, summary
 
 
@@ -55,7 +55,8 @@ def _chart(rows, threshold, key, events=()):
                                  visible="legendonly" if field in ("reversal","expansion") else True,
                                  hovertemplate="%{y:,.2f}" if idx==1 else "%{y:.0f}"), row=idx, col=1)
     for event in events:
-        for field, label, marker in (("alert_et","warning","diamond-open"),("event_et","2% event","circle")):
+        event_label = f"{event['move_pct']:g}% event"
+        for field, label, marker in (("alert_et","warning","diamond-open"),("event_et",event_label,"circle")):
             t = event[field]
             if t in times:
                 side = event["side"]
@@ -179,16 +180,21 @@ def _research(ctx):
         st.info("No complete archived one-minute sessions available for this ticker.")
         return
     st.subheader("Intraday replay · price only")
-    st.caption("First warning per direction per day. A crash is a 1m close at least 2% below the high "
-               "of earlier minutes that day. A rally uses the corresponding earlier low. The session open is the first reference.")
+    st.caption("Compare the same first warning per direction per day across three move sizes. "
+               "A crash measures a 1m close below the earlier session high. A rally measures it above "
+               "the earlier low. Both start with the opening price.")
     with st.container(horizontal=True):
-        threshold = st.selectbox("Research threshold", [55,70,85], index=1,key="mw_threshold")
+        threshold = st.selectbox("Warning score", [55,70,85], index=1,key="mw_threshold")
         rule = st.selectbox("Trigger",["First crossing","2 of 3 minutes"],key="mw_rule")
-    rows = _cache(ctx,"scores",(tuple(sessions),threshold,rule),600,
-                  lambda:backtest(sessions,threshold,rule=="2 of 3 minutes"))
-    st.dataframe(summary(rows),hide_index=True,width="stretch")
-    st.caption("Early means before the first 2% event, even if the move was already underway. A same-minute signal counts as late. "
+    comparison = _cache(ctx,"scores",(tuple(sessions),threshold,rule,EVENT_MOVES),600,
+                        lambda:backtest(sessions,threshold,rule=="2 of 3 minutes",compare_moves=True))
+    st.dataframe(summary(comparison),hide_index=True,width="stretch")
+    st.caption("Early means before the first qualifying close, even if the move was already underway. A same-minute signal counts as late. "
                "False alarm means the event never occurred that day. Quiet means neither occurred.")
+    st.caption("Each move size uses the same sessions. A 2% move also passes both smaller thresholds. "
+               "Changing the move size only changes replay labels. Live scores and the three-session date study stay unchanged.")
+    move = st.selectbox("Move for session details", EVENT_MOVES, format_func=lambda v:f"{v:g}%", key="mw_move")
+    rows = [r for r in comparison if r["move_pct"] == move]
     st.dataframe([{"Day":r["session"],"Side":r["side"],"Result":r["outcome"],"Alert ET":r["alert_et"],
                    "Event ET":r["event_et"],"Lead min":r["lead_minutes"],"Peak":r["peak_score"],
                    "Max move %":r["max_move_pct"],"1% in 30m":r["hit_30m"],"1.5% in 60m":r["hit_60m"],
@@ -199,7 +205,8 @@ def _research(ctx):
     day = st.selectbox("Inspect a session",list(sessions),key="mw_day_"+ctx.ticker)
     points = _cache(ctx,"replay",day,600,lambda:replay_tape(sessions,day))
     events = [r for r in rows if r["session"]==day]
-    st.caption("On the price chart · Open diamond = first warning · Filled dot = first 2% event")
+    st.caption(f"On the price chart · Open diamond = first warning · Filled dot = first {move:g}% event. "
+               "Events before the chart starts appear in the table only.")
     _chart(points,threshold,"warnings_replay",events)
     with st.expander("Minute-by-minute price scores"):
         st.dataframe(points,hide_index=True,width="stretch")

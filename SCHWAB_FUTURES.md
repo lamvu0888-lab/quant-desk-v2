@@ -4,9 +4,9 @@ The SPX index has no executed share volume. During cash regular hours, a configu
 
 ## What the provider supplies
 
-The read-only acquisition path is the Market Data Production quotes endpoint, with symbols /ES and /MES and the quote and reference field groups. The worker warms these quotes between full scans. The existing in-process cache limits this endpoint to a combined request every three seconds while active. A display running in a different process may poll independently. The adapter requires a real-time FUTURE, a concrete active quarterly contract, recent exchange trade time, last size, cumulative volume and last price. Missing entitlements, delayed quotes, closed sessions or inadequate sampling leave the estimate unavailable.
+The CVD panel uses the Market Data Production quotes endpoint, with symbols /ES and /MES and the quote and reference field groups. The worker warms these quotes between full scans. The existing in-process cache limits this endpoint to a combined request every three seconds while active. A display running in a different process may poll independently. The adapter requires a real-time FUTURE, a concrete active quarterly contract, recent exchange trade time, last size, cumulative volume and last price. Missing entitlements, delayed quotes, closed sessions or inadequate sampling leave the estimate unavailable.
 
-Schwab also documents Level One Futures streaming. Public client documentation describes last size, total volume, last price, bid/ask and trade/quote clock fields. A Level One update can coalesce many executions and carries no guaranteed per-trade aggressor flag. This release implements the batched quote acquisition path. It does not claim a complete futures tape or a tested Schwab streaming entitlement. Actual availability for this brokerage account requires authorized market-hour observation. [Schwab Market Data Production](https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production) · [Schwab client streaming fields](https://schwab-py.readthedocs.io/en/latest/streaming.html)
+The SPX paper profile has a separate streaming fallback described below. Level One updates can combine many executions. The stream does not establish the aggressor side of each trade. Actual availability for this brokerage account requires authorized market-hour observation. [Schwab Market Data Production](https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production) · [Schwab client streaming fields](https://schwab-py.readthedocs.io/en/latest/streaming.html)
 
 ## How the estimate works
 
@@ -23,20 +23,41 @@ With live V3 recording enabled, the daily research report compares the same elig
 
 ## SPX paper volume profile fallback
 
-The four SPX profile setups first try synchronized Webull ES and MES bars.
-When both lack a current profile, the worker can use the same combined Schwab
-quote cache as the CVD display. The fallback uses unsigned changes in total
-volume between observations within a minute. It excludes increments spanning a
-minute boundary. Sampled prices can miss extremes. The distribution across
-the sampled low-to-high range is an estimate. No inferred CVD direction is
-used to approve entries.
+All four SPX profile setups look for synchronized Webull ES or MES bars first.
+The active paper worker also warms a read-only Schwab stream during the cash
+session while SPX has both monitoring and paper permission. It requests only
+/ES and /MES Level One and chart data. It uses the existing Schwab credentials
+and does not require the desktop extension. No Streamlit tab opens a socket.
 
-Each leg needs ten consecutive completed cash-session minutes with positive
-observed volume, six distinct trade timestamps per minute and no gaps over
-12 seconds. A roll, missing quote, time reversal, counter reset, worker restart
-or long interruption requires a new window. Prefer the longer qualified window,
-then ES on ties. The last two minutes test the earlier frozen levels. The
-strategy uses the futures minus SPX basis at the freeze. No historical session
-is reconstructed from a partial sample. Trade Plan displays the worker's
-source and sample start. The Overview chart uses its own process cache and
-may warm up separately. The fallback has no effect on real orders.
+If Webull has no qualified window, the worker tries these sources in order.
+
+1. Completed Schwab one-minute chart bars with a current Level One trade and
+   a verified real-time contract that was active before the first bar.
+2. Observed Level One cumulative-volume increments within each minute.
+3. Samples from the combined Schwab REST quote cache also used by the CVD panel.
+
+The worker requires ten consecutive completed minutes on one leg and one
+contract. Each sampled minute needs at least six distinct trade timestamps
+and positive observed volume. Increments spanning a minute boundary are
+excluded. Sampling can miss price extremes. All price-level allocations from
+minute bars are estimates. CVD direction is never inferred from unsigned
+volume to approve these entries.
+
+A roll, delayed feed, time reversal, counter reset, restart or gap over
+12 seconds in trade observations requires fresh coverage. The last two
+minutes test the earlier frozen levels. The strategy uses the futures minus
+SPX basis at the freeze. Partial windows cannot replace full historical
+sessions. Trade Plan shows the worker's source, coverage or reason for
+waiting. Overview has its own cache and may warm separately.
+
+## Operational checks
+
+- Look for the Level One subscription acknowledgement in the paper worker log.
+  Then check Trade Plan for a qualified window and the actual ES or MES month.
+  A successful login alone does not verify market data access.
+- A reported duplicate login or session conflict pauses this stream for the
+  rest of the session. Other disconnects use a bounded retry delay. If the
+  desktop extension loses access, set `QD_SCHWAB_FUTURES_STREAM=false` on
+  the paper worker and restart it. This retains Webull and REST fallback.
+  Streaming defaults to enabled for an authorized, configured paper worker.
+- No real orders or account activity subscriptions are involved.

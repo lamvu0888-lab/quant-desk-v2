@@ -168,6 +168,9 @@ def warm_paper_inputs(watchlist, webull, schwab, store, now):
             if symbol == "SPX":
                 from schwab_futures import request_feed
                 read(request_feed, schwab)
+                stream = getattr(schwab, "__dict__", {}).get("paper_stream")
+                if stream:
+                    read(stream.start, session, lambda g=grant: watchlist.current(g))
             read(schwab.get, "quote", symbol=symbol)
             read(schwab.get, "history", symbol=symbol)
             listing = read(schwab.get, "option_expirations", symbol=symbol)
@@ -233,7 +236,8 @@ def paper_closeout(now):
 
 
 def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock, *,
-               review_journal=None, watchlist=None, comparison_entries=False, stopping=None, target_room_enabled=False):
+               review_journal=None, watchlist=None, comparison_entries=False, stopping=None, target_room_enabled=False,
+               entry_ready=None):
     if stopping is not None and stopping.is_set():
         return
     now = now_fn()
@@ -344,6 +348,12 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     ctx.profile_quotes = schwab.get("futures_proxy", paused=True)
                 except Exception:
                     ctx.profile_quotes = None
+                stream = getattr(schwab, "__dict__", {}).get("paper_stream")
+                if stream:
+                    try:
+                        ctx.profile_stream = stream.window(ctx.now)
+                    except Exception:
+                        print("Schwab futures snapshot unavailable.", flush=True)
             ctx.target_room_revision = grant.revision if target_room_enabled and {"paper", "ai"}.issubset(flags) else None
             now = ctx.now
             source = ctx.price_provider
@@ -387,6 +397,9 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     from monitor_engine import process_paper_scan
                     original = process_paper_scan(review_journal, ctx, read, flags=ctx.monitor_features, plan=plan,
                                                   still_allowed=still_allowed)
+                    if entry_ready is not None and original and (original.get("paper_intent_id") or
+                            (original.get("confirmation_modes") or {}).get("paper_intent_id")):
+                        entry_ready.set()
                 except Exception as exc:
                     original_error = True
                     print(f"Original/Early paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)
@@ -407,6 +420,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     if still_allowed():
                         kli = record_scan(review_journal, ctx, read, plan, ctx.monitor_features, allow_ai=False,
                                           get_now=now_fn, still_allowed=still_allowed)
+                        if entry_ready is not None and kli and kli.get("paper_intent_id"):
+                            entry_ready.set()
                 except Exception as exc:
                     kli_error = True
                     print(f"Paper KLI recording unavailable for {symbol} ({type(exc).__name__}).", flush=True)
@@ -465,6 +480,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             try:
                                 from profile_paper import record as record_profile
                                 record_profile(review_journal, ctx, read, payload, clock=now_fn, still_allowed=still_allowed)
+                                if entry_ready is not None and any(name.startswith("profile_") for name in payload["refs"]):
+                                    entry_ready.set()
                             except Exception as exc:
                                 payload["profile_evaluation_error"] = True
                                 print(f"Profile entry evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)

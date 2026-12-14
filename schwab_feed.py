@@ -240,8 +240,12 @@ class SchwabMarketData:
         if name == "futures_proxy":
             raw = self._get("/quotes", {"symbols": "/ES,/MES", "fields": "quote,reference"})
             received = datetime.now(UTC)
-            observed = self._futures.observe(raw, received)
-            return Snapshot(observed, {"source": "Schwab", "delay_minutes": 0 if observed else None}, received)
+            issues = {}
+            observed = self._futures.observe(raw, received, issues=issues)
+            meta = {"source": "Schwab", "delay_minutes": 0 if observed else None}
+            if issues:
+                meta["futures_issues"] = issues
+            return Snapshot(observed, meta, received)
         if name in ("option_expirations", "option_chain"):
             from contract_sources import read_schwab_contracts
             return read_schwab_contracts(self,name,symbol,expiry,right)

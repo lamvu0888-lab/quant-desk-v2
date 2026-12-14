@@ -28,6 +28,7 @@ from structural_risk import BUDGETS, discretionary, paper_budget, pivots
 from terminal_data import chart_buckets
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, quote_row, time_or_none
 from terminal_views import Desk, read_price
+from tradytics_feed import FeedStore
 
 UTC = timezone.utc
 MINUTE = timedelta(minutes=1)
@@ -174,12 +175,18 @@ class PaperLedger:
                      ON CONFLICT(key) DO UPDATE SET body=excluded.body""", key, dump(value))
 
     def loss_halts(self, db, day):
+        # Read every risk book in one statement, both on rank and on fill.
+        keys = ",".join("?" for _ in LOSS_KEYS)
+        rows = self.execute(db, f"SELECT key,body FROM qd_paper_meta WHERE key IN ({keys})",
+                            *LOSS_KEYS.values()).fetchall()
+        days = {key: json.loads(body) for key, body in rows}
         # The profile books use one lot and strategy exits. No dollar halt to load or persist.
-        flags = {track: self.meta(db, key) == str(day) for track, key in LOSS_KEYS.items()}
+        flags = {track: days.get(key) == str(day) for track, key in LOSS_KEYS.items()}
         flags.update(dict.fromkeys(PROFILE_BOOKS, False))
         return flags
 
     def ingest(self, db):
+        activated = self.meta(db, "activated")
         alert = ("CAST(o.payload AS jsonb)->>'entry_alert_id'" if self.journal.dsn
                  else "json_extract(o.payload,'$.entry_alert_id')")
         paper_only = ("COALESCE(CAST(o.payload AS jsonb)->>'paper_only','false')='true'" if self.journal.dsn
@@ -188,13 +195,13 @@ class PaperLedger:
             FROM qd25_observation o LEFT JOIN qd25_delivery d ON d.id=({alert})
             WHERE o.kind='candidate' AND o.origin>=? AND ({alert}) IS NOT NULL AND (d.state='sent' OR {paper_only})
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=({alert}))
-            ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
+            ORDER BY o.origin,o.id LIMIT 200""", activated).fetchall()
         entries = [(ident, symbol, origin, json.loads(raw), BASELINE) for ident, symbol, origin, raw in rows]
         kinds = ",".join("?" for _ in STRATEGY_KINDS)
         strategy_entries = self.execute(db, f"""SELECT o.id,o.symbol,o.origin,o.payload,o.kind FROM qd25_observation o
             WHERE o.kind IN ({kinds}) AND o.origin>=?
             AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=o.id)
-            ORDER BY o.origin,o.id LIMIT 200""", *STRATEGY_KINDS, self.meta(db, "activated")).fetchall()
+            ORDER BY o.origin,o.id LIMIT 200""", *STRATEGY_KINDS, activated).fetchall()
         entries.extend((ident, symbol, origin, json.loads(raw), STRATEGY_KINDS[kind])
                        for ident, symbol, origin, raw, kind in strategy_entries)
         if self.advisor or self.comparison_advisor:
@@ -205,7 +212,7 @@ class PaperLedger:
             shadow = self.execute(db, f"""SELECT o.id,o.symbol,o.origin,o.payload FROM qd25_observation o
                 WHERE o.kind='gemini_entry' AND o.origin>=? {standalone}
                 AND NOT EXISTS (SELECT 1 FROM qd_paper_trade p WHERE p.id=o.id)
-                ORDER BY o.origin,o.id LIMIT 200""", self.meta(db, "activated")).fetchall()
+                ORDER BY o.origin,o.id LIMIT 200""", activated).fetchall()
             entries.extend((ident, symbol, origin, json.loads(raw), SHADOW) for ident, symbol, origin, raw in shadow)
         for ident, symbol, origin, payload, track in entries:
             if track == BASELINE and payload.get("decision_status") not in ENTRY:
@@ -647,7 +654,15 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         remember_book(trade, spec.code, row, earliest, "passed")
         return True
 
-    row = executable_quotes(webull, getattr(ctx, "schwab_store", None), [spec.code], get_now,
+    schwab = getattr(ctx, "schwab_store", None)
+    if trade.get("entry_audit") and try_alternate and webull is not None and isinstance(schwab, FeedStore):
+        # Start the alternate first. FeedStore coalesces pending reads and respects
+        # cooldowns. The ordinary check below still validates both books, Webull first.
+        try:
+            schwab.get("paper_option_quotes", symbol=spec.code)
+        except DataError:
+            pass
+    row = executable_quotes(webull, schwab, [spec.code], get_now,
                             accept=entry_quote_fits if try_alternate else None).get(spec.code)
     filled_at = get_now()
     if plan.get("opening_fallback") and not opening_fallback_window(filled_at, bounds):
@@ -970,6 +985,8 @@ class PaperWorker:
             trade.get("track") != SHADOW or self.permission_check(trade["symbol"], "ai"))
 
     def poll(self, assert_lock=lambda: None):
+        """Return true if an authorized live reservation still awaits its first book."""
+        retry_entry = False
         book, now = self.ledger, self.get_now()
         day = now.astimezone(ET).date()
         with book.journal.connection() as db:
@@ -1101,8 +1118,16 @@ class PaperWorker:
                             skip(trade, "Fill window elapsed · " + issue)
                     else:
                         debit, contracts = risk.buying_power(track)
-                        attempt_entry(trade, desk(trade), self.webull, stop, self.get_now, remaining_risk=available or 0.,
+                        ctx = desk(trade)
+                        if trade.get("entry_audit"):
+                            trade.setdefault("first_fill_check", stamp(ctx.now))
+                        attempt_entry(trade, ctx, self.webull, stop, self.get_now, remaining_risk=available or 0.,
                                       available_debit=debit, available_contracts=contracts)
+                        if trade.get("entry_audit") and trade["state"] == "PENDING" and not trade.get("first_book_recorded"):
+                            # Quotes refresh asynchronously. Recheck until the first
+                            # post-reservation book only, never past rank expiry.
+                            if not trade.get("_entry_observations") and approved_series(trade, self.get_now())[0]:
+                                retry_entry = True
                     if trade["state"] == "OPEN":
                         excursion = (trade["mark_bid"] - trade["entry_ask"]) * trade.get("multiplier",100)
                         trade.update(mae_per_contract=min(0., excursion), mfe_per_contract=max(0., excursion))
@@ -1158,3 +1183,4 @@ class PaperWorker:
                              trial["state"], dump(trial), trial["id"], trial["hold_minutes"])
         with book.journal.connection() as db:
             book.set_meta(db, "heartbeat", stamp(self.get_now()))
+        return retry_entry

@@ -21,38 +21,74 @@ def sign(value):
 
 
 def parse_quote(body, root, received, bounds):
-    """Only use positively identified, live, active quarterlies in the cash comparison session."""
-    obj = body.get("/" + root)
-    if not isinstance(obj, dict) or obj.get("assetMainType") != "FUTURE" or obj.get("realtime") is not True:
-        return None
+    """Keep the parser's public contract for CVD readers."""
+    return _checked_quote(body, root, received, bounds)[0]
+
+
+def _checked_quote(body, root, received, bounds):
+    """Return one verified leg or a fixed diagnostic. Never expose response fields."""
+    from contract_sources import clean_broker_record
+
+    if root not in MULTIPLIER or not isinstance(body, dict):
+        return None, "unverified response"
+    requested = "/" + root
+    quarterly = re.compile(re.escape(requested) + r"[HMUZ][0-9]{2}")
+    # Accept a unique root or matching contract key in the batch. Never
+    # guess a delivery month from price, list order or the session date.
+    keys = [k for k in body if isinstance(k, str) and (k == requested or quarterly.fullmatch(k))]
+    if not keys:
+        return None, "symbol missing"
+    if len(keys) != 1:
+        return None, "ambiguous contract"
+    key = keys[0]
+    obj = body[key]
+    if not isinstance(obj, dict) or obj.get("assetMainType") != "FUTURE":
+        return None, "asset type unverified"
+    if obj.get("realtime") is not True:
+        return None, "delayed quote" if obj.get("realtime") is False else "real-time status absent"
     ref, q = obj.get("reference"), obj.get("quote")
-    if not isinstance(ref, dict) or not isinstance(q, dict) or ref.get("futureIsActive") is False:
-        return None
+    if not isinstance(ref, dict) or not isinstance(q, dict):
+        return None, "missing reference or quote"
+    if not all(clean_broker_record(row, "Schwab") for row in (body, obj, ref, q)):
+        return None, "stale, delayed or unverified source"
+    if ref.get("futureIsActive", True) is not True:
+        return None, "inactive or unverified contract"
     code = str(ref.get("futureActiveSymbol", "")).upper()
-    if not re.fullmatch("/" + root + r"[HMUZ]\d{2}", code) or obj.get("symbol") not in ("/"+root, code):
-        return None
+    if not quarterly.fullmatch(code):
+        return None, "active symbol unverified"
+    if (key not in (requested, code) or obj.get("symbol") not in (requested, code)
+            or ref.get("product") not in (None, root, requested)):
+        return None, "contract mismatch"
     quarter_month = dict(H=3, M=6, U=9, Z=12)[code[-3]]
     year = 2000 + int(code[-2:])
     receipt_day = received.astimezone(ET).date()
     months = (year - receipt_day.year) * 12 + quarter_month - receipt_day.month
     if not 0 <= months <= 12:
-        return None
-    multiplier = numeric(ref.get("futureMultiplier"))
-    if multiplier is not None and multiplier != MULTIPLIER[root]:
-        return None
+        return None, "delivery month outside range"
+    if ref.get("futureMultiplier") is not None and numeric(ref["futureMultiplier"]) != MULTIPLIER[root]:
+        return None, "multiplier mismatch"
     expiry = time_or_none(ref.get("futureExpirationDate"))
-    if expiry is not None and expiry.date() < received.astimezone(ET).date():
-        return None
+    if ref.get("futureExpirationDate") is not None and (not expiry or expiry.date() < receipt_day):
+        return None, "expired or invalid expiry"
     at, quote_at = time_or_none(q.get("tradeTime")), time_or_none(q.get("quoteTime"))
+    if not at:
+        return None, "trade time missing"
+    if not bounds[0] <= at < bounds[1]:
+        return None, "trade outside cash session"
+    if not timedelta(0) <= received - at <= MAX_GAP:
+        return None, "trade time ahead of receipt" if at > received else "trade older than 12 seconds"
     last, size, total = positive(q.get("lastPrice")), positive(q.get("lastSize")), numeric(q.get("totalVolume"))
-    if (not at or not bounds[0] <= at < bounds[1] or not timedelta(0) <= received - at <= MAX_GAP
-            or not last or not size or total is None or total < size or not size.is_integer() or not total.is_integer()):
-        return None
+    if not last:
+        return None, "last price missing"
+    if not size or not size.is_integer():
+        return None, "last size missing or invalid"
+    if total is None or total < size or not total.is_integer():
+        return None, "total volume missing or invalid"
     bid, ask = positive(q.get("bidPrice")), positive(q.get("askPrice"))
     bid_at = time_or_none(q.get("bidTime")) or quote_at
     ask_at = time_or_none(q.get("askTime")) or quote_at
     return dict(contract=code, last=last, size=size, total=total, at=at, received=received,
-                bid=bid, ask=ask, bid_at=bid_at, ask_at=ask_at)
+                bid=bid, ask=ask, bid_at=bid_at, ask_at=ask_at), None
 
 
 def side(previous, current):
@@ -81,7 +117,7 @@ class SampledFutures:
         self.previous.pop(root, None)
         self.buckets[root] = deque(maxlen=400)
 
-    def observe(self, body, received):
+    def observe(self, body, received, *, issues=None):
         day = received.astimezone(ET).date()
         bounds = rth_bounds(day)
         if self.day != day:
@@ -90,10 +126,14 @@ class SampledFutures:
                 self._reset(root)
                 self.profile[root].update(None)
         if not bounds or not bounds[0] <= received <= bounds[1]:
+            if issues is not None:
+                issues.update(dict.fromkeys(MULTIPLIER, "outside cash session"))
             return {}
         result = {}
         for root in MULTIPLIER:
-            sample = parse_quote(body, root, received, bounds)
+            sample, issue = _checked_quote(body, root, received, bounds)
+            if issue and issues is not None:
+                issues[root] = issue
             bars = self.profile[root].update(sample)
             if not sample:
                 self._reset(root)

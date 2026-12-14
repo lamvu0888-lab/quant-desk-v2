@@ -1,5 +1,6 @@
 """SPX paper profile proxy. Only observed within-minute volume increments count."""
 from collections import deque
+from typing import NamedTuple
 from datetime import timedelta
 import re
 
@@ -9,7 +10,16 @@ from terminal_data import time_or_none
 from v3_provenance import simulated_feed
 
 LABEL = "Schwab sampled ES/MES"
+LIVE = "Schwab Level One ES/MES"
+BARS = "Schwab streamed ES/MES bars"
 MIN_BARS = 10
+
+
+class Window(NamedTuple):
+    contract: str | None = None
+    rows: tuple = ()
+    source: str = LABEL
+    status: str = ""
 
 
 class ProfileSampler:
@@ -51,7 +61,7 @@ class ProfileSampler:
         return valid[::-1]
 
 
-def sample_window(ctx):
+def _rest_window(ctx):
     """Read the same cached snapshot as CVD, independently of classified trade size."""
     store = getattr(ctx, "schwab_store", None)
     if getattr(getattr(store, "client", None), "supports_futures_proxy", False) is not True:
@@ -63,11 +73,26 @@ def sample_window(ctx):
     now = ctx.now
     end = now.replace(second=0, microsecond=0)
     opened, closed = rth_bounds(ctx.session)
+    if feed and feed.error:
+        state = getattr(feed.error,"status",None)
+        reason = state if state in ("AUTH REQUIRED","COOLDOWN","ACCESS DENIED","UNAVAILABLE","BUSY") else "feed error"
+        return None, [], "Schwab REST " + reason
+    if feed and feed.snapshot and not feed.obj and feed.snapshot.meta.get("futures_issues"):
+        issues = feed.snapshot.meta["futures_issues"]
+        return None, [], "Schwab REST " + ", ".join(f"{k} {issues[k]}" for k in ("ES","MES") if k in issues)
     if (not feed or feed.error or not feed.snapshot or simulated_feed(feed)
             or feed.snapshot.meta.get("source") != "Schwab" or feed.snapshot.meta.get("delay_minutes") != 0
             or not opened <= end < closed or not end <= feed.snapshot.received_at <= now
             or now-feed.snapshot.received_at > MAX_GAP):
-        return None, [], "Waiting for fresh real-time Schwab ES/MES quotes"
+        if not feed or not feed.snapshot:
+            why = "no quote snapshot"
+        elif feed.snapshot.received_at > now:
+            why = "snapshot after scan cutoff"
+        elif feed.snapshot.received_at < end or now-feed.snapshot.received_at > MAX_GAP:
+            why = "stale snapshot"
+        else:
+            why = "unverified real-time data"
+        return None, [], "Schwab REST " + why
     best, contract = [], None
     for root in ("ES", "MES"):
         leg = feed.obj.get(root) or {}
@@ -82,3 +107,14 @@ def sample_window(ctx):
                and b["volume"] > 0 for i,b in enumerate(reversed(rows),1)):
             best, contract = rows, code[1:]
     return contract, best, f"{LABEL} · {len(best)}/{MIN_BARS} consecutive minutes required"
+
+
+def sample_window(ctx):
+    """Prefer the worker's pinned stream. Never splice roots, sessions or sources."""
+    stream = getattr(ctx, "profile_stream", None)
+    if isinstance(stream, Window) and len(stream.rows) >= MIN_BARS:
+        return stream
+    contract, rows, status = _rest_window(ctx)
+    if len(rows) < MIN_BARS and isinstance(stream, Window):
+        status = "Stream · " + stream.status + " | " + status
+    return Window(contract, tuple(rows), LABEL, status)

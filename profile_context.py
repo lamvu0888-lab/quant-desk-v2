@@ -220,9 +220,11 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
     if sampled_start is not None:
         if not current or not developing:
             return _empty(symbol, "Incomplete Schwab sample")
-        coverage = f"{count} consecutive sampled minutes from {opened.astimezone(ET):%H:%M} ET"
+        from schwab_profile import BARS
+        kind = "streamed" if source == BARS else "sampled"
+        coverage = f"{count} consecutive {kind} minutes from {opened.astimezone(ET):%H:%M} ET"
         for profile in (current, developing):
-            profile.update(method="Sampled quote estimate", start=opened.isoformat())
+            profile.update(method=ESTIMATE if source == BARS else "Sampled quote estimate", start=opened.isoformat())
     return dict(available=bool(current or developing or prior), instrument=instrument, basis=basis,
                 basis_at=basis_at.isoformat(), through=end.isoformat(), current=current,
                 prior=prior, developing=developing, migration=migration, coverage=coverage,
@@ -337,11 +339,11 @@ def build(ctx, read, *, chart=False, validated_rows=None):
         if not result["available"]:
             result = candidate
     if getattr(ctx, "schwab_store", None) is not None:
-        from schwab_profile import sample_window, LABEL, MIN_BARS
-        contract, rows, status = sample_window(ctx)
+        from schwab_profile import sample_window, MIN_BARS
+        contract, rows, provider, status = sample_window(ctx)
         if len(rows) >= MIN_BARS:
             sampled = _build(cash, session, asof, symbol, futures_bars=rows, contract=contract,
-                             source=LABEL, sampled_start=rows[0]["time_utc"])
+                             source=provider, sampled_start=rows[0]["time_utc"])
             if sampled["current"]:
                 return sampled
         result["fallback"] = status

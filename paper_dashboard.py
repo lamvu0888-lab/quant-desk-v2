@@ -88,6 +88,22 @@ def _serve_worker(once, stopping):
         _run_active_worker(journal, ledger, assert_lock, once, stopping)
 
 
+def _wait_for_poll(stopping, entry_ready, retry_entry, next_warm):
+    """Wake the single ledger owner on commit and recheck asynchronous prices promptly."""
+    if session_state()["status"] != "OPEN":
+        stopping.wait(15)
+        return
+    now = time.monotonic()
+    deadline = now + (1 if retry_entry else 5)
+    if next_warm > now:
+        deadline = min(deadline, next_warm)
+    # SIGTERM sets only stopping, so bound how long we wait on the other event.
+    while not stopping.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or entry_ready.wait(min(remaining, .25)):
+            return
+
+
 def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     key = config("TRADYTICS_API_KEY")
     app_key, secret = config("WEBULL_APP_KEY"), config("WEBULL_APP_SECRET")
@@ -121,6 +137,9 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     scheduler = scan_pool = scan_task = None
     watchlist = watch_pool = watch_task = None
     next_scan = 0.0
+    next_warm = 0.0
+    next_advice = 0.0
+    entry_ready = Event()
     research = None
     next_research = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
@@ -129,6 +148,12 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         return watchlist is not None and watchlist.allows(symbol, feature)
 
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
+    futures_stream = None
+    if (not once and getattr(getattr(schwab,"client",None),"supports_futures_proxy",False) is True
+            and config("QD_SCHWAB_FUTURES_STREAM","true").lower() in ("1","true","yes")):
+        from schwab_stream import FuturesStream
+        futures_stream = FuturesStream(schwab.client.tokens)
+        schwab.paper_stream = futures_stream
 
     def process_advice():
         if stopping.is_set():
@@ -200,11 +225,15 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                         print(f"Swing & LEAPS cycle: {issue}.", flush=True)
                 next_swing = time.monotonic() + 300
                 swing_task = swing_pool.submit(swing.poll)
+            retry_entry = False
             try:
-                if scan_pool and watchlist.ready():
+                # Clear before polling. Any commit during the poll wakes the next pass.
+                entry_ready.clear()
+                if scan_pool and watchlist.ready() and time.monotonic() >= next_warm:
                     from paper_abc_scheduler import warm_paper_inputs
                     warm_paper_inputs(watchlist, webull, schwab, tradytics, clock())
-                worker.poll(assert_lock)
+                    next_warm = time.monotonic() + 5
+                retry_entry = worker.poll(assert_lock)
                 if stopping.is_set():
                     break
                 now = clock()
@@ -259,18 +288,21 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
                                              review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries,
                                              stopping=stopping,
-                                             target_room_enabled=target_room_enabled)
-            if advisor and (pending is None or pending.done()):
+                                             target_room_enabled=target_room_enabled, entry_ready=entry_ready)
+            if advisor and (pending is None or pending.done()) and time.monotonic() >= next_advice:
                 if pending is not None:
                     try:
                         pending.result()
                     except Exception as exc:
                         print(f"AI queue unavailable ({type(exc).__name__}).", flush=True)
                 pending = reviews.submit(process_advice)
+                next_advice = time.monotonic() + 5
             if once:
                 return
-            stopping.wait(5 if session_state()["status"] == "OPEN" else 15)
+            _wait_for_poll(stopping, entry_ready, retry_entry, next_warm)
     finally:
+        if futures_stream:
+            futures_stream.close()
         if research_pool:
             research_pool.shutdown(wait=True, cancel_futures=True)
         if swing_pool:
@@ -480,6 +512,12 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                    "TP1": t["plan"].get("tp1"), "TP2": t["plan"].get("tp2"),
                                    "Realized $": realized(t), "Unrealized $": unrealized(t, now),
                                    "Details": t["reason"]} for t in rows])
+            if any(t.get("first_fill_check") for t in rows):
+                def check_delay(trade):
+                    checked, reserved = time_or_none(trade.get("first_fill_check")), time_or_none(trade["origin"])
+                    if checked and reserved and checked >= reserved:
+                        return round((checked - reserved).total_seconds(), 3)
+                frame["First fill check (s after reservation)"] = [check_delay(t) for t in rows]
             if compare:
                 frame.insert(0, "Paper strategy", ["ABC paper" if t.get("track") == "Gemini paper" else t.get("track", BASELINE) for t in rows])
             elif not frame.empty and selected_book in PROFILE_BOOKS:

@@ -10,8 +10,9 @@ from market_session import active_session, calendar, rth_bounds
 from v3_challenger import delayed_online, lead_lag, profile, replay_proposal, threshold_search
 import json
 from v3_feedback import claim_stage, finish_stage, release_stage, feedback
-from v3_movement import enabled, HORIZONS, VERSION, active_mode
-from v3_research import archive, benchmark, matured, summary, pricing_errors, event_summary, market_events, training_records, same_model
+from terminal_data import time_or_none
+from v3_movement import enabled, HORIZONS, MINUTE, VERSION, active_mode
+from v3_research import archive, benchmark, matured, summary, pricing_errors, event_summary, market_events, training_records, same_model, scope_rows
 
 
 def paper_results(journal,scope):
@@ -118,7 +119,49 @@ def paper_daily(journal, now, *, permissions=None, schwab=None, webull=None):
     permissions["discord"] = ()
     from paper_learning import run
     run(journal,now,permissions,schwab=schwab,webull=webull)
-    return daily(journal, now, permissions=permissions, paper_review=True)
+    # Cash archives fetched above may be received seconds after the scheduler tick.
+    # Keep stage eligibility on the original clock, including the training holdoff.
+    asof = max(now, datetime.now(timezone.utc)) if schwab or webull else now
+    return daily(journal, now, permissions=permissions, paper_review=True, report_asof=asof)
+
+
+def label_path_coverage(rows, symbol, session, cash_paths):
+    """Count available price paths only. Never generate labels or replace recorded scans."""
+    opened, closed = rth_bounds(session)
+    groups = scope_rows(rows)
+    # Count another provider's presence only to explain gaps. Never use its bars.
+    observed = {}
+    for (ticker, day, source, scope, version, mode), series in groups.items():
+        if (ticker, day) == (symbol, session):
+            observed.setdefault((scope, version, mode), set()).update(series)
+    counts = {h: dict(horizon=h, eligible=0, recorded=0, archive_only=0,
+                      provider_switch_only=0, missing_scans=0) for h in HORIZONS}
+    for (ticker, day, source, scope, version, mode), series in groups.items():
+        if (ticker, day) != (symbol, session):
+            continue
+        path = cash_paths.get(source, {})
+        for minute, row in series.items():
+            decision = time_or_none(row["origin"])
+            if not minute or not decision or not opened < minute <= decision < min(minute + MINUTE, closed):
+                continue
+            # Match matured(): exclude the partly observed minute after a late decision.
+            start = minute if decision == minute else minute + MINUTE
+            for h, bucket in counts.items():
+                if start + h*MINUTE > closed:
+                    continue
+                bucket["eligible"] += 1
+                future = [start+i*MINUTE for i in range(1, h+1)]
+                if all(at in series for at in future):
+                    bucket["recorded"] += 1
+                    continue
+                all_sources = observed[scope, version, mode]
+                key = "provider_switch_only" if all(at in all_sources for at in future) else "missing_scans"
+                bucket[key] += 1
+                if all(at in path for at in future):
+                    bucket["archive_only"] += 1
+    return dict(metric="Post-close cash coverage only. Archive-only paths overlap the two gap categories. "
+                       "No additional training examples or paper fills.",
+                providers=sorted(cash_paths), horizons=list(counts.values()))
 
 
 def blockers(rows):
@@ -129,7 +172,7 @@ def blockers(rows):
     return [{"reason": s, "scans": n} for s, n in reasons.most_common(8)]
 
 
-def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
+def daily(journal,now,*,webhook=None,permissions=None,paper_review=False,report_asof=None):
     if permissions is None:
         settings = journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
         permissions = settings[0]["payload"] if settings else {k: DEFAULT_MONITORED for k in ("history","ai","ml","discord")}
@@ -191,8 +234,13 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                         from gemini_strategy import abc_outcomes
                         value[s]["contract_selection"] = end_of_day(journal,s,scope,now)
                         value[s]["abc_outcomes"] = abc_outcomes(journal,s,scope,rows)
+                        from cash_replay import verified_cash_paths
                         from kli_review import session_review
-                        kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()))
+                        paths = verified_cash_paths(journal,s,scope,report_asof or now)
+                        if rows:
+                            value[s]["label_path_coverage"] = label_path_coverage(rows,s,scope,paths)
+                        kli = session_review(journal,s,scope,now,enabled("ML") and s in permissions.get("ml", ()),
+                                             cash_paths=paths)
                         if kli:
                             value[s]["key_level_intelligence"] = kli
                         replay = journal.records(s,"paper_learning_review",scope=scope,limit=1)
@@ -249,7 +297,8 @@ def daily(journal,now,*,webhook=None,permissions=None,paper_review=False):
                             value = {s:replay_rank_proposal(journal,s,scope,proposal) for s in candidates}
                         else:
                             value={s:replay_proposal(matured(training_records(journal,s,scope)),proposal) for s in candidates}
-                journal.insert("v3:"+stage+":"+scope,"DESK","v3_"+stage,scope,now,value)
+                saved_at = report_asof if stage == "report" and report_asof else now
+                journal.insert("v3:"+stage+":"+scope,"DESK","v3_"+stage,scope,saved_at,value)
             except Exception:
                 release_stage(journal,d,stage_key,lease)
                 raise
