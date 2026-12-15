@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from types import SimpleNamespace
 from unittest.mock import Mock
 import sys
@@ -64,14 +65,14 @@ def test_no_journal_read_for_ineligible_view(monkeypatch, kwargs):
 def test_live_never_offers_target_outcome_or_replay_controls(monkeypatch):
     app, api = _screen(monkeypatch, mode="Live")
     assert api.evaluate.call_args.args[1:] == (DAY,246,1)
-    assert not app.toggle and len(app.selectbox) == 1 and len(app.get("plotly_chart")) == 2
+    assert not app.toggle and len(app.selectbox) == 1 and len(charts(app)) == 2
     assert any("Live" in c.value and "13:36 ET" in c.value for c in app.caption)
     assert app.dataframe[1].value.iloc[-1]["Reference"] == "Unavailable"
 
 
 def test_replay_has_interval_date_time_and_opt_in_reveal(monkeypatch):
     app, api = _screen(monkeypatch)
-    assert len(app.get("plotly_chart")) == 2 and not app.toggle[0].value
+    assert len(charts(app)) == 2 and not app.toggle[0].value
     app.toggle[0].set_value(True).run()
     assert any("Replay outcome" in c.value for c in app.caption)
     app.segmented_control(key="cm_interval").set_value("3m").run()
@@ -90,4 +91,4 @@ def test_missing_data_or_no_matches(monkeypatch):
     app, api = _screen(monkeypatch, mode="Unavailable")
     assert app.info[0].value == "No verified candles" and not api.evaluate.called
     app, _ = _screen(monkeypatch, empty=True)
-    assert "No earlier chart" in app.info[0].value and len(app.get("plotly_chart")) == 1
+    assert "No earlier chart" in app.info[0].value and len(charts(app)) == 1

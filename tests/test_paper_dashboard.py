@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -137,7 +138,7 @@ def test_dashboard_starts_and_filters():
     fills=next(table.value for table in app.dataframe if "Fill time (ET)" in table.value)
     assert "at" not in fills
     assert fills["Fill time (ET)"].str.endswith(("EST","EDT")).all()
-    assert app.get("plotly_chart")
+    assert charts(app)
     app.selectbox[0].select("SPX").run()
     assert not app.exception
     assert set(app.dataframe[1].value["Ticker"]) == {"SPX"}

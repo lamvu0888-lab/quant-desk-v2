@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -153,7 +154,7 @@ ctx = SimpleNamespace(ticker="QQQ", scope="All DTE", paused=False, preview=False
 PAGES["Chart Matches"](ctx)
 """, default_timeout=20).run()
     assert not app.exception
-    assert len(app.get("plotly_chart")) == 2
+    assert len(charts(app)) == 2
     assert any("Replay" in item.value and "13:36" in item.value for item in app.caption)
     assert any("Breakout comparison" in e.label for e in app.expander)
     app.toggle[0].set_value(True).run()

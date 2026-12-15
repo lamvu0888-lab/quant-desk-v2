@@ -32,7 +32,7 @@ def sweep_grid(low, high, step=None, anchors=()):
 
 
 def price_figure(spec, grid, spot, target, at, iv, rate, dividend, entry, qty, fee, spread,
-                 *, normalize=False, extra=(), levels=None):
+                 *, normalize=False, extra=(), levels=None, revision=None):
     from v3_views import AXIS_LABELS, PRICE_COLORS, _display_values, _marker_labels, _scenario_layout
 
     if not 0 < iv <= 5 or at > spec.expires:
@@ -67,7 +67,9 @@ def price_figure(spec, grid, spot, target, at, iv, rate, dividend, entry, qty, f
             labels.setdefault(float(level),[]).append(name)
     shapes=[]
     lanes=_marker_labels(fig,shapes,labels,lambda x:(x-grid[0])/(grid[-1]-grid[0]))
-    _scenario_layout(fig,keys,data,normalize,shapes,lanes,f"sweep:{spec.code}:{normalize}:{grid[0]:.4f}:{grid[-1]:.4f}")
+    # Automatic price bounds follow quotes. They must not reset a user-selected view.
+    revision = revision if revision is not None else repr(("sweep",spec.code,normalize,keys,at.astimezone(ET).date()))
+    _scenario_layout(fig,keys,data,normalize,shapes,lanes,revision)
     fig.update_xaxes(title_text="Underlying price ($)", range=[grid[0],grid[-1]], tickformat=",.2f",
                      nticks=4, tickfont_size=10, title_font_size=10, showspikes=True,
                      spikemode="across",spikesnap="cursor",spikethickness=1,spikecolor="#b0bdcc")

@@ -1,4 +1,5 @@
 """Deterministic acceptance fixtures, deliberately separate from market validation."""
+from tests.chart_helpers import charts
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -189,7 +190,7 @@ def test_contract_page_and_risk_limits(monkeypatch):
     assert (MAX_DEBIT, DAILY_STOP) == (10_000, -5_000)
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/"terminal.py"),default_timeout=40).run()
     app.selectbox(key="desk_page").set_value("Contracts").run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and charts(app)
     for ticker in ("SPX","QQQ"):
         app.button(key="watch_"+ticker).click().run()
         assert not app.exception

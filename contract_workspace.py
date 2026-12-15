@@ -15,6 +15,7 @@ from market_session import ET, calendar, rth_bounds, session_state
 from option_quotes import age_text, option_rows, quote_age, quote_status, spread_fraction
 from terminal_data import et_time, first_listed_dte, listed_dtes, numeric, positive, time_or_none
 from terminal_style import kpis, style_chart
+from stable_plot import render_plot
 from v3_movement import enabled
 from v3_provenance import live_record, simulated_feed
 from webull_feed import DEFAULT_WORKSPACE_STRIKES
@@ -374,13 +375,16 @@ def contracts(ctx):
             st.caption(f"Provider-IV fair at quote time {number(calibration.provider_fair,dollar=True)} · "
                        f"underlying and option clocks {calibration.age_gap:.1f}s apart. A quote midpoint is a calibration reference.")
             selected_metrics(spec,row,ask,iv,iv_source,stats)
+    chart_scope = (ctx.ticker,str(ctx.session),spec.code,source,ctx.preview,mode,norm,rth,
+                   tuple(extra),step,qty,shock,use_skew,tuple(path),bounds,
+                   (target,arrival.isoformat()) if mode=="Manual" else None)
     with chart:
         cfg={"displayModeBar":True,"scrollZoom":True}
         st.markdown("**How the contract changes over time**")
         history=chart_history(ctx,spec,row,feed)
         fig=combined(spec,times,prices,remaining,stats,entry,qty,fee,norm,rth,arrival,extra,
                      observed=history,preview=ctx.preview,spread=ask-bid)
-        st.plotly_chart(fig,width="stretch",theme=None,key="opc_combined",config=cfg)
+        render_plot(fig,"opc_combined",scope=chart_scope,config=cfg,alt="Option price and Greeks over time")
         st.caption(f"Solid marks show available {'synthetic preview' if ctx.preview else 'observed'} quotes. "
                    "Dashed curves model the selected path. Now marks the assumed entry; Target marks the possible exit. "
                    + ("Closed sessions are hidden." if rth else "Shading marks hours outside regular underlying trading."))
@@ -396,8 +400,9 @@ def contracts(ctx):
             grid=sweep_grid(low if low is not None else lo,high if high is not None else hi,increment,
                             (spot,target,spec.strike,*levels.values()))
             sweep=price_figure(spec,grid,spot,target,when,sweep_iv,rate,dividend,entry,qty,fee,ask-bid,
-                               normalize=norm,extra=extra,levels=levels)
-            st.plotly_chart(sweep,width="stretch",theme=None,key="opc_price_sweep",config=cfg)
+                               normalize=norm,extra=extra,levels=levels,revision=repr(("sweep",chart_scope,eval_mode)))
+            render_plot(sweep,"opc_price_sweep",scope=(chart_scope,eval_mode),config=cfg,
+                        alt="Option price and Greeks by underlying price")
         except ValueError as exc:
             st.info(str(exc))
     with results:
@@ -529,7 +534,8 @@ def details(ctx,spec,spot,bid,ask,iv,iv_source,entry,qty,fee,rate,dividend,futur
                 key={"Delta":"delta","Gamma":"gamma","Calendar theta":"theta","Vega":"vega"}[measure]
                 pnl_grid=greeks(spec,spots[:,None],remaining[index],np.where(remaining[index]>0,stats["iv"][index]/100,iv+shock/100),rate,dividend)[key]
             grid=go.Figure(go.Heatmap(x=[times[j] for j in index],y=spots,z=pnl_grid,colorscale="RdBu",zmid=0,colorbar_title=measure))
-            st.plotly_chart(style_chart(grid,330,legend=False),width="stretch")
+            render_plot(style_chart(grid,330,legend=False),"opc_greek_heatmap",
+                        scope=(ctx.ticker,str(ctx.session),code,ctx.preview,measure),alt="Option scenario heatmap")
     with st.expander("Same target at different times",key="opc_arrivals",on_change="rerun") as time_panel:
         if time_panel.open:
             alternatives=sorted({ctx.now+timedelta(seconds=(spec.expires-ctx.now).total_seconds()*f) for f in (.1,.5,.9)}|{arrival})
@@ -555,7 +561,9 @@ def details(ctx,spec,spot,bid,ask,iv,iv_source,entry,qty,fee,rate,dividend,futur
                 chart=go.Figure()
                 for points,name,dash in ((forecasts,"Prior target scenario","dash"),(observed,"Observed midpoint","solid")):
                     if points:chart.add_scatter(x=[x for x,y in points],y=[y for x,y in points],name=name,line=dict(dash=dash))
-                if chart.data:st.plotly_chart(style_chart(chart,280),width="stretch")
+                if chart.data:
+                    render_plot(style_chart(chart,280),"opc_observed_history",
+                                scope=(ctx.ticker,str(ctx.session),code),alt="Option forecasts and observed quotes")
                 else:st.caption("No recorded observations for this series.")
     with st.expander("Empirical 5-minute option scenarios", key="v3_mc", on_change="rerun") as mc:
         if mc.open:
@@ -567,6 +575,7 @@ def details(ctx,spec,spot,bid,ask,iv,iv_source,entry,qty,fee,rate,dividend,futur
             return
         skew=sorted((r["strike"],iv_value(r.get("iv"))*100) for r in fresh if iv_value(r.get("iv")) and r.get("strike"))
         if len(skew)>=2:
-            st.plotly_chart(style_chart(go.Figure(go.Scatter(x=[v[0] for v in skew],y=[v[1] for v in skew],mode="lines+markers",name="Provider IV (%)",
-                             hovertemplate="Strike %{x}<br>IV %{y:.2f}%<extra></extra>")),260),width="stretch")
+            render_plot(style_chart(go.Figure(go.Scatter(x=[v[0] for v in skew],y=[v[1] for v in skew],mode="lines+markers",name="Provider IV (%)",
+                             hovertemplate="Strike %{x}<br>IV %{y:.2f}%<extra></extra>")),260),"opc_iv_skew_chart",
+                        scope=(ctx.ticker,str(ctx.session),str(spec.expires),spec.right,ctx.preview),alt="Implied volatility by strike")
         else:st.caption("Insufficient fresh strikes.")
