@@ -291,5 +291,5 @@ def style_chart(fig, height=320, *, hover="x unified", legend=True, revision=Non
 
 
 def plot(fig, key):
-    st.plotly_chart(fig, width="stretch", theme=None, key=key,
-                    config={"displaylogo": False, "displayModeBar": False, "scrollZoom": False})
+    from stable_plot import render_plot
+    render_plot(fig, key, config={"displaylogo": False, "displayModeBar": False, "scrollZoom": False})

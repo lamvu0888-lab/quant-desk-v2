@@ -1,4 +1,5 @@
 """Decision-facing option workspace regressions using a labeled, deterministic preview."""
+from tests.chart_helpers import charts
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -88,7 +89,7 @@ contracts(Desk("SPY", DEMO_AT, DemoStore("SPY"), True, False, 0, True))
         assert any("Quote age 0s · Spread" in c.value and "Ask size Unavailable" in c.value for c in app.caption)
     app.text_input(key="opc_strike_SPY").set_value("99999").run()
     assert any("No verified" in m.value for m in app.info)
-    assert not app.get("plotly_chart")
+    assert not charts(app)
 
 
 def test_all_detail_panels_and_manual_analysis():
@@ -104,7 +105,7 @@ for key in ("opc_comparisons","opc_fullchain","opc_greek_grid","opc_arrivals","v
 contracts(Desk("SPX",DEMO_AT,DemoStore("SPX"),True,False,0,True))
 """,default_timeout=60).run()
     assert not app.exception, [e.message for e in app.exception]
-    assert len(app.get("plotly_chart")) >= 3
+    assert len(charts(app)) >= 3
     assert app.caption and any("local Taylor estimate" in c.value for c in app.caption)
     assert any("Flat underlying" in c.value or "Trade Plan TP1" in c.value or "V3 directional" in c.value for c in app.caption)
     assert app.number_input(key="opc_qty").value==1

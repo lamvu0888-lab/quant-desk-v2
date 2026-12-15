@@ -1475,7 +1475,8 @@ def trade_plan(ctx):
                 st.caption("A qualified setup is not a paper fill. The worker still checks execution and risk.")
         st.caption("Strategy focus updates with current evidence. Strategy details are optional.")
     if profiles:
-        with st.expander(f"Independent paper positions · {len(profiles)} open"):
+        with st.expander("Independent paper positions"):
+            st.caption(f"{len(profiles)} open")
             st.dataframe([{"Profile strategy": p["track"], "Contract": p.get("contract"),
                            "Open qty": p.get("remaining"), "Entry ask": p.get("entry_ask"),
                            "Stop": p.get("current_stop") or (p.get("plan") or {}).get("stop"),

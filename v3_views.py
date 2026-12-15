@@ -11,6 +11,7 @@ from market_session import ET, active_session, calendar, rth_bounds
 from option_quotes import option_rows, quote_status
 from terminal_data import eastern_display, et_time, positive, time_or_none
 from terminal_style import style_chart
+from stable_plot import render_plot
 from v3_options import YEAR, contract_spec, greeks, scenario, timeline
 from v3_provenance import display_only
 from session_diagnostics import public_wait_counts, reason_category
@@ -515,7 +516,8 @@ def combined(spec, times, prices, remaining, stats, entry, qty, cost, normalize,
                 customdata=[(t.astimezone(ET).strftime("%b %d, %Y %H:%M %Z"), v) for t,v in zip(hist_t,actual)],
                 hovertemplate="%{customdata[0]}<br>" + label + " %{customdata[1]:.4g}<extra>" + qualifier + "</extra>",
             )
-    _scenario_layout(fig, keys, data, normalize, shape_list, lanes, f"time:{spec.code}:{normalize}:{session_only}")
+    revision=repr(("time",spec.code,normalize,session_only,keys,times[0].astimezone(ET).date()))
+    _scenario_layout(fig, keys, data, normalize, shape_list, lanes, revision)
     _plot_time_axis(fig, start, times[-1])
     fig.update_xaxes(rangebreaks=[dict(values=[a], dvalue=(b-a).total_seconds()*1000)
                                   for a,b in gaps] if session_only else [],
@@ -613,7 +615,8 @@ def compare_contracts(ctx, dates, exp, side, primary_spec, primary_times, primar
     style_chart(chart, 330)
     chart.update_yaxes(title=AXIS_LABELS[field])
     _plot_time_axis(chart, ctx.now, max(primary_spec.expires, other.expires))
-    st.plotly_chart(chart, width="stretch", theme=None)
+    comparison_scope=(ctx.ticker,str(ctx.session),primary_spec.code,other.code,field,ctx.preview)
+    render_plot(chart,"opc_compare_time",scope=comparison_scope,alt="Contract comparison over time")
     if grid is not None and evaluation and primary_eval_iv is not None and evaluation <= min(primary_spec.expires,other.expires):
         compare=go.Figure()
         iv_shift=0 if evaluation==ctx.now else shift
@@ -624,7 +627,7 @@ def compare_contracts(ctx, dates, exp, side, primary_spec, primary_times, primar
         style_chart(compare,300,hover="x unified")
         compare.update_xaxes(title="Underlying price ($)")
         compare.update_yaxes(title=AXIS_LABELS[field])
-        st.plotly_chart(compare,width="stretch",theme=None,key="opc_compare_sweep")
+        render_plot(compare,"opc_compare_sweep",scope=comparison_scope,alt="Contract comparison by underlying price")
         st.caption(f"Both contracts evaluated at {evaluation.astimezone(ET):%b %d, %Y %H:%M %Z}.")
     elif evaluation and evaluation>min(primary_spec.expires,other.expires):
         st.caption("One contract expires before the common valuation time. Only the time comparison is available.")

@@ -392,6 +392,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         st.subheader(f"{selected_symbol} Paper Trading")
         is_demo = preview
     st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
+    from live_updates import install
+    install()
 
     def read_connection():
         try:
@@ -592,7 +594,11 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     curve = go.Figure(go.Scatter(x=chart["Fill time (ET)"].tolist(), y=chart["Cumulative P/L"].tolist(),
                         hovertemplate="%{x|%b %d %I:%M:%S %p} ET<br>%{y:$.2f}<extra></extra>"))
                     curve.update_layout(xaxis_title="Fill time (ET)", yaxis_title="Cumulative P/L")
-                    st.plotly_chart(curve, width="stretch")
+                    from stable_plot import render_plot
+                    from terminal_style import style_chart
+                    render_plot(style_chart(curve,450),"paper_pnl_history",
+                                scope=(str(active_session(now)),selected_symbol or ticker,selected_book,is_demo),
+                                alt="Cumulative paper trading profit and loss")
                     st.dataframe(shown, hide_index=True, width="stretch")
                     st.download_button("Download exit fills", shown.to_csv(index=False), "paper-exits.csv")
         with gemini:
@@ -818,7 +824,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.download_button("Download worker evidence", json.dumps(evidence, indent=2),
                                        file_name=f"paper-worker-{symbol}.json", mime="application/json",
                                        on_click="ignore")
-    view()
+    with st.container(key="qd_live_paper"):
+        view()
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from datetime import timedelta
 from pathlib import Path
 
@@ -114,7 +115,7 @@ def test_workspace_preview_and_overview(overview_payload):
     app.selectbox(key="desk_page").set_value("Market Warnings").run()
     assert not app.exception and len(app.dataframe)>=1
     app.segmented_control(key="mw_section").set_value("Intraday chart").run()
-    assert not app.exception and app.get("plotly_chart")
+    assert not app.exception and charts(app)
     app.segmented_control(key="mw_section").set_value("Backtest").run()
     assert not app.exception and any("Preview never reads" in m.value for m in app.info)
 

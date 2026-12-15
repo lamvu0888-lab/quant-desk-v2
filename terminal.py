@@ -258,6 +258,8 @@ def symbol_bar(ctx, *, show_scope=True):
 def main():
     st.set_page_config(page_title="Quant Desk | Options Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="auto")
     st.markdown(STYLE, unsafe_allow_html=True)
+    from live_updates import install
+    install()
     local = dotenv_values(ROOT / ".env")
     key = config_value(local, "TRADYTICS_API_KEY")
     auth = config_value(local, "TRADYTICS_AUTH_MODE", "query").lower()
@@ -405,11 +407,13 @@ def main():
                    shared=shared, webull_store=webull, webull_prices=prices, schwab_store=schwab,
                    ai_plans_enabled=plans_enabled(lambda name, default="": config_value(local, name, default)))
         if replay_only:
+            st.session_state["_qd_chart_scope"] = (ctx.ticker, str(ctx.session), ctx.scope, ctx.price_provider, ctx.preview)
             PAGES[page](ctx)
             return
         ctx, _ = route_price(ctx, selected_provider)
-        if ctx.price_fallback:
-            st.caption(f"Using {ctx.price_provider} {ticker} price data. {ctx.price_fallback}")
+        with st.container(key="qd_feed_status"):
+            st.caption(f"Using {ctx.price_provider} {ticker} price data." +
+                       (f" {ctx.price_fallback}" if ctx.price_fallback else ""))
         if expiry_mode == "Listed expiration" and dte is None:
             ctx.expiry_waiting = True
         if expiry_mode == "Nearest listed":
@@ -419,11 +423,13 @@ def main():
             ctx.expiry_waiting = ctx.dte is None
         if page not in ("Overview", "Chart Matches"):
             symbol_bar(ctx, show_scope=page != "Contracts")
+        st.session_state["_qd_chart_scope"] = (ctx.ticker, str(ctx.session), ctx.scope, ctx.price_provider, ctx.preview)
         PAGES[page](ctx)
         if closed_overview and warming != st.session_state.get("flow_warming", False):
             st.rerun(scope="app")
 
-    workspace()
+    with st.container(key="qd_live_workspace"):
+        workspace()
 
 
 if __name__ == "__main__":

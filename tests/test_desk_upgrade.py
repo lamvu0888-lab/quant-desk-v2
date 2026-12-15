@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from datetime import timedelta
 from pathlib import Path
 
@@ -144,12 +145,12 @@ def test_upgrade_preview_pages_expiry_and_exports(monkeypatch, overview_payload)
             assert not app.exception
             assert any("//@version=6" in code.value and "Dark pool" in code.value for code in app.code)
         if page == "Money Map":
-            assert len(app.get("plotly_chart")) == 1
+            assert len(charts(app)) == 1
             app.selectbox(key="map_universe").set_value("Watchlist").run()
-            assert not app.exception and len(app.get("plotly_chart")) == 1
+            assert not app.exception and len(charts(app)) == 1
         if page == "Options Flow":
             app.toggle(key="flow_contract_cvd").set_value(True).run()
-            assert not app.exception and len(app.get("plotly_chart")) >= 3
+            assert not app.exception and len(charts(app)) >= 3
     assert all("History" not in option for option in app.selectbox(key="desk_page").options)
     reopened = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=30)
     reopened.session_state["desk_page"] = "History"

@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 from datetime import timedelta
 
 import numpy as np
@@ -91,4 +92,4 @@ contracts(d)
     assert link['code']==code and not link['pending']
     assert app.number_input(key="opc_target_"+code).value==782.
     assert app.number_input(key="opc_entry_"+code).value==2.45
-    assert len(app.get("plotly_chart"))==2
+    assert len(charts(app))==2

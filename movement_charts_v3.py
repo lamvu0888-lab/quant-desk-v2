@@ -11,6 +11,7 @@ import streamlit as st
 from market_session import ET, rth_bounds
 from terminal_data import chart_buckets, numeric, time_or_none
 from terminal_style import style_chart
+from stable_plot import render_plot
 from v3_provenance import display_only, live_record, live_signal
 
 MINUTE = timedelta(minutes=1)
@@ -303,8 +304,9 @@ def render_movement_charts(ctx, plan, read=None, *, records=None):
     if fig is None:
         st.info(f"Waiting for a complete {minutes}-minute regular-session candle.")
         return
-    st.plotly_chart(fig, width="stretch", theme=None, key="movement_command_history",
-                    config={"displaylogo": False, "scrollZoom": False})
+    render_plot(fig,"movement_command_history",
+                scope=(ctx.ticker,str(ctx.session),ctx.scope,ctx.preview,minutes,detail),
+                config={"displaylogo": False, "scrollZoom": False},alt="Movement signals over price")
     source = "Synthetic preview" if synthetic else str(sig.get("source") or "Source unavailable")
     st.caption(f"{source} · Markers identify observed states and qualified plans at scan time. Dotted levels are conditional 5m and 15m volatility barriers.")
     if ctx.preview and len(scans) > 1:

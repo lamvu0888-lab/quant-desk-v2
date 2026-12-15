@@ -1,4 +1,5 @@
 """Regression coverage for V2.5 decision, execution and observation boundaries."""
+from tests.chart_helpers import charts
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -306,4 +307,4 @@ def test_all_workspace_pages_and_v25_probability_run(monkeypatch, overview_paylo
     app.button(key="watch_SPX").click().run()
     app.selectbox(key="desk_page").set_value("Positioning").run()
     assert not app.exception
-    assert app.get("plotly_chart")
+    assert charts(app)

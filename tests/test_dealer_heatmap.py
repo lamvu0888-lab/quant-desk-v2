@@ -1,3 +1,4 @@
+from tests.chart_helpers import charts
 import json
 from dataclasses import replace
 from datetime import timedelta
@@ -65,7 +66,7 @@ def test_dashboard_heatmap_and_price_markers(monkeypatch, overview_spec, chart_c
         monkeypatch.delenv(name, raising=False)
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "terminal.py"), default_timeout=40).run()
     def chart(key):
-        return json.loads(next(c.proto.spec for c in app.get("plotly_chart") if key in c.proto.id))
+        return json.loads(next(c.proto.spec for c in charts(app) if key in c.proto.id))
     def has_marker():
         return any("Amplifier" in a["text"] or "Brake" in a["text"]
                    for a in overview_spec(app)["layout"]["annotations"])
