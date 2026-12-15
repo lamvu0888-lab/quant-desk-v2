@@ -231,3 +231,76 @@ def test_cold_scan_publishes_specific_screening_reasons_and_native_flow_alignmen
     assert record["kli_reasons"] == ["KLI cash quote exceeds 30 seconds", "Nearest listed option expiration unavailable"]
     assert record["feeds"]["5m"]["confirmation"] == "not_evaluated"
     assert "private-error" not in str(record)
+
+
+
+def _profile_scan(coverage):
+    return {"phase":"evaluated", "source":"Schwab", "scan_grants":["monitor","paper","history"],
+            "refs":{}, "_profile_view":{"instrument":"ESH27", "volume_source":"Schwab streamed ES/MES bars",
+                "coverage":coverage, "basis":65.36, "developing":{"poc":6959.64,"vah":6969.64,"val":6924.64}}}
+
+
+def test_profile_view_survives_later_scan_and_input_is_unchanged(tmp_path):
+    import copy
+    journal = Journal(path=tmp_path / "profiles.sqlite3", dsn="")
+    first = _profile_scan("302 consecutive streamed minutes from 09:31 ET")
+    original = copy.deepcopy(first)
+    save(journal, [("SPX", NOW, first)])
+    later = _profile_scan("No synchronized ES/MES volume")
+    save(journal, [("SPX", NOW+timedelta(minutes=1), later)])
+    events = sorted(journal.records("SPX", "paper_scan_event", scope=str(NOW.date())), key=lambda r:r["origin"])
+    assert len(events)==2
+    assert events[0]["payload"]["profile_view"]==original["_profile_view"]
+    assert events[1]["payload"]["profile_view"]==later["_profile_view"]
+    assert latest(journal,"SPX",NOW+timedelta(minutes=1))[1]["profile_view"]==later["_profile_view"]
+    assert first==original and "_profile_view" not in events[0]["payload"]
+    assert not journal.records("SPX", "candidate")
+
+
+def test_profile_view_cannot_replace_an_existing_immutable_scan(tmp_path):
+    journal = Journal(path=tmp_path / "duplicate.sqlite3", dsn="")
+    first = _profile_scan("10 consecutive streamed minutes")
+    save(journal, [("SPX", NOW, first)])
+    save(journal, [("SPX", NOW, _profile_scan("No synchronized ES/MES volume"))])
+    saved, = journal.records("SPX", "paper_scan_event", scope=str(NOW.date()))
+    assert saved["payload"]["profile_view"]==first["_profile_view"]
+
+
+def test_profile_view_respects_paper_permission_and_stale_watchlist(tmp_path):
+    for n,changes in enumerate(({"scan_grants":["monitor","history"]}, {"phase":"stale_watchlist"})):
+        journal = Journal(path=tmp_path / f"permission-{n}.sqlite3", dsn="")
+        scan = dict(_profile_scan("10 consecutive streamed minutes"), **changes)
+        save(journal, [("SPX", NOW, scan)])
+        assert latest(journal,"SPX",NOW)[1]["profile_view"]==scan["_profile_view"]
+        assert not journal.records("SPX", "paper_scan_event")
+        assert not journal.records("SPX", "candidate")
+
+
+def test_profile_view_and_shadow_remain_separate(tmp_path):
+    journal = Journal(path=tmp_path / "shadow.sqlite3", dsn="")
+    scan = _profile_scan("10 consecutive streamed minutes")
+    scan["_profile_shadow"]={"instrument":"ESH27", "method":"minute-bar approximation"}
+    save(journal, [("SPX", NOW, scan)])
+    saved, = journal.records("SPX", "paper_scan_event", scope=str(NOW.date()))
+    assert saved["payload"]["profile_view"]==scan["_profile_view"]
+    assert saved["payload"]["profile_shadow"]==scan["_profile_shadow"]
+    assert "_profile_shadow" not in saved["payload"]
+
+
+def test_absent_profile_view_is_not_reconstructed(tmp_path):
+    journal = Journal(path=tmp_path / "absent.sqlite3", dsn="")
+    scan = _profile_scan("10 consecutive streamed minutes")
+    del scan["_profile_view"]
+    save(journal, [("SPX", NOW, scan)])
+    saved, = journal.records("SPX", "paper_scan_event", scope=str(NOW.date()))
+    assert "profile_view" not in saved["payload"]
+
+
+def test_older_profile_scan_preserves_both_times_without_replacing_latest(tmp_path):
+    journal = Journal(path=tmp_path / "ordered.sqlite3", dsn="")
+    newer = _profile_scan("10 consecutive streamed minutes")
+    older = _profile_scan("9 consecutive streamed minutes")
+    save(journal, [("SPX", NOW, newer), ("SPX", NOW-timedelta(minutes=1), older)])
+    assert latest(journal,"SPX",NOW)[1]["profile_view"]==newer["_profile_view"]
+    events = sorted(journal.records("SPX", "paper_scan_event", scope=str(NOW.date())), key=lambda r:r["origin"])
+    assert [e["payload"]["profile_view"] for e in events]==[older["_profile_view"],newer["_profile_view"]]

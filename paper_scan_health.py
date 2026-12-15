@@ -463,6 +463,10 @@ def save(journal, rows):
                 ident = f"{EVENT}:{symbol}:{ts}"
                 audit_id = f"{RANK_ATTEMPT}:{symbol}:{ts}"
                 event = {**payload, "rank_attempt_id": audit_id} if attempts else payload
+                # The latest status is overwritten on every scan. Keep the same
+                # live profile snapshot for source and continuity audits later.
+                if view:
+                    event = {**event, "profile_view": view}
                 if shadow and payload.get("phase") == "evaluated":
                     event = {**event, "profile_shadow": shadow}
                 if journal._insert(db, ident, symbol, EVENT, session, at, event) and attempts:
@@ -787,3 +791,4 @@ def render_status(data):
     if abc["gate"]:
         st.caption(f"Latest planning check · {et_time(abc['gate_at'])} · {abc['gate']}")
     st.caption("Plan publication and qualified candidates are not fills. Fill status comes from the matching paper ledger entry.")
+
