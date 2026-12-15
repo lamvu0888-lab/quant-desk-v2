@@ -62,6 +62,9 @@ def test_same_day_all_charts_remain_pinned_after_open(journal):
         assert source in body and "7/7 charts" in body and "101.00" in body and "106.00" in body
         assert "99.00" in body and "Planned hold" in body and "One aligned close" in body
         assert "Support bounce" in body and "Resistance rejection" in body
+        assert body.index("Level by level") < body.index("A · Bullish")
+        assert "Holds or breaks up" in body and "Rejects or breaks down" in body
+        assert "A trigger" in body and "A target" in body and "A invalidation" in body
     tomorrow = demo_app(journal, now+timedelta(days=1))
     assert not tomorrow.get("html") and len(tomorrow.warning) == 3
 
