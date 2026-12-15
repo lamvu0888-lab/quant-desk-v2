@@ -3,12 +3,25 @@
 from datetime import datetime, timedelta
 from math import isfinite
 
+from chart_match_strategy import NAME as CHART_MATCH
+from profile_books import PROFILE_BOOKS
+
 
 ORIGINAL = "Original Strategy"
 KLI = "Key Level Intelligence"
 MOVEMENT = "Movement Intelligence"
 ABC = "ChatGPT A/B/C"
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
+
+
+def split_positions(positions):
+    """Keep independent books out of the primary strategy's management and entry checks."""
+    primary, profiles, breakout = [], [], []
+    for position in positions:
+        track = position.get("track")
+        group = breakout if track == CHART_MATCH else profiles if track in PROFILE_BOOKS else primary
+        group.append(position)
+    return primary, profiles, breakout
 
 
 def _geometry(plan):
@@ -21,6 +34,8 @@ def _geometry(plan):
 
 def choose_focus(original, kli, *, movement_side=0, abc=None, positions=(), available=True):
     """Compare confirmed candidates without treating incompatible scores as rankings."""
+    if positions:
+        positions, _, _ = split_positions(positions)
     if positions:
         position = next((p for p in positions if p.get("exit_qty", 0) >= p.get("remaining", 1)), positions[0])
         exiting = position.get("exit_qty", 0) >= position.get("remaining", 1)

@@ -146,6 +146,7 @@ def _details(current, matches, selected, baseline):
 
 
 def render(ctx, read, decision):
+    selected = st.session_state.pop("cm_from_plan", None)
     if ctx.ticker not in ("SPX", "SPY", "QQQ"):
         st.info("Select SPX, SPY or QQQ to compare chart patterns.")
         return
@@ -160,6 +161,8 @@ def render(ctx, read, decision):
     replay = data["mode"] == "Replay"
     day, minute = data["day"], data["minute"]
     symbol = data["symbol"]
+    if replay and selected and selected[0] == symbol and 30 <= selected[2] <= data["days"].get(selected[1], 0)-15:
+        _, day, minute = selected
     with st.container(horizontal=True, vertical_alignment="bottom"):
         bars = st.segmented_control("Bar interval", ["1m", "3m"], default="1m", key="cm_interval") or "1m"
         interval = 3 if bars == "3m" else 1

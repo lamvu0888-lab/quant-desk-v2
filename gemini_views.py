@@ -202,6 +202,17 @@ def scenario_panel(ctx, plan=None, read=None, *, live=False):
                        f"{et_time(sample['as_of'])} · published {et_time(daily['at'])} · {daily['model']}")
             st.write(f"Version {sample.get('revision',1)} · {sample.get('stage','Daily')} · {sample.get('reason','')}")
             context = daily.get("context") or {}
+            capture = context.get("morning_charts") or {}
+            if sample.get("stage") == "Premarket" and capture:
+                from morning_capture import FEEDS, INTERVALS
+                if (capture.get("symbol") in FEEDS.get(ctx.ticker, ()) and capture.get("session") == sample["session"]
+                        and capture.get("intervals") == list(INTERVALS) and time_or_none(capture.get("captured_at"))):
+                    st.caption(f"TradingView · {capture['symbol']} · 7 charts included · 5m, 10m, 15m, 1h, 2h, 4h, 1D · "
+                               f"last capture {et_time(capture['captured_at'])}. Capture time does not verify the last bar.")
+                    if ctx.ticker == "SPX":
+                        st.caption("Spreadex provides overnight context. All SPX plan levels come from cash data.")
+                else:
+                    st.caption("TradingView · No complete verified chart set used. This plan used the usual data feeds.")
             if context:
                 st.write(f"{context['bias']} · {context['regime']} · {context['risk_factor']}")
             rows = [{"Scenario": name, "Setup": leg["setup"], "Trigger": leg.get("trigger"),

@@ -302,9 +302,9 @@ def test_selected_but_gapped_pair_never_creates_a_paper_candidate(tmp_path, monk
     positions, requested, journal = replay(tmp_path, monkeypatch, symbol, family, "cash_gap")
     health = journal.records(symbol, "paper_scan_health")[0]["payload"]
     assert any(row["candle_state"] == "BAR GAP" for row in health["cash"])
-    assert health["families"] == dict.fromkeys(("original", "early", "kli"), "data not ready")
+    assert health["families"] == dict.fromkeys(("original", "early", "kli", "chart_match"), "data not ready")
     assert not requested and not positions
-    for kind in ("candidate", "early_paper_entry", "kli_paper_entry"):
+    for kind in ("candidate", "early_paper_entry", "kli_paper_entry", "chart_match_entry"):
         assert not journal.records(symbol, kind)
 
 

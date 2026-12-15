@@ -24,6 +24,7 @@ from market_session import ET, active_session, rth_bounds, session_state
 from paper_engine import DAILY_STOP, HEARTBEAT_MAX_AGE, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
 from profile_books import PROFILE_BOOKS
+from chart_match_strategy import NAME as CHART_MATCH, MAX_DEBIT as CHART_DEBIT
 from research_journal import Journal
 from settings import Settings
 from terminal_data import eastern_timestamp, time_or_none
@@ -142,6 +143,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     entry_ready = Event()
     research = None
     next_research = 0.0
+    next_chart_cleanup = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
 
     def fresh_permission(symbol, feature):
@@ -269,6 +271,12 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
             now = clock()
             # Run once at startup to catch recent sessions, then poll only in the
             # scheduled report/feedback window rather than searching all night.
+            if research_pool and time.monotonic() >= next_chart_cleanup:
+                # Scrub only expired extension images. Use the background research
+                # executor, never the paper quote, entry, exit or plan hot paths.
+                from morning_capture import cleanup
+                next_chart_cleanup = time.monotonic() + 300
+                research_pool.submit(cleanup, journal, now)
             review_close = rth_bounds(active_session(now))[1] if research_pool else None
             review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
             if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
@@ -445,45 +453,51 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     meta[name] = json.loads(raw)
             today = str(now.astimezone(ET).date())
             return (rows, reports, now, time_or_none(meta.get("heartbeat")),
-                    meta.get("loss_stop") == today, meta.get("gemini_loss_stop") == today)
+                    meta.get("loss_stop") == today, meta.get("gemini_loss_stop") == today,
+                    meta.get("chart_match_loss_stop") == today)
         finally:
             db.close()
 
-    st.caption(f"Budgeted paper books: ${MAX_DEBIT:,.0f} open premium and entry fees, "
+    st.caption(f"Standard budgeted paper books · ${MAX_DEBIT:,.0f} open premium and entry fees, "
                f"up to two contracts, and a ${abs(DAILY_STOP):,.0f} daily loss halt.")
 
-    st.caption("Standalone SPX, SPY and QQQ strategy tests use one contract per entry with no premium or daily loss cap.")
+    st.caption("Standalone one-contract strategy tests retain their separate rules.")
 
     @st.fragment(run_every=None if paused else 5)
     def view():
         if is_demo:
             trades, reports, now, heartbeat, halted = demo()
-            shadow_halted = False
+            shadow_halted = chart_halted = False
             st.info("Demo data · example fills and P/L")
         else:
             try:
-                trades, reports, now, heartbeat, halted, shadow_halted = live_data()
+                trades, reports, now, heartbeat, halted, shadow_halted, chart_halted = live_data()
             except Exception:
                 st.warning("Waiting for the paper worker and shared journal. Check the setup guide.")
                 return
             if not heartbeat or (now - heartbeat).total_seconds() > HEARTBEAT_MAX_AGE:
                 st.warning("The paper worker has not reported in the last minute.")
         if halted:
-            st.warning("Daily loss halt applies to budgeted paper entries.")
+            st.warning("Daily loss halt applies to the standard budgeted account.")
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
         # Keep the existing timing, ABC and exit comparisons on their original populations.
-        comparison_trades = [t for t in trades if t.get("track") not in PROFILE_BOOKS]
+        comparison_trades = [t for t in trades if t.get("track") not in (*PROFILE_BOOKS, CHART_MATCH)]
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
         show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
         from paper_engine import KLI
-        choices = [BASELINE, EARLY, KLI, *PROFILE_BOOKS] if show_profiles else [BASELINE, KLI]
+        choices = [BASELINE, EARLY, KLI, *PROFILE_BOOKS, CHART_MATCH] if show_profiles else [BASELINE, KLI]
         selected_book = st.radio("Paper strategy", choices, horizontal=True, key="paper_strategy_filter")
         trades = [t for t in trades if t.get("track", BASELINE) == selected_book]
         opened = [t for t in trades if t["state"] == "OPEN"]
         marks = [value for t in opened if (value := unrealized(t, now)) is not None]
         closed = [t for t in trades if t["state"] == "CLOSED"]
-        if selected_book in PROFILE_BOOKS:
+        if selected_book == CHART_MATCH:
+            if chart_halted:
+                st.warning("The separate Chart Match daily loss halt is active.")
+            st.caption(f"Chart Match Breakout · Independent simulation · Up to two contracts and ${CHART_DEBIT:,.0f} "
+                       f"open debit including fees · ${abs(DAILY_STOP):,.0f} daily loss halt · No real orders")
+        if selected_book in (*PROFILE_BOOKS, CHART_MATCH):
             st.caption(f"Independent paper book · all sessions · {sum(bool(t.get('entry_audit')) for t in trades)} reservations · "
                        f"{sum(t['state'] == 'PENDING' for t in trades)} pending · "
                        f"{sum(t['state'] == 'SKIPPED' for t in trades)} skipped · "
@@ -520,7 +534,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 frame["First fill check (s after reservation)"] = [check_delay(t) for t in rows]
             if compare:
                 frame.insert(0, "Paper strategy", ["ABC paper" if t.get("track") == "Gemini paper" else t.get("track", BASELINE) for t in rows])
-            elif not frame.empty and selected_book in PROFILE_BOOKS:
+            elif not frame.empty and selected_book in (*PROFILE_BOOKS, CHART_MATCH):
                 # Preserve the proposed contract even for a pending or rejected entry.
                 selected = [(t["plan"].get("contract_recommendation") or {}).get("selected") or {} for t in rows]
                 frame.rename(columns={"Alert ET": "Reserved ET", "Contract": "Filled contract"}, inplace=True)
@@ -531,7 +545,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 frame["Reserved ET"] = [display_time(t["origin"]) if t.get("entry_audit") else None for t in rows]
                 frame["Reservation ID"] = [t["id"] if t.get("entry_audit") else None for t in rows]
                 frame["Realized $"] = [realized(t) if t["fills"] else None for t in rows]
-                frame.drop(columns=["Scenario", "Plan version", "Emergency limit $"], inplace=True)
+                frame.drop(columns=["Scenario", "Plan version"], inplace=True)
+                if selected_book != CHART_MATCH:
+                    frame.drop(columns=["Emergency limit $"], inplace=True)
             if frame.empty:
                 st.caption("No records yet.")
             else:
@@ -540,7 +556,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
 
         positions, history, learning, gemini = st.tabs(["Open positions", "Trade history", "Daily learning", "ABC paper comparison"])
         with positions:
-            if selected_book in PROFILE_BOOKS and (pending := [t for t in trades if t["state"] == "PENDING"]):
+            if selected_book in (*PROFILE_BOOKS, CHART_MATCH) and (pending := [t for t in trades if t["state"] == "PENDING"]):
                 st.write("Pending reservations")
                 table(pending)
                 st.write("Open positions")

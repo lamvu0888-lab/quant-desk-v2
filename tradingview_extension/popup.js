@@ -73,3 +73,49 @@ el("save").addEventListener("click",async()=>{
     el("status").textContent="Saved. Defaults apply to new chart profiles.";
   }catch{el("status").textContent="Could not save. Reopen the popup and try again.";}
 });
+
+// Keep schedule consent independent of the chart settings form.
+(() => {
+  const toggle=el("morningEnabled"), pair=el("morningPairResult");
+  el("morningId").textContent=chrome.runtime.id;
+  const stamp=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",
+    hour:"numeric",minute:"2-digit"});
+  function display(key,value) {
+    if (key==="morningEnabled") {
+      toggle.checked=value===true;
+      el("morningMode").textContent=toggle.checked?"On":"Off";
+    } else {
+      const label=key==="morningReport" ? "morningState" : "morningTest";
+      el(label).textContent=value?.message ? stamp.format(value.at)+" ET · "+value.message : "";
+    }
+  }
+  const keys=["morningEnabled","morningReport","morningTest"];
+  chrome.storage.local.get(keys).then(items=>{
+    keys.forEach(key=>display(key,items[key]));
+    toggle.disabled=false;
+  }).catch(()=>{pair.textContent="Reopen the popup to check morning settings.";});
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if (area==="local") for (const key of keys) if (key in changes) display(key,changes[key].newValue);
+  });
+  toggle.addEventListener("change",async()=>{
+    const chosen=toggle.checked;
+    toggle.disabled=true;
+    try { await chrome.storage.local.set({morningEnabled:chosen}); }
+    catch { display("morningEnabled",!chosen); pair.textContent="Could not save the morning schedule."; }
+    finally { toggle.disabled=false; }
+  });
+  async function check(button,type) {
+    button.disabled=true;
+    pair.textContent="Checking…";
+    try {
+      const response=await chrome.runtime.sendMessage({type});
+      pair.textContent=type==="QD_MORNING_PAIR"
+        ? (response?.ok ? "Host paired. The exchange calendar controls collection." : response?.message || "Check the host installation.")
+        : (response?.ok ? "Testing charts locally…" : response?.message || "A chart check is already in progress.");
+    } catch { pair.textContent="Check the extension and reopen this popup."; }
+    finally { button.disabled=false; }
+  }
+  el("morningPair").onclick=e=>check(e.currentTarget,"QD_MORNING_PAIR");
+  el("morningDry").onclick=e=>check(e.currentTarget,"QD_MORNING_TEST");
+  el("morningAll").onclick=e=>check(e.currentTarget,"QD_MORNING_TEST_ALL");
+})();

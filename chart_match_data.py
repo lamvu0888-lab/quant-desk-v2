@@ -1,4 +1,4 @@
-"""Read-only, per-browser chart matching. No order or signal producers."""
+"""Read-only chart matching for the browser and the standalone paper scanner. No order or signal producers."""
 from datetime import timedelta
 from hashlib import sha256
 from statistics import fmean, pstdev
@@ -28,7 +28,10 @@ def _history(ctx, live):
     """One archive cache per supported symbol. Never cache live price inputs."""
     key = (_target(ctx.journal), str(ctx.session), live)
     slot = "_cm_history_" + ctx.ticker
-    old = st.session_state.get(slot)
+    state = getattr(ctx, '_chart_cache', None)
+    if state is None:
+        state = st.session_state
+    old = state.get(slot)
     if old and old[0] == key and ctx.now >= old[1] and monotonic() < old[2]:
         return old[3]
     sessions = archived_sessions(ctx.journal, ctx.ticker, ctx.now)
@@ -36,7 +39,7 @@ def _history(ctx, live):
         sessions = {day: row for day, row in sessions.items() if day < str(ctx.session)}
     if sessions:
         ttl = 90 if not live and max(sessions) != str(ctx.session) else 900
-        st.session_state[slot] = (key, ctx.now, monotonic()+ttl, sessions)
+        state[slot] = (key, ctx.now, monotonic()+ttl, sessions)
     return sessions
 
 
@@ -46,7 +49,10 @@ def _signals(ctx, days, scope, minute):
     window = (max(0, start-TOLERANCE), start+15+TOLERANCE)
     key = (_target(ctx.journal), days, scope, window)
     slot = "_cm_signals_" + ctx.ticker
-    old = st.session_state.get(slot)
+    state = getattr(ctx, '_chart_cache', None)
+    if state is None:
+        state = st.session_state
+    old = state.get(slot)
     if old and old[0] == key and ctx.now >= old[1] and monotonic() < old[2]:
         return old[3]
     try:
@@ -57,7 +63,7 @@ def _signals(ctx, days, scope, minute):
         # A context timeout cannot fabricate a reading or suppress price matching.
         result = {}, "Saved context unavailable. Only verified chart features can be compared."
         ttl = 15
-    st.session_state[slot] = (key, ctx.now, monotonic()+ttl, result)
+    state[slot] = (key, ctx.now, monotonic()+ttl, result)
     return result
 
 

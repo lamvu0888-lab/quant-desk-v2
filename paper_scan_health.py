@@ -5,6 +5,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import psycopg
+from chart_match_strategy import NAME as CHART_MATCH
 from market_session import ET
 from profile_books import PROFILE_KINDS
 from paper_plan_history import PRICE_SOURCES, display_plans, historical_plan, observations_at
@@ -151,6 +152,7 @@ REASONS = {
 # Ledger reasons are engine-owned literals. Match exact phrases or the known
 # compound timeout prefix; do not display unrecognized provider messages.
 FILL_REASONS = {
+    "New chart match paper entries are paused", "Another position is open for this chart match and ticker",
     "New profile paper entries are paused", "Another position is open for this profile setup and ticker",
     "Waiting for fresh watchlist permission for this ticker", "Fill window elapsed without fresh watchlist permission",
     "Watchlist permission changed during paper fill verification", "Waiting for the originating ticker and cash price provider",
@@ -172,7 +174,7 @@ FILL_REASONS = {
     "Ranked contract identity, quote or quantity is invalid", "Ranked OCC identity or contract specifications are inconsistent",
 }
 TRACKS = {"original": "Original", "early": "Early 3m", "kli": "Key Level Intelligence"}
-PAPER_TRACKS = {**TRACKS, **PROFILE_KINDS}
+PAPER_TRACKS = {**TRACKS, **PROFILE_KINDS, "chart_match": CHART_MATCH}
 INTENTS = "paper_scan_last_intent"
 DB_ERRORS = (sqlite3.Error, psycopg.Error, OSError, ValueError)
 
@@ -515,7 +517,7 @@ def ledger_evidence(row, symbol, family, queued, now):
         detail = _choice(code, FILL_REASONS)
         result["blocker"] = ("Fill window elapsed" + (f" · {detail}" if detail else "")) if timed else (
             detail or "Paper ledger blocker unclassified")
-    elif state in ("OPEN","CLOSED"):
+    elif state in ("OPEN","CLOSED") or (family == "chart_match" and state == "UNRESOLVED"):
         opened = time_or_none(trade.get("opened"))
         ask = numeric(trade.get("entry_ask"))
         contract = trade.get("contract") or ""
@@ -532,6 +534,15 @@ def ledger_evidence(row, symbol, family, queued, now):
                 result["quantity"] = trade["qty"]
             if trade.get("entry_quote_source") in ("Schwab", "Webull"):
                 result["entry_source"] = trade["entry_quote_source"]
+            if family == "chart_match":
+                # These are the actual simulated fill terms, not the proposed quantity or debit.
+                for key, field in (("cost","entry_debit"), ("risk_limit","risk_limit"),
+                                   ("estimated_risk","estimated_risk")):
+                    value = numeric(trade.get(key))
+                    if value is not None and value > 0:
+                        result[field] = value
+                if state == "UNRESOLVED":
+                    result["blocker"] = "Unresolved paper exit"
         else:
             result["blocker"] = "Fill evidence unverified"
     else:
@@ -593,13 +604,10 @@ def _publication(journal, symbol, now, source):
     return result
 
 
-def worker_status(journal, symbol, now):
-    """Read-only, JSON-safe status. No calls to broker, LLM, or table initialization."""
-    at, payload, recent = latest(journal,symbol,now)
-    p = payload or {}
+def _family_status(journal, symbol, now, at, p, keys):
     refs = p.get("refs") or {}
     families = {}
-    for key in PAPER_TRACKS:
+    for key in keys:
         phase = (p.get("families") or {}).get(key,"not scanned" if not at else "unverified")
         blockers = p.get(key+"_reasons") or []
         if key in PROFILE_KINDS and key not in (p.get("families") or {}):
@@ -611,7 +619,7 @@ def worker_status(journal, symbol, now):
         if phase == "not scanned" or phase == "data not ready" and p.get("phase")=="no_prices":
             if p.get("phase") in WAITING and p["phase"] != "evaluated":
                 blockers = [WAITING[p["phase"]]]
-            elif p.get("original_early_error" if key!="kli" else "kli_error"):
+            elif p.get({"kli":"kli_error", "chart_match":"chart_match_error"}.get(key,"original_early_error")):
                 blockers = ["Strategy evaluation could not finish"]
         record = {"phase":phase, "status":p.get(key), "blockers":blockers, "last_intent":None}
         counts = (p.get("rank_counts") or {}).get(key)
@@ -631,9 +639,28 @@ def worker_status(journal, symbol, now):
                     record["phase"] = fill["phase"]
                     if fill.get("blocker"):
                         record["blockers"] = [fill["blocker"]]
+        if key == "chart_match" and key not in (p.get("families") or {}) and not record["last_intent"]:
+            continue  # A worker scan from before this book existed has no chart evidence.
         if (key not in PROFILE_KINDS or "profile_default" in p or key in (p.get("families") or {})
                 or record["last_intent"] or p.get("profile_evaluation_error")):
             families[key] = record
+    return families
+
+
+def chart_match_status(journal, symbol, now):
+    """Read a single scan, its chart reservation and the linked ledger row only."""
+    at, payload, recent = latest(journal, symbol, now)
+    p = payload or {}
+    return {"at": _stamp(at), "recent": recent, "source": p.get("source"),
+            "chart_match_review": p.get("chart_match_review") or {},
+            "families": _family_status(journal, symbol, now, at, p, ("chart_match",))}
+
+
+def worker_status(journal, symbol, now):
+    """Read-only, JSON-safe status. No calls to broker, LLM, or table initialization."""
+    at, payload, recent = latest(journal,symbol,now)
+    p = payload or {}
+    families = _family_status(journal, symbol, now, at, p, PAPER_TRACKS)
     scan_grants = p.get("scan_grants")
     scan_revision = p.get("scan_watchlist_revision")
     scan_worker = p.get("scan_worker_revision")
