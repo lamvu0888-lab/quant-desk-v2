@@ -10,7 +10,7 @@ import sqlite3
 import psycopg
 
 from adaptive_exits import POLICY
-from chart_match_strategy import NAME as CHART_MATCH, MAX_DEBIT as CHART_DEBIT, entries_enabled as chart_entries_enabled
+from chart_match_strategy import NAME as CHART_MATCH, entries_enabled as chart_entries_enabled
 from cash_pair import CASH_SOURCES, CASH_STATES, error_code, feed_issue
 from contract_sources import clean_broker_record, clean_option_book
 from data_utils import DataError, reported_delay
@@ -23,6 +23,7 @@ from v3_provenance import display_plan
 from market_session import ET, rth_bounds, session_state
 from option_quotes import fresh_option_rows, spread_fraction
 from paper_entry_audit import remember_book, save_entry_events
+from paper_limits import DAILY_STOP, FEE, MAX_DEBIT
 from profile_books import PROFILE_BOOKS, PROFILE_KINDS, profile_entries_enabled, valid_profile_intent
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
 from structural_risk import BUDGETS, discretionary, paper_budget, pivots
@@ -35,8 +36,6 @@ UTC = timezone.utc
 MINUTE = timedelta(minutes=1)
 QUOTE_AGE = 30
 ENTRY_WINDOW = 90
-FEE = 0.65
-MAX_DEBIT = 5000
 KLI = "Key Level Intelligence"
 ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
 # Profiles use the same execution checks, each with a separate paper account.
@@ -44,11 +43,10 @@ INDEPENDENT_BOOKS = (*PROFILE_BOOKS, CHART_MATCH)
 EXECUTION_BOOKS = (*ACTIVE_BOOKS, *INDEPENDENT_BOOKS)
 STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS,
                   "chart_match_entry": CHART_MATCH}
-DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {CHART_MATCH: "chart_match_loss_stop", KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
 EXPERIMENTS = {f"Research {parent} USD {b}": (parent,b) for parent in (BASELINE,EARLY,SHADOW) for b in BUDGETS}
-LOSS_KEYS.update({name: "halt:" + name for name in EXPERIMENTS})
+LOSS_KEYS.update({name: "halt:" + name for name in (*PROFILE_BOOKS, *EXPERIMENTS)})
 HEARTBEAT_MAX_AGE = 60
 
 
@@ -183,10 +181,7 @@ class PaperLedger:
         rows = self.execute(db, f"SELECT key,body FROM qd_paper_meta WHERE key IN ({keys})",
                             *LOSS_KEYS.values()).fetchall()
         days = {key: json.loads(body) for key, body in rows}
-        # The profile books use one lot and strategy exits. No dollar halt to load or persist.
-        flags = {track: days.get(key) == str(day) for track, key in LOSS_KEYS.items()}
-        flags.update(dict.fromkeys(PROFILE_BOOKS, False))
-        return flags
+        return {track: days.get(key) == str(day) for track, key in LOSS_KEYS.items()}
 
     def ingest(self, db):
         activated = self.meta(db, "activated")
@@ -268,7 +263,7 @@ class PaperLedger:
                      stamp(now), row["state"], dump(row), row["id"])
 
 
-def begin_exit_trial(book, db, trade, halted, now):
+def begin_exit_trial(book, db, trade, halted, now, *, risk=None):
     proposal = trade["plan"].get("adaptive_exit")
     if trade.get("track", BASELINE) != BASELINE or trade["state"] != "OPEN" or not proposal:
         return None
@@ -280,6 +275,12 @@ def begin_exit_trial(book, db, trade, halted, now):
             reason = "Adaptive TP1 below minimum reward/risk at fill"
         else:
             plan.update({k: proposal[k] for k in ("tp1", "tp2", "rr", "rr2")})
+    # A longer-running comparison may still own a position after its parent closed.
+    if not reason and risk is not None:
+        capacity, issue = risk.remaining(POLICY, {POLICY: halted})
+        debit, contracts = risk.buying_power(POLICY)
+        if issue or trade["cost"] > debit or trade["qty"] > contracts or trade["estimated_risk"] > capacity:
+            reason = issue or "Adaptive comparison exceeds available paper capacity"
     trial = {**trade, "track": POLICY, "fills": [], "plan": plan}
     if reason:
         # Keep the signal link. A skipped trial has no simulated position.
@@ -550,9 +551,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             or profile and (plan.get("setup") != trade["track"] or not strategy_only
                             or plan["contract_recommendation"].get("mode") != "paper_atm")):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
-    if chart:
-        available_debit = min(available_debit, CHART_DEBIT)
-    if halted and not strategy_only:
+    if halted:
         return skip(trade, "Daily paper loss stop")
     if not valid_plan(plan) or not is_security(symbol):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
@@ -617,7 +616,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     expiry = selected["expiry"]
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
     earliest = max(alert, time_or_none(ranking["origin"]))
-    capacity = abs(DAILY_STOP) if remaining_risk is None else remaining_risk
+    capacity = abs(DAILY_STOP) if remaining_risk is None else min(abs(DAILY_STOP), remaining_risk)
     limit = paper_budget()
     try_alternate = scoped
     fill_terms = None
@@ -654,11 +653,11 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         # Widening since selection reduces the stressed exit bid at this broker.
         extra = max(0., (row["ask"]-row["bid"])-(selected["ask"]-selected["bid"]))
         per = selected["risk_per_contract"] + extra*.75*spec.multiplier
-        if strategy_only:
-            qty = min(1, math.floor(row["ask_size"]), selected["quantity"])
-        else:
-            qty = min(available_contracts, new_fill_quantity(
-                {**selected, "risk_per_contract":per}, row, min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
+        # ATM setups keep their single lot and structural exits. Account limits
+        # apply to every entry, including a second reservation in the same poll.
+        qty = min(1 if strategy_only else 2, available_contracts, new_fill_quantity(
+            {**selected, "risk_per_contract":per, "multiplier":spec.multiplier}, row,
+            capacity if strategy_only else min(capacity, limit), min(available_debit, MAX_DEBIT), FEE))
         if qty < 1:
             trade["reason"] = "Dollar-risk, executable size or debit budget cannot cover a contract"
             remember_book(trade, spec.code, row, earliest, "size_or_capacity")
@@ -829,7 +828,7 @@ def update_trade(trade, ctx, quote, halted):
         return
     price_exit(trade, ctx)
     strategy_only = strategy_only_trade(trade)
-    if halted and not strategy_only and not full_exit_pending(trade):
+    if halted and not full_exit_pending(trade):
         queue_exit(trade, now, "DAILY LOSS STOP")
     if not quote or quote["at"] < time_or_none(trade["opened"]):
         return
@@ -897,7 +896,7 @@ class SessionRisk:
     """Realized P/L today, current bid marks, and uncommitted modeled stop risk for each paper book."""
 
     def __init__(self):
-        books = (*LOSS_KEYS, *PROFILE_BOOKS)
+        books = LOSS_KEYS
         self.pnl = dict.fromkeys(books, 0.)
         self.reserved = dict.fromkeys(books, 0.)
         self.unmarked = set()
@@ -918,15 +917,16 @@ class SessionRisk:
             else:
                 self.pnl[track] += mark
             self.reserved[track] += open_risk(row, FEE)
+        self.pnl[track] = round(self.pnl[track], 2)
 
     def buying_power(self, track):
         books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
-        available = (CHART_DEBIT if track == CHART_MATCH else MAX_DEBIT) - sum(self.debit[t] for t in books)
+        available = MAX_DEBIT - sum(self.debit[t] for t in books)
         return max(0., available), max(0, 2 - sum(self.contracts[t] for t in books))
 
     def remaining(self, track, halted):
         books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
-        combined = sum(self.pnl[t] for t in books)
+        combined = round(sum(self.pnl[t] for t in books), 2)
         if any(halted[t] for t in books) or combined <= DAILY_STOP or self.pnl[track] <= DAILY_STOP:
             return 0., "Daily paper loss stop"
         if self.unmarked.intersection(books):
@@ -940,7 +940,7 @@ class SessionRisk:
 
 
 def halt_account_if_needed(book, db, pnl, halted, day):
-    if sum(pnl[name] for name in ACTIVE_BOOKS) <= DAILY_STOP:
+    if round(sum(pnl[name] for name in ACTIVE_BOOKS), 2) <= DAILY_STOP:
         for name in ACTIVE_BOOKS:
             if not halted[name]:
                 halted[name] = True
@@ -958,9 +958,10 @@ def ledger_risk(book, db, now):
     return totals
 
 
-def ranking_capacity(journal, now, track, *, strategy_only=False):
+def ranking_capacity(journal, now, track):
+    """Read remaining daily risk and (debit, contracts) from one account snapshot."""
     if not journal:
-        return None, "Paper risk ledger unavailable"
+        return None, "Paper risk ledger unavailable", None
     book = PaperLedger(journal)
     try:
         with journal.connection() as db:
@@ -970,16 +971,15 @@ def ranking_capacity(journal, now, track, *, strategy_only=False):
             day = str(now.astimezone(ET).date())
             halted = book.loss_halts(db, day)
             # A recorded daily halt survives disconnections and worker restarts.
-            if not strategy_only and (halted[track] or (track in (EARLY, KLI) and halted[BASELINE])):
-                return 0., "Daily paper loss stop"
+            if halted[track] or (track in ACTIVE_BOOKS and any(halted[t] for t in ACTIVE_BOOKS)):
+                return 0., "Daily paper loss stop", (0., 0)
             if not heartbeat or not 0 <= (now - heartbeat).total_seconds() <= HEARTBEAT_MAX_AGE:
-                return None, "Waiting for a current paper worker heartbeat"
+                return None, "Waiting for a current paper worker heartbeat", None
             risk = ledger_risk(book, db, now)
-            if strategy_only:
-                return 0., ""  # Verified ledger. No dollar capacity applies to these entries.
-            return risk.remaining(track, halted)
+            capacity, issue = risk.remaining(track, halted)
+            return capacity, issue, risk.buying_power(track)
     except (OSError, sqlite3.Error, psycopg.Error, ValueError, TypeError, KeyError):
-        return None, "Paper risk ledger unreadable"
+        return None, "Paper risk ledger unreadable", None
 
 
 class PaperWorker:
@@ -1129,7 +1129,7 @@ class PaperWorker:
                 else:
                     stop = halted[track] or (track in (EARLY, KLI) and halted[BASELINE])
                     available, issue = risk.remaining(track, halted)
-                    if available is None and trade["plan"].get("rank_contracts") and not strategy_only_trade(trade):
+                    if available is None and trade["plan"].get("rank_contracts"):
                         trade["reason"] = issue
                         if now - time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
                             skip(trade, "Fill window elapsed · " + issue)
@@ -1179,7 +1179,7 @@ class PaperWorker:
                 if trade["state"] == "OPEN":
                     start_hold_trials(book, db, trade)
                     start_budget_trials(book, db, trade, risk, halted, self.get_now())
-                trial = begin_exit_trial(book, db, trade, halted[POLICY] or halted[BASELINE], self.get_now())
+                trial = begin_exit_trial(book, db, trade, halted[POLICY] or halted[BASELINE], self.get_now(), risk=risk)
                 if trial and trial["state"] == "OPEN":
                     risk.include(trial, self.get_now())
                     if pnl[POLICY] <= DAILY_STOP:

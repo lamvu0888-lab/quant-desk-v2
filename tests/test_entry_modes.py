@@ -121,7 +121,7 @@ def test_early_only_worker_never_returns_delivery(tmp_path,monkeypatch):
     monkeypatch.setattr("monitor_engine.model_summary",lambda *a:model)
     from tests.test_ranked_paper_path import ranked
     monkeypatch.setattr("contract_recommendation.recommend", lambda *a, **kw: ranked())
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., ""))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., "", (10_000, 2)))
     p["rank_contracts"] = True
     j=Journal(tmp_path/"journal",dsn="")
     ctx=SimpleNamespace(session=NOW.date(),ticker="SPX",now=NOW, preview=False)

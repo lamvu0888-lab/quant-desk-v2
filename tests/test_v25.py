@@ -248,7 +248,7 @@ def test_worker_transitions_settlement_and_duplicate_suppression(tmp_path, monke
     monkeypatch.setattr("monitor_engine.build_decision", assembled)
     from tests.test_ranked_paper_path import ranked
     monkeypatch.setattr("contract_recommendation.recommend", lambda *a, **kw: ranked())
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., ""))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., "", (10_000, 2)))
     monkeypatch.setattr("monitor_engine.get_hedge", lambda *_: (None, {}))
     monkeypatch.setattr("monitor_engine.model_summary", lambda *_: {
         "version": "test-model", "p_tp1": .55, "baseline_p_tp1": .5, "stress_p_tp1": .46,

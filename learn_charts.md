@@ -330,7 +330,7 @@ Select a completed scan and either Swing or LEAPS. Use the entry decision table 
 
 ### Open positions and trade history
 
-Use the standalone Paper Trading dashboard to review simulated results and broker-quote timestamps. Older share simulations remain labeled as historical. Each independent Swing and LEAPS test book shares a $20,000 debit limit across its open option positions, separate from intraday controls.
+Use the standalone Paper Trading dashboard to review simulated results and broker-quote timestamps. Older share simulations remain labeled as historical. Each independent Swing and LEAPS test book shares a $20,000 open debit limit across both horizons, including entry fees. A $5,000 daily loss halt blocks new entries through the end of the ET session. Existing positions keep their normal exit checks.
 
 ## Market Warnings
 
@@ -375,7 +375,7 @@ WATCH also needs agreement from the last four completed 5m candles. A 1m close s
 
 Only a confirmed live breakout can reserve a simulated call for a long setup or a put for a short setup. The four required checks account for 60 points. Extra shared dates and stronger agreement can add up to 40. This rule score is experimental. It does not estimate the odds of winning.
 
-Open **Paper Trading → Paper strategy → Chart Match Breakout** for reservations, fills, exit reasons and P/L. The independent book requires fresh monitor and paper permissions, a qualified risk-adjusted option, a fresh cash price still beyond the trigger, and a new executable quote with size at or below the ranked ask. It allows up to two open contracts, $3,000 in open debit with entry fees, and a $1,000 daily loss halt across the three tickers. One position per ticker and a 10-minute reservation cooldown apply. A halt cannot guarantee the price of the next available bid.
+Open **Paper Trading → Paper strategy → Chart Match Breakout** for reservations, fills, exit reasons and P/L. The independent book requires fresh monitor and paper permissions, a qualified risk-adjusted option, a fresh cash price still beyond the trigger, and a new executable quote with size at or below the ranked ask. It allows up to two open contracts, $10,000 in open debit with entry fees, and a $5,000 daily loss halt across the three tickers. One position per ticker and a 10-minute reservation cooldown apply. A halt cannot guarantee the price of the next available bid.
 
 Initial stops include a buffer beyond the opposite side of the setup. Targets start at two and three times the underlying distance from the signal close to the stop. The plan uses a 15-minute holding window, the standard paper exit checks and a verified exit bid. The worker can skip a confirmation for price, liquidity, session, cooldown, or risk reasons. Setting `QD_CHART_MATCH_PAPER_ENTRIES=false` pauses new entries and leaves exit management running.
 

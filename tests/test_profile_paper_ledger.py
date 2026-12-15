@@ -21,7 +21,7 @@ def intent(track):
                           regime="Expanding", confirmed=True, rank_contracts=True), START, 675)
     plan["structural_risk"]["stop"] = plan["stop"]
     rec = plan["contract_recommendation"]
-    rec.update(capacity_track=track, spot=675., daily_capacity_verified=True, strategy_only=True, mode="paper_atm")
+    rec.update(capacity_track=track, spot=675., daily_capacity=5000., daily_capacity_verified=True, strategy_only=True, mode="paper_atm")
     rec["selected"].update(quantity=1, eligible=True, standard=True, multiplier=100, source="Webull", delay_minutes=0,
                            bid_size=1, ask_size=1, received_at=pe.stamp(START))
     return dict(plan=plan, paper_only=True, paper_producer="standalone")

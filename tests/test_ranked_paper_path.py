@@ -94,7 +94,7 @@ def test_post_alert_quote_and_daily_capacity_required(monkeypatch,fault):
 
 
 def test_selected_quote_shared_across_ui_delivery_and_ledger_snapshot(monkeypatch):
-    monkeypatch.setattr(paper_engine, "ranking_capacity", lambda journal, now, track: (400., ""))
+    monkeypatch.setattr(paper_engine, "ranking_capacity", lambda journal, now, track: (400., "", (10_000, 2)))
     for result in (ranked(), {**ranked(),"selected":None,"status":"unavailable","reason":"Spread too wide"}):
         monkeypatch.setattr(contract_recommendation,"recommend",lambda *a,**kw:deepcopy(result))
         plan = finalize_contract(desk(START),dict(PLAN,rank_contracts=True,detected=START.isoformat(),symbol="SPY"),{})
@@ -207,7 +207,7 @@ def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path)
         save(db, {"id":"base-open","track":BASELINE,"state":"OPEN","fills":[],"entry_ask":5.,
                   "remaining":1,"mark_at":START.isoformat(),"mark_bid":4.75,"plan":{}})
     # A legacy open trade without a stressed valuation reserves the remaining debit.
-    expected = 1000 - 80 - 26.30 - 476.30
+    expected = 5000 - 80 - 26.30 - 476.30
     assert ranking_capacity(journal, START, BASELINE)[0] == pytest.approx(expected - 100)
     assert ranking_capacity(journal, START, SHADOW)[0] == 0.
     assert ranking_capacity(journal, START, EARLY)[0] == pytest.approx(expected - 100)
@@ -215,8 +215,8 @@ def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path)
     assert ranking_capacity(journal, START + timedelta(seconds=61), BASELINE)[0] is None
     with journal.connection() as db:
         book.set_meta(db, "loss_stop", str(START.date()))
-    assert ranking_capacity(journal, START, BASELINE) == (0., "Daily paper loss stop")
-    assert ranking_capacity(journal, START, EARLY) == (0., "Daily paper loss stop")
+    assert ranking_capacity(journal, START, BASELINE) == (0., "Daily paper loss stop", (0., 0))
+    assert ranking_capacity(journal, START, EARLY) == (0., "Daily paper loss stop", (0., 0))
 
 
 def test_capacity_propagates_to_sizing_and_withholds_unverified_alerts(monkeypatch):
@@ -224,10 +224,11 @@ def test_capacity_propagates_to_sizing_and_withholds_unverified_alerts(monkeypat
     cap = iter(expected)
     def capacity(journal, now, track):
         amount = next(cap)
-        return amount, "No verified paper loss capacity" if not amount else ""
+        return amount, "No verified paper loss capacity" if not amount else "", (7100., 1)
     monkeypatch.setattr(paper_engine, "ranking_capacity", capacity)
     received = []
-    def recommend(ctx, plan, read, *, mode, remaining_loss):
+    def recommend(ctx, plan, read, *, mode, remaining_loss, buying_power):
+        assert buying_power == (7100., 1)
         received.append(remaining_loss)
         result = ranked()
         if remaining_loss == 100.:

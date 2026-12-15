@@ -89,7 +89,9 @@ def test_live_breakout_is_independent_and_deduplicated(tmp_path,monkeypatch,symb
     assert plan["score"]==80 and plan["stop"]<plan["invalidation"]<plan["trigger"]<plan["entry"]
     assert cm.valid_chart_intent(symbol,cm.NAME,row["payload"],row["origin"])
     choice = plan["contract_recommendation"]["selected"]
-    for update in (dict(ask=15.,bid=14.99),dict(quantity=3),dict(risk_per_contract=101.),
+    choice.update(ask=49.99, bid=49.98)
+    assert cm.valid_chart_intent(symbol,cm.NAME,row["payload"],row["origin"])
+    for update in (dict(ask=50.,bid=49.99),dict(quantity=3),dict(risk_per_contract=101.),
                    dict(ask_size=1.),dict(eligible=False),dict(expected_net=-1.),dict(delay_minutes=15)):
         old = choice.copy()
         choice.update(update)

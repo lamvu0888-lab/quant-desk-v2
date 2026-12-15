@@ -105,7 +105,7 @@ def test_get_ready_uses_only_fresh_decision_book(inputs, monkeypatch, age, expec
     ctx, expiry = paper_pair(inputs, monkeypatch)
     ctx.paper_atm_selection = True
     ctx.paper_rank_attempts = {}
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *args, **kwargs: (1000., None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *args, **kwargs: (1000., None, (10_000, 2)))
     prior = quote_feed(0, ctx, "call")
     for row in prior.rows:
         row.update(bid_size=5, updated_at=(NOW - timedelta(seconds=age)).isoformat())

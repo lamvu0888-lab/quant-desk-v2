@@ -106,6 +106,14 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   exists, the conservative per-position fallback is $1,000 including the
   entry fee. Recommendations use existing close and conditional morning
   slots and never cause a new call on each poll.
+- A $5,000 daily loss halts new paper entries in the affected rule book for
+  the rest of that ET session, including after a restart. The worker checks
+  realized option losses and net P/L including open positions at fresh bids.
+  Overnight positions use their last verified bid mark from an earlier session
+  as the baseline. A position without an earlier mark uses its original cost.
+  Missing current bids pause new entries. The spread and fees of a new fill
+  must fit inside the remaining daily loss capacity. Exit checks continue.
+  Quotes can move between checks, so losses can exceed the halt threshold.
 - Options exit on executable bids after a completed 15-minute invalidation or
   target, or 10 (Swing)/63 (LEAPS) exchange sessions. The worker checks the
   final candle after the regular or early close and can recover that check

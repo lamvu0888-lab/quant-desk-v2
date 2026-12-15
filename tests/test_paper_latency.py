@@ -120,6 +120,6 @@ def test_all_loss_halts_read_together_and_refreshed_on_next_call(market):
         halted = ledger.loss_halts(db, START.date())
         assert len(statements) == 1
         assert all(halted[track] for track in engine.LOSS_KEYS)
-        assert not any(halted[track] for track in engine.PROFILE_BOOKS)
+        assert all(halted[track] for track in engine.PROFILE_BOOKS)
         ledger.set_meta(db, engine.LOSS_KEYS[engine.BASELINE], "older day")
         assert not ledger.loss_halts(db, START.date())[engine.BASELINE]

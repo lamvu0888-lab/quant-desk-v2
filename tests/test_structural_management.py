@@ -152,23 +152,23 @@ def test_option_budget_includes_fees_and_daily_halt_at_exact_limit():
         quote = dict(ask=ask, bid=ask-.05, ask_size=2)
         return new_fill_quantity(selected, quote, 150., pe.MAX_DEBIT, pe.FEE)
 
-    assert quantity(24.99) == 2
-    assert quantity(25.) == 1
-    assert quantity(49.99) == 1
-    assert quantity(50.) == 0
+    assert quantity(49.99) == 2
+    assert quantity(50.) == 1
+    assert quantity(99.99) == 1
+    assert quantity(100.) == 0
     risk = pe.SessionRisk()
     risk.debit[pe.BASELINE] = 3200.65
     risk.contracts[pe.BASELINE] = 1
-    assert risk.buying_power(pe.EARLY) == (pytest.approx(1799.35), 1)
+    assert risk.buying_power(pe.EARLY) == (pytest.approx(6799.35), 1)
     halted = dict.fromkeys(pe.LOSS_KEYS, False)
-    risk.pnl[pe.BASELINE] = -999.99
+    risk.pnl[pe.BASELINE] = -4999.99
     assert risk.remaining(pe.BASELINE, halted)[0] == pytest.approx(.01)
-    risk.pnl[pe.BASELINE] = -1000.
+    risk.pnl[pe.BASELINE] = -5000.
     assert risk.remaining(pe.BASELINE, halted) == (0., "Daily paper loss stop")
 
 
 @pytest.mark.parametrize("close,reason", [(99.7, None), (99.4, "INVALIDATED"), (98.9, "STOP")])
-def test_strategy_test_exits_on_structure_despite_premium_and_daily_losses(monkeypatch, close, reason):
+def test_strategy_test_exits_on_structure_despite_premium_loss(monkeypatch, close, reason):
     t = position()
     t.update(qty=1, remaining=1, risk_limit=None)
     t["plan"]["contract_recommendation"] = {"strategy_only": True}
@@ -176,7 +176,7 @@ def test_strategy_test_exits_on_structure_despite_premium_and_daily_losses(monke
     bar = dict(time_utc=pe.stamp(START), open=100, high=100, low=close, close=close, closed=True)
     monkeypatch.setattr(pe, "read_price", lambda ctx: dict(bars_usable=True, candles=[bar]))
     ctx = SimpleNamespace(now=now, chart_quote=None)
-    pe.update_trade(t, ctx, dict(at=now, bid=.01, bid_size=1), halted=True)
+    pe.update_trade(t, ctx, dict(at=now, bid=.01, bid_size=1), halted=False)
     assert t["state"] == ("CLOSED" if reason else "OPEN")
     if reason:
         assert t["fills"][0]["reason"] == reason

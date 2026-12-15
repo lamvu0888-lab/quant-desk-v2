@@ -88,3 +88,22 @@ def test_opportunity_cost_includes_skips_and_excludes_unresolved():
     result, = performance_by_profile(pairs, lambda t: t["pnl"])
     assert result["Paired trades"] == 2 and result["Adaptive avg win / avg loss"] == 3
     assert result["Baseline $ / opportunity"] == 10 and result["Adaptive $ / opportunity"] == 3.33
+
+
+@pytest.mark.parametrize("debit,contracts,loss", [(9900., 1, 0.), (300., 2, 0.), (0., 0, -4990.)])
+def test_adaptive_exit_copy_cannot_exceed_its_own_book(tmp_path, debit, contracts, loss):
+    from paper_engine import SessionRisk
+    now = datetime(2026, 11, 23, 17, 5, tzinfo=timezone.utc)
+    journal = Journal(tmp_path / "paper.sqlite3", dsn="")
+    book = PaperLedger(journal)
+    book.start(now)
+    p = plan()
+    p["adaptive_exit"] = propose(p, 2., [])
+    trade = dict(id="copy", session="2026-11-23", origin=stamp(now), symbol="QQQ",
+                 state="OPEN", plan=p, fills=[], spot=100., cost=150.65, estimated_risk=40., qty=1)
+    risk = SessionRisk()
+    risk.debit[POLICY], risk.contracts[POLICY], risk.pnl[POLICY] = debit, contracts, loss
+    with journal.connection() as db:
+        result = begin_exit_trial(book, db, trade, False, now, risk=risk)
+        assert result["state"] == "SKIPPED"
+        assert trade["state"] == "OPEN"
