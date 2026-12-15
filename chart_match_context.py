@@ -125,7 +125,7 @@ def _values(w, dealer, guide, shadow, symbol, scope, opened, closed, at, cutoff)
     return (end-opened)//M, {k:v for k,v in out.items() if v is not None}
 
 
-def _select(journal, where, args, *, legacy=False):
+def _select(journal, where, args, *, legacy=False, source="qd25_observation"):
     """One indexed query. Never transfer option books, signals or the full payload."""
     fields = ("market_warning", "dealer", "gamma_review.regime", "gamma_review.scope",
               "gamma_review.at", "gamma_review.issue", "profile_shadow.symbol",
@@ -141,14 +141,13 @@ def _select(journal, where, args, *, legacy=False):
         flags += tuple("signal."+f for f in flags)
     if journal.dsn:
         # OFFSET prevents the planner from expanding one JSON parse per field.
-        source = "qd25_observation CROSS JOIN LATERAL (SELECT payload::jsonb AS j OFFSET 0) parsed"
+        source += " CROSS JOIN LATERAL (SELECT payload::jsonb AS j OFFSET 0) parsed"
         keys = [f"j#>>'{{{k.replace('.',',')}}}'" for k in fields]
         predicate = "j->>'phase'='evaluated' AND j->>'source'=j#>>'{market_warning,source}'"
         if legacy:
             predicate = "j#>'{signal,preview}'='false'::jsonb"
         predicate += "".join(f" AND COALESCE(j#>>'{{{k.replace('.',',')}}}','false')='false'" for k in flags)
     else:
-        source = "qd25_observation"
         keys = [f"json_extract(payload,'$.{k}')" for k in fields]
         predicate = """json_extract(payload,'$.phase')='evaluated' AND
                        json_extract(payload,'$.source')=json_extract(payload,'$.market_warning.source')"""
@@ -200,21 +199,48 @@ def _legacy(row, symbol, bounds, cutoff):
     return (end-opened)//M, out
 
 
-def saved(journal, symbol, days, cutoff, scope=None):
-    """Return at most one intact observation per minute, never splice different scans."""
+def _scans(journal, symbol, days, ranges, *, legacy=False):
+    kind = "v3_scan" if legacy else "paper_scan_event"
+    limit = 480 * len(days)
+    if ranges is None:
+        slots = ",".join("?" for _ in days)
+        return _select(journal, f"symbol=? AND kind=? AND scope IN ({slots})",
+                       (symbol, kind, *days, limit), legacy=legacy)
+    # One qd25_search index range per day. The subquery barrier keeps costly
+    # JSON parsing outside the individual range scans on both databases.
+    branch = """SELECT id,scope,origin,payload FROM qd25_observation
+                WHERE symbol=? AND kind=? AND scope=? AND origin>=? AND origin<?"""
+    query = " UNION ALL ".join(branch for _ in days)
+    barrier = " OFFSET 0" if journal.dsn else " LIMIT -1 OFFSET 0"
+    params = [v for day in days for v in (symbol, kind, day, *ranges[day])]
+    return _select(journal, "1=1", (*params, limit), legacy=legacy, source=f"({query}{barrier}) scans")
+
+
+def saved(journal, symbol, days, cutoff, scope=None, *, window=None):
+    """One intact scan per completed minute in [first, stop) counted from the open."""
     cutoff = time_or_none(cutoff)
     if not journal or symbol not in SYMBOLS or not cutoff:
         return {}
     valid = {}
+    ranges = {} if window is not None else None
+    if window is not None:
+        first, stop = window
+        first, stop = max(1, first), min(391, stop)
+        if first >= stop:
+            return {}
     for day in sorted(set(days), reverse=True)[:16]:
         bounds = rth_bounds(day)
         if bounds and bounds[0] < cutoff:
+            if ranges is not None:
+                start = bounds[0]+first*M
+                end = min(bounds[1], bounds[0]+stop*M)
+                if start >= end or start > cutoff:
+                    continue
+                ranges[day] = tuple(t.isoformat(timespec="microseconds") for t in (start, end))
             valid[day] = bounds
     if not valid:
         return {}
-    slots = ",".join("?" for _ in valid)
-    rows = _select(journal, f"symbol=? AND kind='paper_scan_event' AND scope IN ({slots})",
-                   (symbol, *valid, 480*len(valid)))
+    rows = _scans(journal, symbol, valid, ranges)
     out = {}
     for row in rows:
         try:
@@ -226,10 +252,8 @@ def saved(journal, symbol, days, cutoff, scope=None):
     # Never mix scan generations within a day or let legacy access affect newer scans.
     missing = [day for day in valid if day not in out]
     if missing and _scope(scope) == "0":
-        slots = ",".join("?" for _ in missing)
         try:
-            rows = _select(journal, f"symbol=? AND kind='v3_scan' AND scope IN ({slots})",
-                           (symbol, *missing, 480*len(missing)), legacy=True)
+            rows = _scans(journal, symbol, missing, ranges, legacy=True)
         except Exception:
             return out
         for row in rows:

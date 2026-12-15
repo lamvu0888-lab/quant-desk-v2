@@ -7,7 +7,7 @@ from time import monotonic
 import streamlit as st
 
 import chart_match_context as context
-from chart_match import HORIZON, match
+from chart_match import HORIZON, TOLERANCE, match
 from market_session import rth_bounds, session_state
 from market_warnings import SYMBOLS
 from profile_context import cash_minutes
@@ -18,33 +18,46 @@ from warning_history import archived_sessions
 MINUTE = timedelta(minutes=1)
 
 
+def _target(journal):
+    # Avoid retaining a connection string in browser session state.
+    value = getattr(journal, "dsn", "") or str(getattr(journal, "path", id(journal)))
+    return sha256(value.encode()).digest()
+
+
 def _history(ctx, live):
-    """Cache only closed sessions, never a quote, live query or selection."""
-    journal = ctx.journal
-    # Journal instances are recycled frequently. Isolate by target without
-    # retaining connection strings in Streamlit state.
-    target = getattr(journal, "dsn", "") or str(getattr(journal, "path", id(journal)))
-    scope = ctx.scope if live else '0 DTE'  # Replay the worker's scope even after today's contracts expire.
-    key = (sha256(target.encode()).digest(), ctx.ticker, scope, str(ctx.session), live)
-    old = st.session_state.get("_cm_history")
+    """One archive cache per supported symbol. Never cache live price inputs."""
+    key = (_target(ctx.journal), str(ctx.session), live)
+    slot = "_cm_history_" + ctx.ticker
+    old = st.session_state.get(slot)
     if old and old[0] == key and ctx.now >= old[1] and monotonic() < old[2]:
         return old[3]
-    sessions = archived_sessions(journal, ctx.ticker, ctx.now)
+    sessions = archived_sessions(ctx.journal, ctx.ticker, ctx.now)
     if live:
         sessions = {day: row for day, row in sessions.items() if day < str(ctx.session)}
-    if not sessions:
-        return {}, {}, ""
-    note = f"Options context · {scope}."
+    if sessions:
+        ttl = 90 if not live and max(sessions) != str(ctx.session) else 900
+        st.session_state[slot] = (key, ctx.now, monotonic()+ttl, sessions)
+    return sessions
+
+
+def _signals(ctx, days, scope, minute):
+    """Fetch only the eligible clock range. Reuse it across 15 nearby closes."""
+    start = minute - minute % 15
+    window = (max(0, start-TOLERANCE), start+15+TOLERANCE)
+    key = (_target(ctx.journal), days, scope, window)
+    slot = "_cm_signals_" + ctx.ticker
+    old = st.session_state.get(slot)
+    if old and old[0] == key and ctx.now >= old[1] and monotonic() < old[2]:
+        return old[3]
     try:
-        signals = context.saved(journal, ctx.ticker, tuple(sessions), ctx.now, scope=scope)
+        signals = context.saved(ctx.journal, ctx.ticker, days, ctx.now, scope=scope, window=window)
+        result = signals, f"Options context · {scope}."
+        ttl = 900 if signals else 90
     except Exception:
-        # Historical option evidence is supplementary. A timeout or an older
-        # journal schema must not turn missing observations into zero readings.
-        signals = {}
-        note = "Saved context unavailable. Only verified chart features can be compared."
-    result = sessions, signals, note
-    ttl = 90 if not signals or (not live and max(sessions) != str(ctx.session)) else 900
-    st.session_state["_cm_history"] = (key, ctx.now, monotonic()+ttl, result)
+        # A context timeout cannot fabricate a reading or suppress price matching.
+        result = {}, "Saved context unavailable. Only verified chart features can be compared."
+        ttl = 15
+    st.session_state[slot] = (key, ctx.now, monotonic()+ttl, result)
     return result
 
 
@@ -77,12 +90,15 @@ def prepare(ctx, read, decision):
         if len(rows) != count:
             return _wait(f"Need continuous {symbol} prices from the open. Verified {len(rows)} of {count} minutes.")
     try:
-        sessions, signals, note = _history(ctx, live)
+        sessions = _history(ctx, live)
     except Exception:
         return _wait("Could not verify the session archive. Check journal access in Data Health.")
     if not sessions:
         return _wait(f"No complete earlier {symbol} sessions are available in the journal.")
-    common = dict(symbol=symbol, sessions=sessions, contexts=signals, note=note,
+    # Expired contracts may have rolled off the live picker. Replay uses the recorded scope.
+    scope = ctx.scope if live else "0 DTE"
+    common = dict(symbol=symbol, sessions=sessions, note="",
+                  load_context=lambda days, minute: _signals(ctx, days, scope, minute),
                   days={d: len(bars) for d, (_, bars, _) in sessions.items()}, reason="")
     if live:
         try:
@@ -115,17 +131,20 @@ def evaluate(data, day, minute, interval):
     replay = data["mode"] == "Replay"
     if replay:
         source, rows, _ = session[day]
-        context_now = data["contexts"].get(day, {}).get(minute, {})
     else:
         day, minute = data["day"], data["minute"]
         source, rows, context_now = data["source"], data["rows"], data["context"]
     cutoff = rth_bounds(day)[0] + minute*MINUTE
     prior = {d: (provider, bars) for d, (provider, bars, received) in session.items()
              if d < day and received <= cutoff}
+    days = (*prior, day) if replay else tuple(prior)
+    signals, note = data["load_context"](days, minute)
+    if replay:
+        context_now = signals.get(day, {}).get(minute, {})
     prefix = rows[:minute]
     result = match(data["symbol"], day, prefix, prior, interval=interval,
-                   context=context_now, contexts=data["contexts"])
-    result.update(source=source, note=data["note"])
+                   context=context_now, contexts=signals)
+    result.update(source=source, note=note+data["note"])
     if not result.get("current"):
         return result
     current = result["current"]
