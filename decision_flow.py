@@ -449,17 +449,18 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     risk_clock = getattr(ctx, "paper_risk_clock", None)
     strategy_only = (getattr(ctx, "paper_atm_selection", False) and track in EXECUTION_BOOKS
                      and ctx.ticker in DEFAULT_MONITORED and not ctx.preview and "gemini" not in plan)
-    capacity, issue = (None, "Preview scenario") if ctx.preview else ranking_capacity(
-        getattr(ctx, "journal", None), risk_clock or ctx.now, track, **({"strategy_only": True} if strategy_only else {}))
+    capacity, issue, buying_power = (None, "Preview scenario", None) if ctx.preview else ranking_capacity(
+        getattr(ctx, "journal", None), risk_clock or ctx.now, track)
     capacity_checked = risk_clock() if risk_clock else ctx.now
     if trace is not None:
         trace.start(capacity_checked)
     if strategy_only:
         mode = "paper_atm"
-    ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, **({"trace": trace} if trace is not None else {}))
-    ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=None if strategy_only else capacity,
+    ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, buying_power=buying_power,
+                        **({"trace": trace} if trace is not None else {}))
+    ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
                    capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())
-    if not strategy_only and capacity == 0 and ranking.get("status") in ("qualified", "developing"):
+    if capacity == 0 and ranking.get("status") in ("qualified", "developing"):
         ranking.update(status="unavailable", selected=None, reason=issue)
     elif ranking.get("status") == "qualified" and capacity is None:
         ranking.update(status="developing", reason=f"{issue}. Position size is provisional.")

@@ -405,7 +405,7 @@ def test_worker_stock_watch_precedes_flow_then_requires_fresh_option(tmp_path, m
         leg.update(rows[0],symbol=symbol,expiry=expiry)
         return result
     monkeypatch.setattr(contract_recommendation,"recommend",qualify)
-    monkeypatch.setattr("paper_engine.ranking_capacity",lambda *a:(1000.,None))
+    monkeypatch.setattr("paper_engine.ranking_capacity",lambda *a:(1000.,None, (10_000, 2)))
     use_flow[0] = inputs["flow_rows"]
     assert worker.run([symbol], now + timedelta(seconds=4), 30)[0] == []
     assert journal.records(symbol, "decision", scope="Webull:3", limit=1)[0]["payload"]["status"] == "WAIT"

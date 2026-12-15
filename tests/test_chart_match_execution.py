@@ -128,8 +128,8 @@ def test_confirm_rank_buy_and_sell_even_if_later_paused(tmp_path,monkeypatch,sym
     assert row["plan"]["direction"]==side
     assert row["contract"][-9]==("C" if side>0 else "P")
     assert row["entry_ask"] == row["plan"]["contract_recommendation"]["selected"]["ask"]
-    assert row["plan"]["score"]>=60 and 1<=row["qty"]<=2 and 0<row["cost"]<=3000
-    assert 0<row["estimated_risk"]<=row["risk_limit"]<=1000
+    assert row["plan"]["score"]>=60 and 1<=row["qty"]<=2 and 0<row["cost"]<=engine.MAX_DEBIT
+    assert 0<row["estimated_risk"]<=row["risk_limit"]<=abs(engine.DAILY_STOP)
     assert row["plan"]["chart_match"]["status"]=="CONFIRMED"
     assert worker_status(journal,symbol,worker.get_now())["families"]["chart_match"]["phase"]=="filled"
     monkeypatch.setenv("QD_CHART_MATCH_PAPER_ENTRIES","false")
@@ -158,8 +158,8 @@ def test_invalid_evidence_cannot_fill(tmp_path,monkeypatch,fault):
 
 def test_separate_debit_and_contract_limits():
     risk = engine.SessionRisk()
-    assert risk.buying_power(strategy.NAME)==(3000,2)
+    assert risk.buying_power(strategy.NAME)==(10_000,2)
     risk.debit[strategy.NAME]=2500
     risk.contracts[strategy.NAME]=1
-    assert risk.buying_power(strategy.NAME)==(500,1)
+    assert risk.buying_power(strategy.NAME)==(7500,1)
     assert risk.buying_power(engine.BASELINE)==(engine.MAX_DEBIT,2)

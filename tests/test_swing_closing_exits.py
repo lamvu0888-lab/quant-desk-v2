@@ -56,6 +56,10 @@ def test_final_close_persists_signal_but_only_next_regular_bid_fills(tmp_path, s
     now[0] = close - timedelta(seconds=1)
     worker.poll()
     assert all("exit_signal_at" not in p for p in worker.book.items("OPEN"))
+    # Both variants use the same regular-session bid for the day's risk mark.
+    assert quotes.call_count == 1
+    assert all(p["risk_mark"]["bid"] == 8.8 for p in worker.book.items("OPEN"))
+    quotes.reset_mock()
     fetch.reset_mock()
     now[0] = close + timedelta(minutes=17)
     worker.poll()

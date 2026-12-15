@@ -21,6 +21,7 @@ def valid_profile_intent(symbol, track, payload, origin):
     from cash_pair import CASH_SOURCES
     from option_quotes import EXECUTION_QUOTE_SECONDS, spread_fraction
     from paper_engine import valid_plan
+    from paper_limits import DAILY_STOP, FEE, MAX_DEBIT
     from ranked_position import approved_series
     from terminal_data import numeric, positive, time_or_none
     from v3_provenance import display_only
@@ -52,6 +53,8 @@ def valid_profile_intent(symbol, track, payload, origin):
                 or spread_fraction(selected) > MAX_RELATIVE_SPREAD):
             return False
         trade = dict(symbol=symbol, plan=plan, origin=origin)
-        return approved_series(trade, at)[1] is None
+        spec, issue = approved_series(trade, at)
+        return bool(not issue and selected["ask"] * spec.multiplier + FEE <= MAX_DEBIT
+                    and selected["risk_per_contract"] <= min(abs(DAILY_STOP), rec["daily_capacity"]))
     except (KeyError, TypeError, AttributeError, ArithmeticError, ValueError):
         return False

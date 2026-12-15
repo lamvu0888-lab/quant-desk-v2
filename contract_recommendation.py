@@ -147,26 +147,25 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     target2_bid = max(0., float(value(spec, plan.get("tp2") or target, remaining, iv, rate, dividend)) - half)
     size = numeric(row.get("ask_size"))
     size_cap = 1 if size is None else max(0,floor(size))
-    if base.get("strategy_only"):
-        qty = min(1, size_cap)
-        if qty < 1:
-            return dict(eligible=False, quantity=0, reason=SIZE_REASONS["ask_size"])
-    else:
-        trade_budget = paper_budget()
-        quantity_caps = dict(ask_size=size_cap, debit_budget=floor(budget/debit),
-                             remaining_daily_risk=floor(remaining_loss/benchmark_loss))
-        cap = min(2, *quantity_caps.values())
+    # All books reserve account capacity. The single-contract strategies
+    # keep their structural stops without the extra per-position dollar cap.
+    standalone = base.get("strategy_only")
+    trade_budget = None if standalone else paper_budget()
+    quantity_caps = dict(ask_size=size_cap, debit_budget=floor(budget/debit),
+                         remaining_daily_risk=floor(remaining_loss/benchmark_loss))
+    cap = min(1 if standalone else 2, base["available_contracts"], *quantity_caps.values())
+    if trade_budget is not None:
         quantity_caps["per_trade_risk"] = floor(trade_budget/benchmark_loss)
-        qty = min(cap, quantity_caps["per_trade_risk"])
-        if qty < 1:
-            blocked = [key for key, limit in quantity_caps.items() if limit < 1]
-            reason = SIZE_REASONS[blocked[0]] if len(blocked) == 1 else MULTIPLE_SIZE_LIMITS
-            limits = dict(ask_size=size, debit_budget=budget, remaining_daily_risk=remaining_loss,
-                          per_trade_risk=trade_budget)
-            rejection = dict(blocked_by=blocked, quantity_caps=quantity_caps, limits=limits,
-                             debit_per_contract=debit, modeled_risk_per_contract=benchmark_loss)
-            return dict(eligible=False, quantity=0, reason=reason, risk_per_contract=benchmark_loss,
-                        fee_per_side=fee, size_rejection=rejection)
+    qty = min(cap, *quantity_caps.values())
+    if qty < 1:
+        blocked = [key for key, limit in quantity_caps.items() if limit < 1]
+        reason = SIZE_REASONS[blocked[0]] if len(blocked) == 1 else MULTIPLE_SIZE_LIMITS
+        limits = dict(ask_size=size, debit_budget=budget, remaining_daily_risk=remaining_loss,
+                      per_trade_risk=trade_budget)
+        rejection = dict(blocked_by=blocked, quantity_caps=quantity_caps, limits=limits,
+                         debit_per_contract=debit, modeled_risk_per_contract=benchmark_loss)
+        return dict(eligible=False, quantity=0, reason=reason, risk_per_contract=benchmark_loss,
+                    fee_per_side=fee, size_rejection=rejection)
     g = greeks(spec, spot, years, iv, rate, dividend)
     delta, gamma, theta, vega = [float(g[key]) for key in ("delta","gamma","theta","vega")]
     if base["mode"] == "paper_atm":
@@ -347,7 +346,7 @@ def _chain_sources(ctx, expiry, right, *, prior_webull=None, observe=None):
     yield other, "Schwab"
 
 
-def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
+def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=None, trace=None):
     """Compare the accessible listings against one as-of, target, stop, hold and common set of price paths.
 
     An unavailable result never chooses a substitute. The paper worker must
@@ -355,15 +354,14 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
     """
     from paper_engine import DAILY_STOP, FEE, MAX_DEBIT
     from settings import Settings
-    debit_limit = MAX_DEBIT
-    if plan.get("strategy_family") == "Chart Match":
-        from chart_match_strategy import MAX_DEBIT as chart_debit
-        debit_limit = min(MAX_DEBIT, chart_debit)
+    debit, slots = buying_power if buying_power is not None else (MAX_DEBIT, 2)
+    debit_limit = min(MAX_DEBIT, debit)
     started = time.monotonic()
     mode = mode or configured_mode()
     result = dict(version=VERSION,origin=ctx.now.isoformat(),expires_at=ctx.now.isoformat(),symbol=ctx.ticker,
                   status="unavailable",reason="",simulated=bool(ctx.preview),mode=mode,selected=None,
-                  alternatives=[],candidates=[],diagnostics={}, daily_capacity_verified=remaining_loss is not None)
+                  alternatives=[],candidates=[],diagnostics={}, daily_capacity_verified=remaining_loss is not None,
+                  available_debit=debit_limit, available_contracts=min(slots, 2))
     if not ctx.preview and (display_plan(plan) or simulated_context(ctx,read)):
         result["simulated"] = True
         return _unavailable(result,"Synthetic decision context excluded.")
@@ -398,7 +396,7 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
                   arrival=arrival.isoformat(),setup=plan.get("setup"),regime=plan.get("regime"),candidates=[])
     if near_money:
         result["strategy_only"] = True
-    if near_money or remaining_loss is None:
+    if remaining_loss is None:
         capacity = abs(DAILY_STOP)
     else:
         capacity = numeric(remaining_loss)
@@ -532,7 +530,7 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
                     continue
                 width = spread_fraction(raw)
                 debit = item["ask"] * spec.multiplier + FEE
-                wide, over_budget = width > MAX_RELATIVE_SPREAD, not near_money and debit > debit_limit
+                wide, over_budget = width > MAX_RELATIVE_SPREAD, debit > debit_limit
                 if wide or over_budget:
                     item["reason"] = "Spread or single-contract debit exceeds the paper limit."
                     if standalone_paper:

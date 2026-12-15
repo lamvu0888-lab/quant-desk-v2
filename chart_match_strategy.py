@@ -10,7 +10,6 @@ from terminal_data import numeric, time_or_none
 
 NAME = "Chart Match Breakout"
 MIN_DAYS = 3
-MAX_DEBIT = 3000
 MINUTE = timedelta(minutes=1)
 
 

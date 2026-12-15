@@ -30,7 +30,7 @@ def test_rejected_and_accepted_broker_books_survive_deduplication(inputs, monkey
         return Feed(Snapshot([row], {"symbol":"SPY", "expiry":exp, "delay_minutes":0}, NOW))
     monkeypatch.setattr(ranking, "contract_chain", lambda *a, **kw:(chain("Webull",.95,1.07),"Webull"))
     ctx.schwab_store = SimpleNamespace(get=lambda *a, **kw:chain("Schwab",1.00,1.02))
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None, (10_000, 2)))
     displayed = dict(source="Webull", contract="SPY261124C00100000", bid=1.10, ask=1.15, ask_size=None,
                      quote_at=(NOW-timedelta(seconds=3)).isoformat(), received_at=NOW.isoformat())
     plan = {**PLAN, "tp1":101.4, "rank_contracts":True, "structural_risk":True, "option_quote":displayed}
@@ -56,7 +56,7 @@ def test_no_listing_or_failed_chain_identified_separately(inputs, monkeypatch):
     ctx.paper_risk_clock = lambda: NOW
     ctx.paper_rank_attempts = {}
     ctx.schwab_store = None
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None, (10_000, 2)))
     plan = {**PLAN, "rank_contracts":True}
     secret = "sensitive broker details"
     monkeypatch.setattr(ranking, "contract_chain", lambda *a, **kw:(Feed(error=FeedError("COOLDOWN", secret)), "Webull"))
@@ -100,7 +100,7 @@ def test_fresh_display_does_not_supply_a_new_market_time_to_stale_ranked_rows(in
     ctx.paper_rank_attempts = {}
     ctx.paper_risk_clock = lambda: NOW
     ctx.schwab_store = None
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000.,None, (10_000, 2)))
     def stale_chain(*args, **kwargs):
         chain, source = get_chain(*args, **kwargs)
         for row in chain.rows:
@@ -132,7 +132,7 @@ def test_private_audit_reconciles_each_actual_router_read(inputs, monkeypatch, s
     listing = Feed(Snapshot([{"symbol":"SPY", "expiry":exp}], {"symbol":"SPY"}, NOW))
     monkeypatch.setattr(ranking, "contract_expirations", lambda _: listing)
     monkeypatch.setattr(ranking, "contract_chain", contract_chain)
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000., None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000., None, (10_000, 2)))
     primary = quote_feed(0, ctx, "call")
     for row in primary.rows:
         row.update(bid_size=7, ask_size=5)
@@ -194,7 +194,7 @@ def test_private_trace_distinguishes_cash_expiry_from_option_expiry(inputs, monk
     ctx.monitor_features = ("monitor", "paper")
     ctx.paper_risk_clock = lambda: NOW + timedelta(seconds=2)
     ctx.chart_quote["at"] = NOW-timedelta(seconds=28)
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000., None))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a:(1000., None, (10_000, 2)))
     final = finalize_contract(ctx, {**PLAN, "rank_contracts":True}, {})
     trace = ctx.paper_rank_attempts[BASELINE].record()
     assert final["missing"][0] == trace["gate"] == ranking.CASH_EXPIRED_DURING_RANK
@@ -259,7 +259,7 @@ def test_premium_hold_records_developing_contract_without_reserving(tmp_path, mo
     assert event["payload"]["rank_attempt_id"] == record["id"]
     trace = record["payload"]["attempts"][BASELINE]
     assert trace["entry_status"] == "GET READY" and trace["status"] == "developing"
-    assert trace["capacity_verified"] and trace["capacity"] is None
+    assert trace["capacity_verified"] and trace["capacity"] == 5000.
     book, = trace["evaluated"]
     assert book["eligible"] and book["quantity"] == 1 and book["risk_per_contract"] > .5
 
@@ -293,7 +293,7 @@ def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, 
 
     def expensive_or_wide(*args, **kwargs):
         feed, label = chain(*args, **kwargs)
-        for row, (bid, ask) in zip(feed.rows, ((1.00, 1.25), (51.00, 51.01), (45.00, 57.00))):
+        for row, (bid, ask) in zip(feed.rows, ((1.00, 1.25), (99.99, 100.00), (80.00, 106.00))):
             row.update(bid=bid, ask=ask)
         return feed, label
 
@@ -307,7 +307,7 @@ def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, 
     for row in result["candidates"]:
         checked = row["price_check"]
         assert checked["debit_per_contract"] == pytest.approx(row["ask"] * 100 + .65)
-        assert checked["spread_limit"] == .20 and checked["debit_budget"] == 5000
+        assert checked["spread_limit"] == .20 and checked["debit_budget"] == 10_000
 
 
 @pytest.mark.parametrize("track,key", [(BASELINE, "original"), (KLI, "kli"), (EARLY, "early")])

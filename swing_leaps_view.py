@@ -10,7 +10,8 @@ import streamlit as st
 
 from data_utils import DataError
 from market_session import ET, calendar, rth_bounds
-from swing_leaps import AI, SCAN, SYMBOL, after_close, scan
+from paper_limits import DAILY_STOP
+from swing_leaps import AI, HALT, MAX_OPEN_OPTION_DEBIT, SCAN, SYMBOL, VARIANTS, after_close, scan
 from tradytics_feed import FeedError
 from terminal_data import eastern_timestamp as eastern_time
 
@@ -223,6 +224,8 @@ def one_symbol(symbol,session,identity,_client):
 
 def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,public_saved=False):
     st.caption("Automatic daily research · separate Swing and LEAPS scores · paper only")
+    st.caption(f"Swing and LEAPS share ${MAX_OPEN_OPTION_DEBIT:,} open debit including entry fees and a "
+               f"${abs(DAILY_STOP):,} daily loss halt per independent rule book.")
     if not (preview or private_live or public_saved):
         st.info("Live research is disabled on this deployment. Use Preview for the sample workspace.")
         return
@@ -326,7 +329,8 @@ def workspace(ticker,preview,paused,store,dsn,path,*,private_live=False,public_s
 
 def paper_view(connect,symbol=None,*,preview=False):
     with st.expander("Swing & LEAPS paper experiments"):
-        st.caption("Separate from intraday. New Swing and LEAPS entries use options only, with post-trigger broker quotes and fees. "
+        st.caption(f"Each rule book shares ${MAX_OPEN_OPTION_DEBIT:,} open debit including entry fees and a ${abs(DAILY_STOP):,} "
+                   "daily loss halt across Swing and LEAPS. A halt blocks new entries for the session. Exit checks continue. "
                    "Historical share simulations remain labeled. No real orders.")
         if preview:
             st.info("Preview: the worker saves simulated tracks when enabled. No demo fills count toward their performance.")
@@ -336,6 +340,15 @@ def paper_view(connect,symbol=None,*,preview=False):
             try:
                 q="SELECT payload FROM qd_swing_paper"
                 records = [json.loads(x) for (x,) in db.execute(q)]
+                arg = "?" if isinstance(db, sqlite3.Connection) else "%s"
+                try:
+                    halted = {json.loads(raw)["variant"] for (raw,) in db.execute(
+                        f"SELECT payload FROM qd25_observation WHERE symbol='DESK' AND kind={arg} AND scope={arg}",
+                        (HALT,str(datetime.now(ET).date())))}
+                except Exception as exc:
+                    if not isinstance(exc, (ValueError, KeyError, sqlite3.Error)) and not type(exc).__module__.startswith("psycopg"):
+                        raise
+                    halted = None
             finally:
                 db.close()
         except Exception as exc:
@@ -343,6 +356,11 @@ def paper_view(connect,symbol=None,*,preview=False):
                 raise
             st.warning("The Swing & LEAPS ledger is unavailable. Entry totals and results are unverified.")
             return
+        if halted is None:
+            st.caption("Today's Swing and LEAPS loss halt status is unavailable.")
+        elif halted:
+            st.warning("Daily loss halt active for " + ", ".join(v for v in VARIANTS if v in halted)
+                       + ". New entries in these books are paused through the ET session.")
         if symbol:
             records = [p for p in records if p["symbol"] == symbol]
         if not records:

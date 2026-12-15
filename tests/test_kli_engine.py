@@ -91,7 +91,7 @@ def test_ranker_uses_kli_geometry_and_native_model_paths(monkeypatch):
     import paper_engine
     from tests.test_contract_recommendation import quote_feed
     ctx,read,base,one=inputs()
-    monkeypatch.setattr(paper_engine,"ranking_capacity",lambda journal,now,track:(1000,None))
+    monkeypatch.setattr(paper_engine,"ranking_capacity",lambda journal,now,track:(1000,None, (10_000, 2)))
     listing = Feed(Snapshot([{"symbol":"SPY","expiry":ctx.expiry}],{"symbol":"SPY"},CLOSE))
     monkeypatch.setattr(ranker,"contract_expirations",lambda c:listing)
     monkeypatch.setattr(ranker,"contract_chain",lambda c,exp,right,**kw:(quote_feed(0,c,right,spot=100.4),"Webull"))
@@ -101,7 +101,7 @@ def test_ranker_uses_kli_geometry_and_native_model_paths(monkeypatch):
     rec=plan["contract_recommendation"]
     assert rec["diagnostics"]["paths"]>0 and rec["candidates"]
     assert rec["target"]==plan["tp1"] and rec["stop"]==plan["stop"]
-    assert paper_engine.MAX_DEBIT == 5000
+    assert paper_engine.MAX_DEBIT == 10_000
     assert all(r.get("cost",0)<=paper_engine.MAX_DEBIT for r in rec["candidates"])
     assert plan["status"]==("ENTER LONG" if rec["selected"] else "GET READY")
 

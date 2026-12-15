@@ -34,7 +34,7 @@ def scenario(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(monitor, "get_hedge", lambda *_: (None, {}))
     monkeypatch.setattr("contract_recommendation.recommend", lambda *a, **kw: ranked())
-    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., ""))
+    monkeypatch.setattr("paper_engine.ranking_capacity", lambda *a: (500., "", (10_000, 2)))
     return ctx, read, plan, journal, book
 
 

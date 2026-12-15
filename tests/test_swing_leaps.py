@@ -237,7 +237,8 @@ def test_option_budget_and_no_share_fallback(tmp_path):
     # Existing open LEAPS debit counts toward the same combined book cap,
     # but does not consume capacity in the independent news-filtered book.
     active=[dict(state="OPEN",mode="LEAPS",variant="Baseline",symbol="SPY",
-                 option_code="SPY280121C00500000",option_entry=190)]
+                 option_code="SPY280121C00500000",option_entry=190,
+                 risk_mark=dict(at=ENTRY.isoformat(),pnl=-10,basis=0))]
     status,fill=w.fill(plan,"Baseline",entry,trigger,ENTRY,ENTRY.date(),active,{})
     assert "$20,000" in status and not fill and not w.book.items("OPEN")
     status,fill=w.fill(plan,"News filtered",entry,trigger,ENTRY,ENTRY.date(),active,{})

@@ -34,7 +34,8 @@ def _scores(study):
 def valid_chart_intent(symbol, track, payload, origin):
     """Check frozen evidence, actual ranked book and costs before ledger admission."""
     from contract_recommendation import MAX_RELATIVE_SPREAD
-    from paper_engine import valid_plan, FEE, DAILY_STOP
+    from paper_engine import valid_plan
+    from paper_limits import DAILY_STOP, FEE, MAX_DEBIT
     from ranked_position import approved_series
     from target_room_ai import FLOOR
     try:
@@ -82,7 +83,7 @@ def valid_chart_intent(symbol, track, payload, origin):
         spec, issue = approved_series(dict(plan=plan, symbol=symbol, origin=origin), at)
         qty = row["quantity"]
         return bool(not issue and type(qty) is int and 1 <= qty <= min(2,row["ask_size"])
-                    and (row["ask"]*spec.multiplier+FEE)*qty <= strategy.MAX_DEBIT
+                    and (row["ask"]*spec.multiplier+FEE)*qty <= MAX_DEBIT
                     and qty*row["risk_per_contract"] <= min(paper_budget(),abs(DAILY_STOP),rec["daily_capacity"]))
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
         return False
@@ -170,7 +171,7 @@ def _observe(journal, ctx, read, payload, clock, still_allowed):
         return finish("setup rejected","Breakout price, score, structural risk or target room unavailable")
     if not still_allowed() or not fresh(clock()):
         return finish("data not ready","Chart Match observation expired")
-    # Use the ordinary dollar-risk ranker. A strategy-only ATM trial skips those limits.
+    # Use the ordinary dollar-risk ranker. The ATM ranker uses a different per-trade sizing rule.
     worker.paper_atm_selection = False
     # Use the same verified history as the chart, even during the first 120 minutes.
     # prepare() has already deduplicated sessions, symbols and completed minutes.

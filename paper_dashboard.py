@@ -15,16 +15,16 @@ import time
 from dotenv import dotenv_values
 
 from adaptive_exits import performance_by_profile
-from gemini_advisor import AdvisorQueue, BASELINE, OpenAIAdvisor, configured_advisor
+from gemini_advisor import AdvisorQueue, BASELINE, SHADOW, OpenAIAdvisor, configured_advisor
 from gemini_views import paper_comparison
 from early_flow import EARLY, STANDARD
 from entry_comparison import paired_entries, summarize
 from instrument_universe import DEFAULT_MONITORED
 from market_session import ET, active_session, rth_bounds, session_state
-from paper_engine import DAILY_STOP, HEARTBEAT_MAX_AGE, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
+from paper_engine import ACTIVE_BOOKS, DAILY_STOP, HEARTBEAT_MAX_AGE, LOSS_KEYS, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
 from profile_books import PROFILE_BOOKS
-from chart_match_strategy import NAME as CHART_MATCH, MAX_DEBIT as CHART_DEBIT
+from chart_match_strategy import NAME as CHART_MATCH
 from research_journal import Journal
 from settings import Settings
 from terminal_data import eastern_timestamp, time_or_none
@@ -452,33 +452,33 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 else:
                     meta[name] = json.loads(raw)
             today = str(now.astimezone(ET).date())
-            return (rows, reports, now, time_or_none(meta.get("heartbeat")),
-                    meta.get("loss_stop") == today, meta.get("gemini_loss_stop") == today,
-                    meta.get("chart_match_loss_stop") == today)
+            halted = {name for name, key in LOSS_KEYS.items() if meta.get(key) == today}
+            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted
         finally:
             db.close()
 
-    st.caption(f"Standard budgeted paper books · ${MAX_DEBIT:,.0f} open premium and entry fees, "
-               f"up to two contracts, and a ${abs(DAILY_STOP):,.0f} daily loss halt.")
-
-    st.caption("Standalone one-contract strategy tests retain their separate rules.")
+    st.caption(f"Intraday paper limits · ${MAX_DEBIT:,.0f} open debit including entry fees · "
+               f"Up to two open contracts · ${abs(DAILY_STOP):,.0f} daily loss halt")
+    st.caption("Original, Early and KLI share these limits. Each profile strategy, Chart Match and "
+               "the A/B/C comparison have separate balances. Single-contract setups still use one lot.")
 
     @st.fragment(run_every=None if paused else 5)
     def view():
         if is_demo:
-            trades, reports, now, heartbeat, halted = demo()
-            shadow_halted = chart_halted = False
+            trades, reports, now, heartbeat, _ = demo()
+            halted = set()
             st.info("Demo data · example fills and P/L")
         else:
             try:
-                trades, reports, now, heartbeat, halted, shadow_halted, chart_halted = live_data()
+                trades, reports, now, heartbeat, halted = live_data()
             except Exception:
                 st.warning("Waiting for the paper worker and shared journal. Check the setup guide.")
                 return
             if not heartbeat or (now - heartbeat).total_seconds() > HEARTBEAT_MAX_AGE:
                 st.warning("The paper worker has not reported in the last minute.")
-        if halted:
-            st.warning("Daily loss halt applies to the standard budgeted account.")
+        if halted.intersection(ACTIVE_BOOKS):
+            st.warning("The daily loss halt is active for the shared Original, Early and KLI account.")
+        shadow_halted = SHADOW in halted
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
         # Keep the existing timing, ABC and exit comparisons on their original populations.
@@ -492,10 +492,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         opened = [t for t in trades if t["state"] == "OPEN"]
         marks = [value for t in opened if (value := unrealized(t, now)) is not None]
         closed = [t for t in trades if t["state"] == "CLOSED"]
+        if selected_book in (*PROFILE_BOOKS, CHART_MATCH) and selected_book in halted:
+            st.warning(f"The daily loss halt is active for {selected_book}.")
         if selected_book == CHART_MATCH:
-            if chart_halted:
-                st.warning("The separate Chart Match daily loss halt is active.")
-            st.caption(f"Chart Match Breakout · Independent simulation · Up to two contracts and ${CHART_DEBIT:,.0f} "
+            st.caption(f"Chart Match Breakout · Independent simulation · Up to two contracts and ${MAX_DEBIT:,.0f} "
                        f"open debit including fees · ${abs(DAILY_STOP):,.0f} daily loss halt · No real orders")
         if selected_book in (*PROFILE_BOOKS, CHART_MATCH):
             st.caption(f"Independent paper book · all sessions · {sum(bool(t.get('entry_audit')) for t in trades)} reservations · "

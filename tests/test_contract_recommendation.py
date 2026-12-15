@@ -332,3 +332,26 @@ def test_paper_near_money_selects_despite_negative_path_expectancy(inputs, monke
     assert new["selected"]["strike"] == selected_strike
     assert new["selected"]["dte"] == min(row["dte"] for row in new["candidates"] if row["eligible"])
     assert new["selected"]["risk_reward"] >= 1.35
+
+
+@pytest.mark.parametrize("budget,capacity,gate", [
+    (1., 5000., "debit_budget"), (10000., .01, "remaining_daily_risk"),
+])
+def test_atm_ranking_uses_remaining_book_limits(inputs, monkeypatch, budget, capacity, gate):
+    ctx, chain = inputs
+    ctx.paper_atm_selection = True
+    ctx.paper_risk_clock = lambda: NOW
+    ctx.monitor_features = ("monitor", "paper")
+
+    def sized_chain(*args, **kwargs):
+        feed, source = chain(*args, **kwargs)
+        for row in feed.rows:
+            row["bid_size"] = 5
+        return feed, source
+
+    monkeypatch.setattr(engine, "contract_chain", sized_chain)
+    plan = {**PLAN, "structural_risk": True, "tp1": 102.}
+    rec = engine.recommend(ctx, plan, {}, "paper_atm", remaining_loss=capacity, buying_power=(budget, 1))
+    assert rec["selected"] is None
+    assert rec["available_contracts"] == 1 and rec["available_debit"] == budget
+    assert any(row["reason"] == engine.SIZE_REASONS[gate] for row in rec["candidates"])
