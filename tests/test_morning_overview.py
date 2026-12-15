@@ -76,6 +76,24 @@ def test_postgres_chart_plan(worker_journals):
     assert plan["capture"]["symbol"] == "SPREADEX:SPX" and plan["source"] == "Schwab"
 
 
+def test_hot_upgrade_reloads_older_cache_without_losing_cards(journal, monkeypatch):
+    draft(journal)
+    legacy = read(journal, DUE)
+    legacy["SPX"].pop("levels")
+    monkeypatch.setattr("morning_overview._read", lambda *args: legacy)
+    upgraded = demo_app(journal, OPEN)
+    assert not upgraded.exception
+    assert "Level by level" in upgraded.get("html")[0].proto.body
+    assert "101.00" in upgraded.get("html")[0].proto.body
+    def offline(*args):
+        raise ConnectionError
+    monkeypatch.setattr("morning_overview.select_morning", offline)
+    offline_app = demo_app(journal, OPEN)
+    assert not offline_app.exception
+    card = offline_app.get("html")[0].proto.body
+    assert "A · Bullish" in card and "101.00" in card and "No verified cash levels" in card
+
+
 def test_later_premarket_revision_cannot_replace_the_first_chart_plan(journal):
     draft(journal)
     with journal.connection() as db:
