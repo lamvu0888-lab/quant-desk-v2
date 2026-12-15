@@ -1927,6 +1927,29 @@ def health_page(ctx):
         st.caption("Schwab and Webull provide cash candles and option quotes. Tradytics provides index references, flow and dealer models.")
 
 
+def chart_matches_page(ctx):
+    from chart_match_view import render
+    from chart_match_data import setup_panel
+    read, context = {}, {}
+    if (ctx.ticker in ("SPX", "SPY", "QQQ") and not ctx.preview and not ctx.paused
+            and session_state(ctx.now)["status"] == "OPEN"):
+        # Do not rank contracts, persist a decision or issue a forecast for this page.
+        opened, _ = rth_bounds(ctx.session)
+        read = read_price(ctx)
+        read["bars_ready"] = ctx.price_provider in ("Webull", "Schwab") and _current_cash_pair(ctx, read)
+        if read["bars_ready"] and ctx.now >= opened + 30*MINUTE:
+            read = read_workspace(ctx, prices=read)
+        if ctx.ticker == "SPX" and read["bars_ready"]:
+            from schwab_futures import fetch_context
+            try:
+                context["futures_cvd"] = fetch_context(ctx, read["minute_close"])
+            except (DataError, FeedError, ValueError, TypeError, KeyError, AttributeError):
+                pass
+    result = render(ctx, read, context)
+    if result and result.get("current"):
+        setup_panel(result)
+
+
 def warnings_page(ctx):
     from warning_view import render
     from decision_flow import build_decision
@@ -1935,7 +1958,7 @@ def warnings_page(ctx):
     render(ctx, read, decision)
 
 
-PAGES = {"Market Warnings": warnings_page, "Contracts": contracts_v3, "Learning": learning_v3, "Overview": overview, "Movement Detector": movement_page, "Options Flow": options_flow, "Money Map": money_map, "Positioning": positioning,
+PAGES = {"Chart Matches": chart_matches_page, "Market Warnings": warnings_page, "Contracts": contracts_v3, "Learning": learning_v3, "Overview": overview, "Movement Detector": movement_page, "Options Flow": options_flow, "Money Map": money_map, "Positioning": positioning,
          "Volatility": volatility_page, "Dark Pool": dark_pool, "Trade Plan": trade_plan, "Signals": signals_page,
          "Forecast": forecast_page, "Scanner": scanner, "TradingView": tradingview_page, "Data Health": health_page}
 

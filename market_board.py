@@ -121,6 +121,10 @@ def apply_chart_change(state, change):
 def _chart_changed():
     change = st.session_state.get("overview_board")
     if isinstance(change,dict) and "action" in change:
+        if (change.get("action") == "chart_matches" and change.get("ticker") in ("SPY", "QQQ", "SPX")
+                and change["ticker"] == st.session_state.get("desk_ticker")):
+            st.session_state["desk_page"] = "Chart Matches"
+            return
         if change.get("action") == "warnings" and change.get("ticker") == st.session_state.get("desk_ticker"):
             st.session_state["desk_page"] = "Market Warnings"
             return

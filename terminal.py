@@ -35,6 +35,7 @@ WEBULL_CHART_PAGES = {"Overview", "Movement Detector"}
 PAGES_LABEL = {
     "Contracts": ("Options Contract Intelligence", "Compare contracts, target timing and premium scenarios.", "◇"),
     "Learning": ("AI Learning Center", "Forward coverage, matured outcomes and research candidates.", "▤"),
+    "Chart Matches": ("Chart matches", "Compare completed price patterns and market conditions across earlier sessions.", "≋"),
     "Market Warnings": ("Market warnings", "Intraday pressure, conditional dates and historical replay.", "◉"),
     "Overview": ("Market overview", "Entry timing, market direction, flow and nearby levels.", "◈"),
     "Movement Detector": ("Movement Intelligence", "Track pressure, ignition and the next Trade Plan check.", "⇥"),
@@ -147,7 +148,7 @@ def open_symbol():
         st.session_state["desk_symbol_error"] = str(exc)
 
 
-PRIMARY_PAGES = ("Overview", "Market Warnings", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
+PRIMARY_PAGES = ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
                  "Forecast", "Swing & LEAPS", "Learning", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
@@ -376,13 +377,13 @@ def main():
     if price_provider == "Schwab" and not schwab:
         st.info("Set SCHWAB_CLIENT_ID and SCHWAB_CLIENT_SECRET privately, then run AUTHORIZE_SCHWAB_SPX.cmd.")
     journal = None
-    if not preview and page in ("Overview", "Market Warnings", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
+    if not preview and page in ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
         journal = journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"), config_value(local, "MONITOR_JOURNAL_DSN"))
 
     fast_quotes = bool(not paused and page in WEBULL_CHART_PAGES and
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
-    fast_open = fast_quotes and session_state(datetime.now(UTC))["status"] == "OPEN"
-    refresh_seconds = (1 if fast_open else 4 if session_state(datetime.now(UTC))["status"] == "OPEN" else 60) if not preview and not paused else None
+    is_open = session_state(datetime.now(UTC))["status"] == "OPEN"
+    refresh_seconds = (1 if fast_quotes and is_open else 4 if is_open else 60) if not preview and not paused else None
     # Briefly drain the opt-in peer queue after close without waiting one
     # minute per batch. The feed store still enforces each endpoint's TTL.
     closed_overview = page == "Overview" and refresh_seconds == 60
@@ -394,14 +395,18 @@ def main():
     def workspace():
         if ticker != st.session_state["desk_ticker"] or page != st.session_state["desk_page"]:
             st.rerun(scope="app")
-        if fast_quotes and fast_open != (session_state(datetime.now(UTC))["status"] == "OPEN"):
+        if (fast_quotes or page == "Chart Matches") and is_open != (session_state(datetime.now(UTC))["status"] == "OPEN"):
             st.rerun()
-        prices = (webull.prices([ticker], paused=paused).get(ticker) if webull and
+        replay_only = page == "Chart Matches" and (preview or paused or not is_open or ticker not in ("QQQ", "SPY", "SPX"))
+        prices = (webull.prices([ticker], paused=paused).get(ticker) if webull and not replay_only and
                   (price_provider == "Webull" or page == "Data Health") else None)
         ctx = Desk(ticker, DEMO_AT if preview else datetime.now(UTC), demo(ticker) if preview else store,
                    preview, paused, dte, bool(key), price_provider, config_error=config_error, journal=journal,
                    shared=shared, webull_store=webull, webull_prices=prices, schwab_store=schwab,
                    ai_plans_enabled=plans_enabled(lambda name, default="": config_value(local, name, default)))
+        if replay_only:
+            PAGES[page](ctx)
+            return
         ctx, _ = route_price(ctx, selected_provider)
         if ctx.price_fallback:
             st.caption(f"Using {ctx.price_provider} {ticker} price data. {ctx.price_fallback}")
@@ -412,7 +417,7 @@ def main():
             listing = contract_expirations(ctx)
             ctx.dte = first_listed_dte(listing, ticker, ctx.session, ctx.now)
             ctx.expiry_waiting = ctx.dte is None
-        if page != "Overview":
+        if page not in ("Overview", "Chart Matches"):
             symbol_bar(ctx, show_scope=page != "Contracts")
         PAGES[page](ctx)
         if closed_overview and warming != st.session_state.get("flow_warming", False):
