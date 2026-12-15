@@ -7,7 +7,7 @@ Open **Paper worker status** in the single Trade Plan view or the standalone Pap
 1. Check a successful authenticated watchlist refresh, effective revision and monitor/paper grants. Compare the file revision with the Git blob for `monitor_data/discord_watchlist.json` on the configured branch. A recent worker heartbeat alone cannot verify a scan. Expired permissions block new entries while protective exits continue.
 2. Check the timestamp of the last completed worker evaluation for each ticker. For a setup or rejection, inspect the selected cash provider, event and receipt times, setup close, Tradytics interval closes and pressure provenance. A current status can report that the ticker has not been scanned. For SPX, check the worker’s Schwab reader and its shared authorized token store. Streamlit secrets and Render worker variables are configured independently. Check the Schwab app keys and the existing `SCHWAB_TOKEN_DSN` or persistent `SCHWAB_TOKEN_PATH` privately if the reader or authorization is unavailable. Token rotation runs separately.
 3. Follow a reserved candidate to the matching paper ledger row and executable contract. Record a wait or rejection if a mandatory check fails. On Dec. 4 the screenshot’s 20/100 score, missing confirmations and 0.83R room would still preclude an Original entry even with an entitled futures footprint. A valid zero-fill session is possible.
-4. Read the current-session A/B/C publication and its timestamp independently. Plan generation retains its per-ticker AI permission and budget. `QD_PAPER_ABC_COMPARISON_ENTRIES` defaults to false. Enabling new standalone comparison entries is a separate approval.
+4. Read the current-session A/B/C publication and its timestamp independently. Check the comparison status separately. Plan generation retains its per-ticker AI permission and budget. `QD_PAPER_ABC_COMPARISON_ENTRIES` defaults to false for new deployments.
 
 ## Paper account limits
 
@@ -21,6 +21,10 @@ The [four volume profile and market structure setups](docs/PROFILE_STRUCTURE.md)
 
 ### Reading option and opening evidence
 
+During regular trading, the worker targets a scan starting 12 seconds after each minute boundary. Feed and ledger work can delay a pass. A late pass does not shift the target time for the rest of the session. The three symbols run in sequence, with no overlapping scanner jobs or catch-up bursts.
+
+Standalone ranking refreshes the first two listed expirations and the selected expiration. It can evaluate other cached dates when the original quote clocks qualify. A modeled rejection on a near-money contract takes priority over stale quotes from other dates. In the session evidence, the best recorded rejected R/R uses after-cost reward and stressed loss. The original historical decisions are unchanged.
+
 Open **Session decisions and volume-profile research** for a ticker and date. Match the immutable `paper_scan_event` to its `paper_rank_attempt` by both IDs and the decision timestamp. GET READY can have a developing contract and still lack a reservation. The ranking table separates ATM and adjacent OTM rejection counts from all venue evaluations. Counts precede deduplication. Missing historical strike groups stay blank. Book detail is bounded, with omitted counts, and cannot establish complete market coverage.
 
 For new standalone reservations, `paper_entry_event` records up to four milestones in the ledger transaction. The worker records the reservation, first post-reservation quote reaching the execution check, first quote passing that check, and opening or rejection. An execution check can pass before a final clock or permission rejection. Filtered or missing books cannot establish a historical fill. The exact ledger row remains authoritative.
@@ -32,6 +36,18 @@ From 09:30 until 10:00 ET, Original and Early diagnostics show which gates remai
 If new scan or execution evidence is inconsistent, roll the existing paper service and the two dashboard builds back to their last verified revision. For a squash merge, revert the repair commit on main. For a two-parent merge, revert its mainline change using `git revert -m 1 <merge-sha>`. Retain the PostgreSQL database, permission rows, open positions, historical fills and existing service settings. The new latest-status rows use the existing observation table. Older releases ignore them. Check protective management of any open paper position and the worker heartbeat after rollback. Leave Discord suspended.
 
 ## Configure the A/B/C comparison
+
+### Standalone paper worker
+
+The standalone setup uses the existing paper worker, shared PostgreSQL journal and AI planning settings. Keep the separate monitor suspended and set both `QD_PAPER_ABC_SCHEDULER=true` and `QD_PAPER_ABC_COMPARISON_ENTRIES=true` on the paper worker. Only SPY, SPX and QQQ with fresh Monitor, Paper and AI grants qualify. Evaluations consume published plans locally, without a new model call per scan or Discord delivery. Set only the comparison flag to false and restart the worker to pause new comparison positions while continuing plan publication and protective exits.
+
+Check the current `paper:watchlist:health` record after startup, even after hours. It reports the running scheduler (`abc_scheduler`), effective entry switch (`abc_comparison_entries`) and authorized symbols (`abc_comparison_symbols`). During market hours, `paper_scan_event.abc_comparison_status` distinguishes a disabled or unauthorized comparison, insufficient data, a wait, an evaluation error, the end of the planning window and a queued candidate. The `gemini_scan` record explains each evaluated decision. Only the paper ledger confirms fills.
+
+After the setup and model checks, the comparison ranks available broker contracts against its own risk capacity. A stale display quote cannot supply the fill. The worker requires a valid ranked contract and fresh, sized, post-reservation quotes and verifies that the scenario is still current. Completed candles that invalidate the setup trigger an exit request. An executable bid is still required to close.
+
+Trend entries require two completed five-minute price bars in the setup direction, even if the plan calls for one premium interval. Range reversals retain their separate follow-through and EMA turn requirements. Trade Plan shows the worker's current paper-entry permission alongside the A/B/C plan. Paper Trading shows the A/B/C reservation, first executable book check, fill or skip, and realized results separately from Original.
+
+### Separate monitor deployment
 
 1. Set the same `MONITOR_JOURNAL_DSN` on the monitor, paper worker and both dashboards. Use the same code revision on both workers. A dedicated read-only dashboard database role needs SELECT access to `qd_gemini_job`, the existing paper and observation tables, and `qdv3_usage` to show research spend.
 2. Set `QD_AI_PLANS=true` and `QD_AI_PROVIDER=openai` on the monitor and paper worker. Put `OPENAI_API_KEY` in the **paper worker's** private environment. The existing commands are `python discord_monitor.py --interval 30` and `python paper_dashboard.py --worker`. The monitor records conditions, and the paper worker submits paper plan and review requests. The display dashboards read journal entries.

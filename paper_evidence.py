@@ -15,7 +15,7 @@ from live_chain import occ_info
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS
 from paper_engine import ceil_minute, realized
-from paper_scan_health import FILL_REASONS, STATUSES, PAPER_TRACKS as TRACKS, _reasons, _stamp, ledger_evidence
+from paper_scan_health import FILL_REASONS, STATUSES, AUDIT_TRACKS as TRACKS, _reasons, _stamp, ledger_evidence
 from profile_books import PROFILE_BOOKS, PROFILE_KINDS
 from structural_risk import MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS
 from terminal_data import numeric, time_or_none
@@ -60,6 +60,18 @@ def rank_counts(gates):
     return " · ".join(f"{count} × {reason}" for reason, count in safe_rank_counts(gates).items())
 
 
+def _best_rejected_ratio(row):
+    """Show modeled near-money evidence even for older, bounded audit samples."""
+    if row.get("status") != "unavailable" or row.get("rank_mode") != "paper_atm":
+        return None
+    ratio = numeric(row.get("best_rejected_reward_risk"))
+    if ratio is None:
+        ratio = max((r for item in row.get("evaluated") or () if isinstance(item, dict)
+                     and item.get("near_money") is True and item.get("eligible") is False
+                     and (r := numeric(item.get("risk_reward"))) is not None), default=None)
+    return round(ratio, 4) if ratio is not None else None
+
+
 def _ranking_rows(db, sql, symbol, args, refs):
     # Read the private audit only when the user opens the per-session report.
     # Match both references to avoid attributing a neighboring scan or revision.
@@ -82,10 +94,11 @@ def _ranking_rows(db, sql, symbol, args, refs):
                     or not root_matches(match[1], symbol, {"symbol": symbol})):
                 code = None
             source = row.get("selected_source")
-            results.append(dict(time_et=_et(ts), family=family,
+            results.append(dict(time_et=_et(ts), family="A/B/C paper" if family == TRACKS["abc"] else family,
                                 status=row.get("status") if row.get("status") in
                                     ("developing", "qualified", "unavailable", "interrupted", "not ranked") else None,
                                 selected=code, venue=source if source in ("Webull", "Schwab") else None,
+                                best_recorded_rejected_rr=_best_rejected_ratio(row),
                                 near_money_rejections=rank_counts(row.get("near_money_gates")) if
                                     "near_money_gates" in row else None,
                                 all_rejections=rank_counts(row.get("evaluated_gates")),
@@ -149,7 +162,7 @@ def _et(value):
 def session_report(db, sql, symbol, session):
     opened, closed = rth_bounds(session)
     kinds = (EVENT, "candidate", "early_paper_entry", "kli_paper_entry", "paper_entry_event",
-             "chart_match_entry", *PROFILE_KINDS)
+             "chart_match_entry", "gemini_entry", *PROFILE_KINDS)
     query = f"""SELECT id,kind,origin,payload FROM qd25_observation WHERE symbol=?
         AND kind IN ({",".join("?" for _ in kinds)}) AND origin>=? AND origin<? ORDER BY origin,id"""
     args = (symbol, opened.isoformat(timespec="microseconds"), closed.isoformat(timespec="microseconds"))
@@ -191,6 +204,11 @@ def session_report(db, sql, symbol, session):
                 gates.update((family, reason) for reason in reasons if reason)
             for family, ref in p.get("refs", {}).items():
                 queued.setdefault(ref, (family, time_or_none(p.get("queued_at", {}).get(family)) or at, p))
+        elif kind == "gemini_entry":
+            plan = p.get("plan") or {}
+            if (plan.get("standalone_abc") is True and plan.get("paper_producer") == "standalone"
+                    and plan.get("symbol") == symbol and plan.get("session") == str(session)):
+                queued[ident] = ("abc", at, {"stages": {"abc": stages(plan, symbol, at)}})
         elif kind in PROFILE_KINDS or kind == "chart_match_entry":
             if p.get("paper_producer") == "standalone" and p.get("paper_only") is True:
                 family = "chart_match" if kind == "chart_match_entry" else kind
@@ -246,7 +264,9 @@ def session_report(db, sql, symbol, session):
                           "quantity":numeric(trade.get("qty")),
                           "entry_ask": state.get("entry_ask"), "setup_to_queue_s": delay,
                           "queue_to_fill_s": (ts-at).total_seconds() if ts else None, "net_pnl": pnl})
-        if family == "chart_match":
+        if family in ("chart_match", "abc"):
+            if family == "abc":
+                timelines[-1]["family"] = "A/B/C paper"
             timelines[-1].update({key: state.get(key) for key in ("entry_debit","estimated_risk","risk_limit")})
             continue
         if family in PROFILE_KINDS:
@@ -414,6 +434,9 @@ def review_panel(connect, symbol, day):
     if report["rankings"]:
         st.caption("Rejection counts include separate venue evaluations before deduplication. "
                    "Omitted counts refer to individual books. Older scans may lack strike-group counts.")
+        if any(row.get("best_recorded_rejected_rr") is not None for row in report["rankings"]):
+            st.caption("Best recorded rejected R/R compares modeled target reward with stressed loss after costs "
+                       "for near-money options. Historical samples can omit some quotes.")
     if report["opening"]:
         st.caption("Opening shadow checks preserve the recorded score. KLI tests the setup only. "
                    "Original and Early show other recorded blockers when the premium wait is set aside.")

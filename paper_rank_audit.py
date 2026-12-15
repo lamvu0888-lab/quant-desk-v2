@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import timedelta
 from time import perf_counter
 
-from contract_sources import broker_attribution_issue, broker_route_gate, reported_quote_source
+from contract_sources import SCHWAB_CHAIN_ISSUES, broker_attribution_issue, broker_route_gate, reported_quote_source
 from instrument_universe import OCC
 from option_quotes import EXECUTION_QUOTE_SECONDS, spread_fraction
 from terminal_data import numeric, time_or_none
@@ -105,6 +105,7 @@ class RankAttempt:
         selected = rank.get("selected") or {}
         self.result.update(status=rank["status"], finished_at=_stamp(completed),
                            elapsed_ms=round(1000 * elapsed, 3),
+                           best_rejected_reward_risk=numeric((rank.get("diagnostics") or {}).get("best_rejected_reward_risk")),
                            gate=rank.get("reason") if rank["status"] != "qualified" else None,
                            rank_version=rank.get("version"), rank_mode=rank.get("mode"), cash_spot=numeric(rank.get("spot")),
                            selected_expires_at=_stamp(rank.get("expires_at")) if selected else None,
@@ -128,6 +129,10 @@ class RankAttempt:
         receipt = _stamp(feed.snapshot.received_at) if feed.snapshot else None
         listing = self.listing_routes.get(index, {})
         issuer_status = _issue(getattr(feed.error, "status", None))
+        rejected = meta.get("chain_rejections")
+        issues = ({key: count for key, count in rejected.items()
+                   if key in SCHWAB_CHAIN_ISSUES and type(count) is int and count > 0}
+                  if source == "Schwab" and isinstance(rejected, dict) else {})
         state = ("provider error" if feed.error else "loading" if feed.loading and not feed.snapshot else
                  "no snapshot" if not feed.snapshot else "empty snapshot" if not raw else "snapshot")
         books = []
@@ -142,7 +147,7 @@ class RankAttempt:
                                                          self.max_age, self.paused)
             books.append(book)
         return {"expiry":expiry, "side":self.right, "source":source if source in SOURCES else None,
-                "reported_source":reported_quote_source(meta),
+                "reported_source":reported_quote_source(meta), "chain_rejections":issues,
                 "provenance_gate":broker_attribution_issue(meta, source) if source in ("Webull", "Schwab") else None,
                 "stage":stage, "routing_outcome":outcome, "sent_to_ranker":bool(listing),
                 "assessed":listing.get("assessed", 0), "duplicate_skips":listing.get("duplicate_skips", 0), "snapshot_state":state, "issue":issuer_status,
@@ -225,6 +230,7 @@ class RankAttempt:
         listings = []
         for row in self.listings:
             listings.append({"expiry":row["expiry"], "source": row["source"] if row["source"] in SOURCES else None,
+                             "cache_only":bool(row.get("cache_only")),
                              "receipt_at":row.get("receipt_at"), "issue":_issue(row.get("issue")),
                              "reported_source":row.get("reported_source"), "provenance_gate":row.get("provenance_gate"),
                              "returned":row.get("normalized_returned"),

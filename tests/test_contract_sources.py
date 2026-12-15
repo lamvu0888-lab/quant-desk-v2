@@ -42,6 +42,50 @@ def test_request_normalizes_contract_identity_rate_iv_and_market_clock():
         assert not chain_feed(body).rows
 
 
+@pytest.mark.parametrize("epoch", [False, True])
+def test_schwab_option_aliases_preserve_exact_identity_and_market_time(epoch):
+    body = schwab_body()
+    row = body["callExpDateMap"][EXP+":0"]["7000.0"][0]
+    for old, new in (("nonStandard", "isNonStandard"), ("bid", "bidPrice"), ("ask", "askPrice")):
+        row[new] = row.pop(old)
+    if epoch:
+        row["expirationDate"] = int(NOW.timestamp() * 1000)
+    actual, = chain_feed(body).rows
+    assert actual["standard"] is True and actual["adjusted"] is False
+    assert actual["contract"] == "SPXW261127C07000000"
+    assert (actual["bid"], actual["ask"], actual["updated_at"]) == (12.1, 12.25, NOW.isoformat())
+
+
+@pytest.mark.parametrize("changes, issue", [
+    ({"isNonStandard": True}, "terms"), ({"nonStandard": "false"}, "terms"),
+    ({"nonStandard": None}, "terms"), ({"isMini": True}, "deliverable"),
+    ({"askPrice": 12.8}, "conflicting_prices"), ({"bidPrice": 12.2}, "conflicting_prices"),
+    ({"expirationDate": int((NOW + timedelta(days=1)).timestamp()*1000)}, "expiry"),
+    ({"isDelayed": True}, "provenance"), ({"source":"Preview"}, "provenance"),
+    ({"symbol": "SPY261127C07000000"}, "specification"),
+])
+def test_schwab_alias_support_rejects_ambiguous_or_conflicting_books(changes, issue):
+    body = schwab_body()
+    body["callExpDateMap"][EXP+":0"]["7000.0"][0].update(changes)
+    feed = chain_feed(body)
+    assert not feed.rows
+    assert feed.snapshot.meta["chain_rejections"] == {issue: 1}
+
+
+def test_parser_rejections_are_bounded_in_private_rank_trace():
+    from paper_rank_audit import RankAttempt
+    from contract_sources import clean_option_book
+    assert not clean_option_book({"isNonStandard": True}, "Schwab")
+    feed = chain_feed({"callExpDateMap":{}})
+    feed.snapshot.meta["chain_rejections"].update({"side": "private", "private broker info": 2})
+    ctx = SimpleNamespace(now=NOW, ticker="SPX", option_max_age=120, paused=False)
+    trace = RankAttempt({"direction":1, "status":"ENTER LONG"}, None, ctx)
+    trace.observe(feed, "Schwab", EXP, "broker read", "unusable")
+    result = trace.record()["routing"][0]
+    assert result["chain_rejections"] == {"empty_map": 1}
+    assert "private" not in str(result)
+
+
 @pytest.mark.parametrize("changes",[{"isDelayed":True},{"isDelayed":None},{"status":"FAILED"},{"symbol":"SPY"},{"callExpDateMap":"invalid"}])
 def test_schwab_rejects_wrong_underlying_or_unverified_chain(changes):
     with pytest.raises(FeedError):

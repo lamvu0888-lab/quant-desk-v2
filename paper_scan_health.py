@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from chart_match_strategy import NAME as CHART_MATCH
+from gemini_advisor import SHADOW
 from market_session import ET
 from profile_books import PROFILE_KINDS
 from paper_plan_history import PRICE_SOURCES, display_plans, historical_plan, observations_at
@@ -58,6 +59,8 @@ def _stamp(value):
 # Only canonical text can leave the worker. Source/library errors may include URLs,
 # identifiers or account data, even when they are included in a strategy's reasons.
 REASONS = {
+    "target reward is below 1.35 times stressed stop loss": "Target reward is below 1.35 times stressed stop loss after costs.",
+    "stale quote": "Stale quote",
     "ten contiguous": "Ten contiguous five-minute bars and a readable price regime required",
     "recent completed 1-minute": "Recent completed one-minute candles missing",
     "recent completed 3-minute": "Recent completed three-minute candles missing",
@@ -152,6 +155,8 @@ REASONS = {
 # Ledger reasons are engine-owned literals. Match exact phrases or the known
 # compound timeout prefix; do not display unrecognized provider messages.
 FILL_REASONS = {
+    "Invalid standalone A/B/C paper authorization or contract risk check",
+    "Standalone ABC comparison disabled or scenario ID missing",
     "New chart match paper entries are paused", "Another position is open for this chart match and ticker",
     "New profile paper entries are paused", "Another position is open for this profile setup and ticker",
     "Waiting for fresh watchlist permission for this ticker", "Fill window elapsed without fresh watchlist permission",
@@ -175,6 +180,8 @@ FILL_REASONS = {
 }
 TRACKS = {"original": "Original", "early": "Early 3m", "kli": "Key Level Intelligence"}
 PAPER_TRACKS = {**TRACKS, **PROFILE_KINDS, "chart_match": CHART_MATCH}
+# A/B/C records comparison decisions separately from the baseline scan families.
+AUDIT_TRACKS = {**PAPER_TRACKS, "abc": SHADOW}
 INTENTS = "paper_scan_last_intent"
 DB_ERRORS = (sqlite3.Error, psycopg.Error, OSError, ValueError)
 
@@ -295,9 +302,32 @@ def _opening_trend(plan, modes, source, now, feeds):
 
 
 FUTURE_PRICE = {"Aligned completed candles", "Waiting for two matching completed futures candles",
-                "Webull rejected the candle request","Waiting for verified zero-delay Webull candles"}
+                "Webull rejected the candle request","Waiting for verified zero-delay Webull candles",
+                *(f"Webull HTTP 403 · {stage}" for stage in ("price", "candles", "contracts", "snapshot"))}
 FUTURE_FOOTPRINT = {"Webull denied footprint access","Waiting for a verified contract",
-                    "Waiting for three matching finalized footprint minutes","Observed footprint confirmed"}
+                    "Waiting for three matching finalized footprint minutes","Observed footprint confirmed",
+                    "Disabled · no footprint subscription"}
+
+
+def _schwab_peer(plan, sig, now):
+    """Record prices and signed samples independently. Never promote a sample to footprint."""
+    from schwab_futures import SOURCE
+    if plan.get("symbol") != "SPX" or not now:
+        return {}
+    end = now.replace(second=0, microsecond=0)
+    ret = sig.get("cross_market") or {}
+    proxy = plan.get("futures_cvd") or {}
+    result = {}
+    if (ret.get("source") == "Schwab" and ret.get("shadow") is True
+            and time_or_none(ret.get("at")) == end and numeric(ret.get("change_pct")) is not None):
+        result["price"] = _choice(ret.get("method"), {"streamed futures bars", "sampled futures return"})
+    primary = _choice(proxy.get("primary"), {"ES", "MES"})
+    leg = (proxy.get("legs") or {}).get(primary) or {}
+    if (primary and proxy.get("source") == SOURCE and proxy.get("shadow") is True
+            and time_or_none(proxy.get("at")) == end == time_or_none(leg.get("time"))
+            and numeric(leg.get("cvd")) is not None and proxy.get("transport") in ("Level One", "REST")):
+        result.update(cvd=proxy["transport"], primary=primary, at=end.isoformat())
+    return result
 
 
 def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
@@ -372,6 +402,9 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
         pressure[key].update(source="Webull", state=_choice(row.get("status"), {"aligned","missing","late","denied","unverified","error","disabled"}),
                              confirmed_minutes=numeric(row.get("confirmed_minutes")))
     cvd = plan.get("cvd_proxy") or {}
+    schwab_peer = _schwab_peer(plan, sig, now)
+    if not cvd and plan.get("symbol") == "SPX":
+        cvd = {"quality":"sampled" if schwab_peer.get("cvd") else "unavailable", "close":schwab_peer.get("at")}
     stage_data = {}
     if now and (evaluated or kli):
         from paper_evidence import stages
@@ -395,6 +428,7 @@ def summary(phase, *, attempts=(), source=None, plan=None, early=None, kli=None,
             "families":family_phases, "refs":refs, "abc_enabled":abc_enabled is True,
             "setup_at":_stamp(plan.get("bar")), "entry_bar_at":_stamp(plan.get("entry_bar")),
             "feeds":_diagnostics(plan), "footprint":footprint, "pressure":pressure,
+            "schwab_peer":schwab_peer,
             "cvd_quality":_choice(cvd.get("quality"), {"footprint","estimated","sampled","unavailable"}),
             "cvd_at":_stamp(cvd.get("close")), "source": source if source in SOURCES else None, "cash": cash,
             "flow": timing.get("flow_state") if timing.get("flow_state") in FLOW else None,
@@ -509,7 +543,9 @@ def ledger_evidence(row, symbol, family, queued, now):
     if not isinstance(trade, dict):
         return {**result, "blocker":"Paper ledger record unverified"}
     if (not updated or (updated < queued or now is not None and updated > now) or trade.get("symbol") != symbol
-            or trade.get("track","Original") != PAPER_TRACKS[family]):
+            or trade.get("track","Original") != AUDIT_TRACKS[family]
+            or (family == "abc" and ((trade.get("plan") or {}).get("standalone_abc") is not True
+                or time_or_none(trade.get("origin")) != queued))):
         return {**result,"blocker":"Paper ledger identity or timestamp unverified"}
     result["at"] = _stamp(updated)
     state = trade.get("state")
@@ -521,7 +557,7 @@ def ledger_evidence(row, symbol, family, queued, now):
         detail = _choice(code, FILL_REASONS)
         result["blocker"] = ("Fill window elapsed" + (f" · {detail}" if detail else "")) if timed else (
             detail or "Paper ledger blocker unclassified")
-    elif state in ("OPEN","CLOSED") or (family == "chart_match" and state == "UNRESOLVED"):
+    elif state in ("OPEN","CLOSED") or (family in ("chart_match", "abc") and state == "UNRESOLVED"):
         opened = time_or_none(trade.get("opened"))
         ask = numeric(trade.get("entry_ask"))
         contract = trade.get("contract") or ""
@@ -538,7 +574,7 @@ def ledger_evidence(row, symbol, family, queued, now):
                 result["quantity"] = trade["qty"]
             if trade.get("entry_quote_source") in ("Schwab", "Webull"):
                 result["entry_source"] = trade["entry_quote_source"]
-            if family == "chart_match":
+            if family in ("chart_match", "abc"):
                 # These are the actual simulated fill terms, not the proposed quantity or debit.
                 for key, field in (("cost","entry_debit"), ("risk_limit","risk_limit"),
                                    ("estimated_risk","estimated_risk")):
@@ -556,7 +592,12 @@ def ledger_evidence(row, symbol, family, queued, now):
 
 def _permissions(journal, symbol, now):
     rows = journal.records("DESK","paper_watchlist_health",scope="watchlist",limit=1)
-    row = rows[0]["payload"] if rows else {}
+    return worker_permissions(rows[0]["payload"] if rows else {}, symbol, now)
+
+
+def worker_permissions(row, symbol, now):
+    """Describe the current worker only. A published plan never proves execution is on."""
+    row = row if isinstance(row, dict) else {}
     state = _choice(row.get("status"), {"ready","retrying","unavailable"})
     checked = time_or_none(row.get("checked_at"))
     until = time_or_none(row.get("valid_until"))
@@ -567,7 +608,16 @@ def _permissions(journal, symbol, now):
     scopes_known = verified and isinstance(grants,dict) and all(isinstance(grants.get(k),list) for k in ("monitor","paper"))
     allowed = None if not scopes_known else symbol in grants["paper"] and symbol in grants["monitor"]
     current = [f for f in FEATURES if isinstance(grants.get(f),list) and symbol in grants[f]] if scopes_known else None
+    entries = "unverified"
+    if scopes_known:
+        symbols = row.get("abc_comparison_symbols")
+        if row.get("abc_scheduler") is False or row.get("abc_comparison_entries") is False:
+            entries = "disabled"
+        elif (row.get("abc_scheduler") is True and row.get("abc_comparison_entries") is True
+              and isinstance(symbols, list) and isinstance(grants.get("ai"), list)):
+            entries = "enabled" if allowed and "ai" in current and symbol in symbols else "not authorized"
     return {"status":("stale" if until and until < now else state or "unverified"), "verified":verified,
+            "abc_paper_entries":entries,
             "authenticated":row.get("authenticated") is True,
             "worker_revision":worker_revision if isinstance(worker_revision,str) and re.fullmatch(r"[a-f0-9]{40}",worker_revision) else None,
             "revision":revision if isinstance(revision,str) and re.fullmatch(r"[a-f0-9]{7,64}",revision) else None,
@@ -671,11 +721,14 @@ def worker_status(journal, symbol, now):
     from target_room_ai import public_review
     permission = _permissions(journal, symbol, now)
     return {"scan_started_at":_stamp(p.get("scan_started_at")),
+            "abc_comparison_status":_choice(p.get("abc_comparison_status"), {
+                "disabled", "not authorized", "outside planning window", "data not ready", "waiting",
+                "candidate queued", "evaluation error"}),
             "scan_grants":[f for f in FEATURES if f in scan_grants] if isinstance(scan_grants,(list,tuple)) else None,
             "scan_watchlist_revision":scan_revision if isinstance(scan_revision,str) and re.fullmatch(r"[a-f0-9]{7,64}",scan_revision) else None,
             "scan_worker_revision":scan_worker if isinstance(scan_worker,str) and re.fullmatch(r"[a-f0-9]{40}",scan_worker) else None,
             **{k:p.get(k) for k in ("phase","source","cash","flow","flow_at","feeds","setup_at","entry_bar_at","footprint",
-                                      "pressure","cvd_quality","cvd_at","abc_enabled","independent_footprints","dealer")},
+                                      "pressure","cvd_quality","cvd_at","schwab_peer","abc_enabled","independent_footprints","dealer")},
             "target_room_review": public_review(p.get("target_room_review"), now, permission),
             "at":_stamp(at), "recent":recent, "families":families, "permissions":permission,
             "abc":_publication(journal, symbol, now, p.get("source") if recent and at.astimezone(ET).date() == now.astimezone(ET).date() else None)}
@@ -755,9 +808,13 @@ def render_status(data):
         st.caption(f"Webull {root} footprint endpoint · {feed['state']} · {feed['confirmed_minutes']} matching minutes · "
                    f"received {et_time(feed['received_at'])}")
     quality = {"footprint":"observed signed footprint", "estimated":"estimated from candles",
-               "sampled":"sampled", "unavailable":"unavailable"}.get(data["cvd_quality"],"unverified")
+               "sampled":"Schwab estimated from sampled trades · research only",
+               "unavailable":"unavailable"}.get(data["cvd_quality"],"unavailable")
     st.caption(f"CVD provenance · {quality} · latest close {et_time(data['cvd_at'])}"
                + (" · footprint entitlement unverified" if not data["pressure"] else ""))
+    if peer := data.get("schwab_peer"):
+        st.caption(f"Schwab peer price · {peer.get('price') or 'unavailable'} · "
+                   f"Estimated CVD · {peer.get('primary','')} {peer.get('cvd') or 'unavailable'}")
     for root, diagnostic in (data["footprint"] or {}).items():
         st.caption(f"{root} futures · {diagnostic['price'] or 'price unverified'} · {diagnostic['footprint'] or 'footprint unverified'}")
     for key, rec in data["families"].items():
@@ -774,6 +831,9 @@ def render_status(data):
                        + (f" · {last['quantity']} ×" if last.get("quantity") else "")
                        + (f" · {last['contract']} at {last['entry_ask']:.2f} · {et_time(last['opened_at'])}" if last.get("contract") else ""))
     abc = data["abc"]
+    st.caption(f"A/B/C paper entries · {policy.get('abc_paper_entries', 'unverified')}"
+               + (f" · Last scan {et_time(data['at'])} · {data['abc_comparison_status']}"
+                  if data.get('abc_comparison_status') and data.get('at') else ""))
     rev = f" · v{abc['attempt_revision']}" if abc["attempt_revision"] is not None else ""
     when = f"created {et_time(abc['attempt_created_at'])}" if abc["attempt_created_at"] else et_time(abc["attempt_deadline"] or abc["updated_at"])
     st.write(f"**Latest A/B/C attempt**{rev} · {abc['state']} · {when}")

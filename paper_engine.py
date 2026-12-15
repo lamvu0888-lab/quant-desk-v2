@@ -67,6 +67,14 @@ def dump(value):
     return json.dumps(value, allow_nan=False, separators=(",", ":"))
 
 
+def standalone_comparison(trade):
+    return trade.get("track") == SHADOW and trade.get("plan", {}).get("standalone_abc") is True
+
+
+def requires_verified_book(trade):
+    return trade.get("track") in INDEPENDENT_BOOKS or standalone_comparison(trade)
+
+
 class PaperLedger:
     def __init__(self, journal, advisor=None, *, comparison_advisor=None):
         self.journal, self.advisor = journal, advisor
@@ -230,7 +238,7 @@ class PaperLedger:
                 skip(trade, "Invalid Trade Plan or unsupported option root")
             elif "paper" not in trade["plan"].get("monitor_features", () if track == KLI else FEATURES):
                 skip(trade, "Paper trading disabled for ticker")
-            if (track in EXECUTION_BOOKS and symbol in DEFAULT_MONITORED and trade["state"] == "PENDING"
+            if ((track in EXECUTION_BOOKS or standalone_comparison(trade)) and symbol in DEFAULT_MONITORED and trade["state"] == "PENDING"
                     and (payload.get("paper_producer") == "standalone" or trade["plan"].get("paper_producer") == "standalone")):
                 trade["entry_audit"] = True
             inserted = self.execute(db, "INSERT INTO qd_paper_trade VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
@@ -248,7 +256,7 @@ class PaperLedger:
         if row.get("track") in EXPERIMENTS:
             table = "qd_budget_trial"
         # The monitor forwards paper_management to Discord. Independent book exits stay local.
-        if (table == "qd_paper_trade" and row.get("track") not in INDEPENDENT_BOOKS
+        if (table == "qd_paper_trade" and row.get("track") not in INDEPENDENT_BOOKS and not standalone_comparison(row)
                 and row.get("exit_status") not in (None,"HOLD") and row.get("opened")):
             status = row["exit_status"]
             identity = [status,row.get("current_stop"),row.get("remaining"),row.get("state")]
@@ -543,7 +551,16 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     strategy_only = strategy_only_trade(trade)
     profile = trade.get("track") in PROFILE_BOOKS
     chart = trade.get("track") == CHART_MATCH
-    strict_book = profile or chart
+    comparison = standalone_comparison(trade)
+    strict_book = requires_verified_book(trade)
+    if comparison:
+        rec = plan.get("contract_recommendation") or {}
+        if (symbol not in DEFAULT_MONITORED or plan.get("symbol") != symbol or plan.get("session") != trade["session"]
+                or not {"monitor", "paper", "ai"}.issubset(plan.get("monitor_features") or ())
+                or not (plan.get("gemini") or {}).get("plan_id") or not plan.get("rank_contracts")
+                or rec.get("capacity_track") != SHADOW or rec.get("daily_capacity_verified") is not True
+                or rec.get("strategy_only") or rec.get("mode") == "paper_atm"):
+            return skip(trade, "Invalid standalone A/B/C paper authorization or contract risk check")
     if (chart != (plan.get("strategy_family") == "Chart Match")
             or chart and (plan.get("setup") != CHART_MATCH or strategy_only or not chart_entries_enabled()
                           or (plan.get("contract_recommendation") or {}).get("capacity_track") != CHART_MATCH)
@@ -568,7 +585,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     quote = ctx.chart_quote
     source = plan.get("source") or "Tradytics"
     earliest_cash = max(alert, time_or_none(plan.get("quote_at")) or alert)
-    scoped = symbol in DEFAULT_MONITORED and trade.get("track", BASELINE) in EXECUTION_BOOKS
+    scoped = symbol in DEFAULT_MONITORED and (trade.get("track", BASELINE) in EXECUTION_BOOKS or comparison)
     retained = False
     if (not quote and scoped and symbol == "SPX" and source == "Schwab"
             and getattr(ctx, "ticker", None) == symbol and getattr(ctx, "price_provider", None) == source
@@ -633,7 +650,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             if received is None or not row["at"] <= received <= get_now():
                 remember_book(trade, spec.code, row, earliest, "invalid_receipt")
                 return False
-        if (chart or ranking.get("mode") == "paper_atm") and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
+        if (strict_book or ranking.get("mode") == "paper_atm") and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
             trade["reason"] = "Waiting for executable bid and ask size on the selected contract"
             remember_book(trade, spec.code, row, earliest, "missing_size")
             return False
@@ -760,7 +777,8 @@ def price_exit(trade, ctx):
             queue_exit(trade, closed, "STOP")
         elif tp2 and direction * (favorable - tp2) >= 0:
             queue_exit(trade, closed, "TP2")
-        elif ((not policy or strategy_only_trade(trade) or trade.get("track") == CHART_MATCH) and positive(plan.get("invalidation"))
+        elif ((not policy or strategy_only_trade(trade) or trade.get("track") == CHART_MATCH or standalone_comparison(trade))
+              and positive(plan.get("invalidation"))
               and direction * (bar["close"] - plan["invalidation"]) < 0):
             queue_exit(trade, closed, "INVALIDATED")
         elif not trade.get("tp1_seen") and direction * (favorable - plan["tp1"]) >= 0:
@@ -832,7 +850,7 @@ def update_trade(trade, ctx, quote, halted):
         queue_exit(trade, now, "DAILY LOSS STOP")
     if not quote or quote["at"] < time_or_none(trade["opened"]):
         return
-    strict_book = trade.get("track") in INDEPENDENT_BOOKS
+    strict_book = requires_verified_book(trade)
     if strict_book and not _profile_quote(quote, trade["contract"], now):
         return
     at, bid = quote["at"], quote["bid"]
@@ -989,6 +1007,9 @@ class PaperWorker:
         self.permission_check = permission_check
 
     def permits_entry(self, trade):
+        if standalone_comparison(trade):
+            return self.permission_check is not None and all(
+                self.permission_check(trade["symbol"], f) for f in ("monitor", "paper", "ai"))
         if trade.get("track") in INDEPENDENT_BOOKS:
             enabled = chart_entries_enabled if trade["track"] == CHART_MATCH else profile_entries_enabled
             return (enabled() and self.permission_check is not None
@@ -1037,7 +1058,7 @@ class PaperWorker:
         # Existing books can mark an unsized bid. Independent books need verified size,
         # so check the other venue without replacing any shared account quote.
         profile_quotes = {}
-        codes = {t["contract"] for t in open_rows if t.get("track") in INDEPENDENT_BOOKS}
+        codes = {t["contract"] for t in open_rows if requires_verified_book(t)}
         if codes and self.schwab and quotes:
             checked = self.get_now()
             missing = sorted(c for c in codes if c in quotes and quotes[c].get("source", "Webull") == "Webull"
@@ -1050,7 +1071,7 @@ class PaperWorker:
 
         def current_quote(trade):
             code = trade["contract"]
-            if trade.get("track") in INDEPENDENT_BOOKS:
+            if requires_verified_book(trade):
                 return profile_quotes.get(code, quotes.get(code))
             return quotes.get(code)
 

@@ -40,7 +40,7 @@ def inputs(monkeypatch):
     dates=[{"symbol":"SPY","expiry":(ctx.session+timedelta(days=d)).isoformat()} for d in dtes]
     listing=Feed(Snapshot(dates,{"symbol":"SPY"},NOW))
     monkeypatch.setattr(engine,"contract_expirations",lambda ctx:listing)
-    def get_chain(c,exp,right,*,broker_only=False,observe=None):
+    def get_chain(c,exp,right,*,broker_only=False,observe=None,cache_only=False):
         assert broker_only
         return quote_feed((datetime.fromisoformat(exp).date()-ctx.session).days,c,right),"Webull"
     monkeypatch.setattr(engine,"contract_chain",get_chain)
@@ -204,7 +204,7 @@ def test_complete_primary_with_invalid_receipts_uses_secondary(inputs, monkeypat
 @pytest.mark.parametrize("case,expected", [
     ("eligible secondary", "Schwab"), ("eligible primary", "Webull"),
     ("stale secondary", None), ("secondary arrived late", None), ("both rejected", None),
-    ("other ticker", None), ("dashboard", None), ("A/B/C", None), ("history only", None),
+    ("other ticker", None), ("dashboard", None), ("A/B/C", None), ("standalone A/B/C", "Schwab"), ("history only", None),
 ])
 def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch, case, expected):
     ctx, _ = inputs
@@ -212,8 +212,10 @@ def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch,
     ctx.monitor_features = ("monitor", "history") if case == "history only" else ("monitor", "paper")
     ctx.ticker = "AAPL" if case == "other ticker" else "SPY"
     plan = {**PLAN, "tp1":101.4, "structural_risk":True}
-    if case == "A/B/C":
+    if case in ("A/B/C", "standalone A/B/C"):
         plan["gemini"] = {"plan_id":"comparison"}
+        if case == "standalone A/B/C":
+            plan["standalone_abc"] = True
     expiry = NOW.date().isoformat()
     listing = Feed(Snapshot([{"symbol":ctx.ticker, "expiry":expiry}], {"symbol":ctx.ticker}, NOW))
     monkeypatch.setattr(engine, "contract_expirations", lambda _: listing)
@@ -231,6 +233,7 @@ def test_standalone_rank_same_exact_series_at_either_broker(inputs, monkeypatch,
     monkeypatch.setattr(engine, "contract_chain", lambda *args, **kwargs: (chain("Webull"), "Webull"))
     ctx.schwab_store = SimpleNamespace(get=lambda *args, **kwargs: chain("Schwab"))
     result = engine.recommend(ctx, plan, {}, remaining_loss=1000.)
+    assert result["mode"] == "risk_adjusted"
     item, = result["candidates"]
     assert item["contract"] == code
     assert (result["selected"] or {}).get("source") == expected
@@ -355,3 +358,81 @@ def test_atm_ranking_uses_remaining_book_limits(inputs, monkeypatch, budget, cap
     assert rec["selected"] is None
     assert rec["available_contracts"] == 1 and rec["available_debit"] == budget
     assert any(row["reason"] == engine.SIZE_REASONS[gate] for row in rec["candidates"])
+
+
+@pytest.mark.parametrize("age, expected", [(18, engine.BELOW_STRUCTURAL_FLOOR), (31, "Stale quote")])
+def test_paper_gate_uses_priced_near_money_book_over_stale_tail(inputs, monkeypatch, age, expected):
+    """Replicate the Dec 15 mix of fresh puts and many stale longer-dated listings."""
+    from paper_rank_audit import RankAttempt
+    from paper_scan_health import _reasons
+    ctx, get_chain = inputs
+    ctx.paper_atm_selection = True
+    ctx.paper_risk_clock = lambda: NOW
+    ctx.monitor_features = ("monitor", "paper")
+    plan = {**PLAN, "direction": -1, "status": "ENTER SHORT", "structural_risk": True, "tp1": 99.7,
+            "stop": 101., "movement_v3": {"state": "BEARISH IGNITION", "side": -1}}
+    def priced_front(c, expiry, right, **kw):
+        feed, source = get_chain(c, expiry, right, **kw)
+        elapsed = age if expiry == c.session.isoformat() else 180
+        for row in feed.rows:
+            row.update(bid_size=5, updated_at=(NOW - timedelta(seconds=elapsed)).isoformat())
+            if row["strike"] == 99:
+                row.update(bid=.13, ask=.14)
+        return feed, source
+    monkeypatch.setattr(engine, "contract_chain", priced_front)
+    trace = RankAttempt(plan, None, ctx)
+    trace.start(NOW)
+    result = engine.recommend(ctx, plan, {}, "paper_atm", remaining_loss=5000, trace=trace)
+    trace.finish(result)
+    record = trace.record()
+    assert not result["selected"] and result["reason"] == record["gate"] == expected
+    assert _reasons({"missing": [result["reason"]]}, ("missing",)) == [expected]
+    assert record["near_money_gates"]["Stale quote"] >= 4
+    assert record["listings"][-1]["cache_only"] and not record["listings"][0]["cache_only"]
+    priced = [r["risk_reward"] for r in record["evaluated"] if r["risk_reward"] is not None]
+    if age < 30:
+        assert record["best_rejected_reward_risk"] == max(priced) < 1.35
+        assert record["near_money_gates"][expected] == 2
+    else:
+        assert not priced and record["best_rejected_reward_risk"] is None
+
+
+@pytest.mark.parametrize("scoped,late", [(0, False), (7, False), (0, True)])
+def test_paper_longer_dates_cached_only_but_still_eligible_before_cutoff(inputs, monkeypatch, scoped, late):
+    from contract_sources import contract_chain
+    from terminal_views import Desk
+    ctx, _ = inputs
+    calls = []
+    def options(symbol, expiry, spot, now, *, paused):
+        calls.append(("Webull", expiry, paused))
+        return Feed()
+    def secondary(name, *, symbol, expiry, right, paused):
+        calls.append(("Schwab", expiry, paused))
+        day = (datetime.fromisoformat(expiry).date() - ctx.session).days
+        if day != 7:
+            return Feed()
+        base = quote_feed(day, ctx, right, source="Schwab")
+        for row in base.rows:
+            row.update(bid_size=5)
+        return Feed(Snapshot(base.rows, base.snapshot.meta, NOW + timedelta(seconds=int(late))))
+    ctx.dte = scoped
+    ctx.paper_atm_selection = True
+    ctx.paper_risk_clock = lambda: NOW
+    ctx.monitor_features = ("monitor","paper")
+    ctx.has_webull_options = True
+    ctx.webull_store = SimpleNamespace(options=options)
+    ctx.schwab_store = SimpleNamespace(get=secondary)
+    ctx.quote = lambda: ctx.chart_quote
+    ctx.option_chain = lambda *a, **kw: Desk.option_chain(ctx, *a, **kw)
+    monkeypatch.setattr(engine, "contract_chain", contract_chain)
+    result = engine.recommend(ctx, {**PLAN, "structural_risk": True, "tp1": 103.}, {},
+                              "paper_atm", remaining_loss=5000)
+    for source in ("Webull", "Schwab"):
+        assert [(day, paused) for broker, day, paused in calls if broker == source] == [
+            ("2026-11-24", False), ("2026-11-25", False), ("2026-12-01", scoped != 7)]
+    assert ctx.paused is False
+    if late:
+        assert not result["selected"]
+        assert "decision timestamp" in result["diagnostics"]["listings"][-1]["issue"]
+    else:
+        assert result["selected"]["dte"] == 7 and result["selected"]["source"] == "Schwab"

@@ -89,6 +89,16 @@ def _serve_worker(once, stopping):
         _run_active_worker(journal, ledger, assert_lock, once, stopping)
 
 
+def _regular_scan_due(now, previous):
+    """Start one regular-session pass per minute after the completed-bar feeds settle."""
+    # Scheduling 60s from each actual start accumulates polling/ledger latency
+    # and eventually skips bars. A delayed pass must never trigger a catch-up burst.
+    if now.second < 12:
+        return False
+    return previous is None or (previous < now.replace(second=0, microsecond=0)
+                                and now - previous >= timedelta(seconds=30))
+
+
 def _wait_for_poll(stopping, entry_ready, retry_entry, next_warm):
     """Wake the single ledger owner on commit and recheck asynchronous prices promptly."""
     if session_state()["status"] != "OPEN":
@@ -126,7 +136,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     scheduler_requested = config("QD_PAPER_ABC_SCHEDULER").strip().lower() in ("1", "true", "yes")
     comparison_entries = scheduler_requested and config("QD_PAPER_ABC_COMPARISON_ENTRIES").strip().lower() == "true"
     ledger.advisor = None if scheduler_requested else advisor
-    ledger.comparison_advisor = advisor if comparison_entries else None
+    ledger.comparison_advisor = None
     webull = WebullFeedStore(settings, app_key, secret, config("WEBULL_REGION", "us")) if webull_ready else None
     tradytics = FeedStore(TradyticsClient(key, config("TRADYTICS_AUTH_MODE", "query")))
 
@@ -138,6 +148,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     scheduler = scan_pool = scan_task = None
     watchlist = watch_pool = watch_task = None
     next_scan = 0.0
+    last_regular_scan = None
     next_warm = 0.0
     next_advice = 0.0
     entry_ready = Event()
@@ -202,6 +213,14 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                     print("Paper A/B/C scheduler enabled for permitted tickers.", flush=True)
                 except Exception as exc:
                     print(f"Paper A/B/C scheduler setup failed ({type(exc).__name__}).", flush=True)
+        # Do not accept pending comparison entries if initialization failed.
+        comparison_entries = comparison_entries and scheduler is not None
+        ledger.comparison_advisor = advisor if comparison_entries else None
+        watchlist.abc_scheduler = scheduler is not None
+        watchlist.abc_comparison_entries = comparison_entries
+        if scheduler:
+            print("Standalone A/B/C paper comparison entries " +
+                  ("enabled for permitted tickers." if comparison_entries else "disabled."), flush=True)
         if not once and journal.dsn and config("QD_SWING_ENABLED").strip().lower() in ("1", "true", "yes"):
             try:
                 from swing_leaps import Worker as SwingWorker
@@ -287,12 +306,16 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 next_research = time.monotonic() + 120
                 research = research_pool.submit(paper_daily, journal, now, permissions=watchlist.permissions,
                                                 schwab=schwab,webull=webull)
-            if (scan_pool and (scan_task is None or scan_task.done()) and time.monotonic() >= next_scan
-                    and (session_state(now)["status"] == "OPEN" or scheduler and context_window(now)
-                         or watchlist and watchlist.ready() and paper_closeout(now))):
+            regular = session_state(now)["status"] == "OPEN"
+            if (scan_pool and (scan_task is None or scan_task.done())
+                    and (_regular_scan_due(now, last_regular_scan) if regular else
+                         time.monotonic() >= next_scan and (scheduler and context_window(now)
+                         or watchlist and watchlist.ready() and paper_closeout(now)))):
                 if scan_task is not None and scan_task.exception() is not None:
                     print(f"Paper A/B/C scheduler pass failed ({type(scan_task.exception()).__name__}).", flush=True)
                 next_scan = time.monotonic() + 60
+                if regular:
+                    last_regular_scan = now
                 scan_task = scan_pool.submit(scan_plans, scheduler, tradytics, webull, schwab, preference,
                                              review_journal=journal, watchlist=watchlist, comparison_entries=comparison_entries,
                                              stopping=stopping,

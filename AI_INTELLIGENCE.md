@@ -13,7 +13,7 @@ The monitor captures point-in-time market data, evaluates each published scenari
 
 Put OPENAI_API_KEY in the private environment of each worker making API requests. The first call to a model checks account access through the Models API. A rejected or unavailable model leaves the comparison waiting or failed. A live account and billable inference are required to validate the deployment end to end.
 
-Set `QD_PAPER_ABC_SCHEDULER=true` only on the existing paper worker (with the same advisor settings and shared PostgreSQL journal) to publish automatic SPY, SPX and QQQ plans when the monitor is suspended. This mode does not send Discord alerts, produce new paper entry candidates, or process paid post-trade reviews and requests for other symbols. Keep the separate monitor suspended when using this mode. Set the flag back to false to stop the scheduler without disabling the advisor queue itself.
+Set `QD_PAPER_ABC_SCHEDULER=true` on the existing paper worker with the advisor settings and shared PostgreSQL journal to publish automatic SPY, SPX and QQQ plans while the separate monitor is suspended. The scheduler alone publishes plans. Enable `QD_PAPER_ABC_COMPARISON_ENTRIES=true` on that worker for a separate simulated account that evaluates matching setups locally. The comparison uses the published scenarios without additional model requests. Standalone mode keeps Discord delivery and paid post-trade reviews off. See [paper trading setup](PAPER_TRADING_SETUP.md#configure-the-abc-comparison) for verification and rollback.
 
 ## Market checkpoints
 

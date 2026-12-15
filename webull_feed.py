@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from data_utils import BudgetPause, DataError, records, reported_delay, safe_error
 from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
 from futures_proxy import activity, choose_contract, footprint_points, footprint_distribution, merge_footprint, verified_bar_entitlement
+from futures_proxy import webull_price_denial
 from live_chain import contract_symbol, occ_info, unwrap
 from market_session import active_session, ET, rth_bounds, session_state
 from my_webull_adapter import WebullSDKAdapter, WebullSymbolUnavailable, category_for, normalize_candles, normalize_quote
@@ -163,7 +164,12 @@ class WebullFeedStore:
             try:
                 snapshots = future.result()
             except Exception as exc:
-                snapshots = dict.fromkeys(entries, _error(exc))
+                error = _error(exc)
+                if kind == "futures" and (stage := webull_price_denial(error)):
+                    # Back off this root/session only. Share no cooldown with
+                    # cash, options, Schwab, or the other futures contract.
+                    error = FeedError("FUTURES ACCESS DENIED", f"Futures {stage}: HTTP 403.", 900)
+                snapshots = dict.fromkeys(entries, error)
             for key, entry in entries.items():
                 snapshot = snapshots[key]
                 if isinstance(snapshot, FeedError):

@@ -71,8 +71,8 @@ def panel(ctx):
             if view.get("volume_source") and basis is not None:
                 st.caption(f"Volume · {view['volume_source']} · {view.get('coverage')}")
             if view.get("fallback"):
-                denied = all((scan.get("footprint") or {}).get(root, {}).get("price") ==
-                             "Webull rejected the candle request" for root in ("ES", "MES"))
+                denied = all(str((scan.get("footprint") or {}).get(root, {}).get("price")).startswith(
+                             ("Webull rejected the candle request", "Webull HTTP 403 · ")) for root in ("ES", "MES"))
                 st.caption(("Webull rejected ES/MES · " if denied else "") + view["fallback"])
         if view.get("regime"):
             st.write(f"**{view['regime']}** · 5m trend {view.get('trend')} · 3m structure {view.get('structure_3m')}")

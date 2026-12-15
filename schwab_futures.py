@@ -53,7 +53,13 @@ def _checked_quote(body, root, received, bounds):
         return None, "stale, delayed or unverified source"
     if ref.get("futureIsActive", True) is not True:
         return None, "inactive or unverified contract"
-    code = str(ref.get("futureActiveSymbol", "")).upper()
+    code = str(ref.get("futureActiveSymbol", "")).strip().upper()
+    # Some quote records use the exact quarterly as the symbol instead of
+    # populating futureActiveSymbol. Require the explicit active flag there.
+    if not code and ref.get("futureIsActive") is True:
+        code = str(obj.get("symbol") or "")
+    if re.fullmatch(root + r"[HMUZ][0-9]{2}", code):
+        code = "/" + code
     if not quarterly.fullmatch(code):
         return None, "active symbol unverified"
     if (key not in (requested, code) or obj.get("symbol") not in (requested, code)
@@ -138,31 +144,37 @@ class SampledFutures:
             if not sample:
                 self._reset(root)
                 continue
-            self._append(root, sample)
+            self.append_trade(root, sample)
             result[root] = {"contract": sample["contract"], "last_trade": sample["at"].isoformat(),
-                            "points": self._completed(root, received), "profile_bars": bars}
+                            "points": self.completed(root, received), "profile_bars": bars}
         return result
 
-    def _append(self, root, sample):
+    def append_trade(self, root, sample):
+        """Append one verified trade observation to this transport's own series."""
         prev = self.previous.get(root)
-        if prev and (prev["contract"] != sample["contract"] or prev["total"] > sample["total"]
-                     or sample["at"] < prev["at"] or sample["received"] - prev["received"] > MAX_GAP):
+        if not prev or (prev["contract"] != sample["contract"] or prev["total"] > sample["total"]
+                        or not timedelta(0) <= sample["at"] - prev["at"] <= MAX_GAP
+                        or not timedelta(0) <= sample["received"] - prev["received"] <= MAX_GAP):
             self._reset(root)
             prev = None
         self.previous[root] = sample
+        if prev and sample["at"] == prev["at"] and sample["total"] == prev["total"]:
+            return
         minute = sample["at"].replace(second=0, microsecond=0)
         series = self.buckets[root]
         if not series or series[-1]["minute"] != minute:
             series.append(dict(minute=minute, first=sample["at"], last=sample["at"], close=sample["last"],
                                signed=0., classified=0., seen=0., samples=0))
         bucket = series[-1]
-        bucket.update(last=sample["at"], close=sample["last"])
+        bucket.update(last=sample["at"], close=sample["last"], received=sample["received"])
         # The cumulative-volume change across a minute boundary cannot be split reliably.
         if not prev or prev["at"] < minute:
             return
         increment = sample["total"] - prev["total"]
         bucket["seen"] += increment
-        if increment < sample["size"] or sample["at"] == prev["at"]:
+        # A Level One delta may omit last size. Never reuse the previous size
+        # or sign the whole volume increment in its place.
+        if not sample["size"] or increment < sample["size"] or sample["at"] == prev["at"]:
             return
         direction = side(prev, sample)
         if direction:
@@ -171,11 +183,11 @@ class SampledFutures:
             bucket["classified"] += sample["size"]
             bucket["samples"] += 1
 
-    def _completed(self, root, received):
+    def completed(self, root, received):
         points, cumulative, last_end = [], 0., None
-        for b in self.buckets[root]:
+        for b in self.buckets.get(root, ()):
             end = b["minute"] + MINUTE
-            if end > received:
+            if end > received or b["received"] > received:
                 break
             coverage = b["classified"] / b["seen"] if b["seen"] else 0.
             # These minimums qualify a research observation, never a trading signal.
@@ -267,6 +279,7 @@ def context(feed, target, now, *, include_history=False):
         agreement = "Different delivery months"
     confidence = min(leg["coverage"] for leg in legs.values())
     return {"source":SOURCE, "quality":QUALITY, "at":target.isoformat(), "legs":legs,
+            "transport":"Level One" if feed.snapshot.meta.get("transport") == "Level One" else "REST",
             "classified_fraction_min":confidence, "confidence_basis":"Sample coverage; aggressor side inferred",
             "primary":"ES" if es else "MES", "composite":composite, "composite_cvd":composite_cvd,
             "composite_acceleration":composite_acceleration, "paired_minutes":window_minutes,
@@ -284,13 +297,51 @@ def proxy_caption(proxy):
             f"{leg['coverage']:.0%} classified volume in sampled intervals · ES/MES {proxy['agreement'].lower()} · research only")
 
 
+def stream_return(ctx, close):
+    """Chart-only peer return when Webull data is unavailable. Never SPX cash."""
+    feed = getattr(ctx, "futures_stream_feed", None)
+    if (ctx.ticker != "SPX" or ctx.preview or ctx.paused or not close or not feed or feed.error
+            or not feed.snapshot or simulated_feed(feed) or feed.snapshot.meta.get("source") != "Schwab"
+            or feed.snapshot.meta.get("transport") != "Level One" or feed.snapshot.meta.get("delay_minutes") != 0
+            or not timedelta(0) <= ctx.now - feed.snapshot.received_at <= MAX_GAP
+            or close != ctx.now.replace(second=0, microsecond=0)):
+        return None
+    bounds = rth_bounds(ctx.session)
+    if not bounds or not bounds[0]+2*MINUTE <= close <= ctx.now < bounds[1]:
+        return None
+    for root in MULTIPLIER:
+        leg = feed.obj.get(root) or {}
+        code = leg.get("contract")
+        trade = time_or_none(leg.get("last_trade"))
+        bars = leg.get("bars") or []
+        if (not re.fullmatch("/"+root+r"[HMUZ]\d{2}", str(code)) or len(bars) != 2 or not trade
+                or not close <= trade <= feed.snapshot.received_at or ctx.now - trade > MAX_GAP):
+            continue
+        if all(b.get("symbol") == code[1:] and b.get("time_utc") == close-i*MINUTE
+               and positive(b.get("volume")) and positive(b.get("close"))
+               and (at := time_or_none(b.get("received_at")))
+               and b["time_utc"]+MINUTE <= at <= feed.snapshot.received_at
+               for i,b in enumerate(reversed(bars),1)):
+            change = 100 * (float(bars[1]["close"]) / float(bars[0]["close"]) - 1)
+            return dict(symbol=code, at=close.isoformat(), change_pct=change, direction=sign(change),
+                        source="Schwab", method="streamed futures bars", shadow=True)
+    return None
+
+
 def fetch_context(ctx, close, *, include_history=False):
     if ctx.ticker != "SPX" or ctx.preview or ctx.paused or not getattr(ctx, "schwab_store", None) or not close:
         return None
     bounds = rth_bounds(ctx.session)
     if not bounds or not bounds[0] <= ctx.now < bounds[1]:
         return None
-    return context(request_feed(ctx.schwab_store), close, ctx.now, include_history=include_history)
+    # The paper scanner pins both sources at the same decision cutoff. Do
+    # not combine legs, cumulative volume, or trade sides across transports.
+    stream = getattr(ctx, "futures_stream_feed", None)
+    sampled = context(stream, close, ctx.now, include_history=include_history)
+    if sampled:
+        return sampled
+    feed = ctx.profile_quotes if hasattr(ctx, "profile_quotes") else request_feed(ctx.schwab_store)
+    return context(feed, close, ctx.now, include_history=include_history)
 
 
 def request_feed(store):

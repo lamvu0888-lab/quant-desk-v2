@@ -296,6 +296,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             return (stopping is None or not stopping.is_set()) and watchlist.current(grant)
 
         queue = not closeout and scenarios is not None and "ai" in flags and planning_window(now) == "OPEN"
+        compare = (comparison_entries is True and scenarios is not None and paper_enabled
+                   and symbol in SYMBOLS and {"monitor", "paper", "ai"}.issubset(flags))
+        comparison_status = ("disabled" if comparison_entries is not True or scenarios is None else
+                             "not authorized" if not compare else "outside planning window" if not queue else
+                             "data not ready")
         scan_kli = paper_enabled and ("paper" in flags or "history" in flags)
         if not queue and not scan_kli:
             continue
@@ -352,6 +357,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 if stream:
                     try:
                         ctx.profile_stream = stream.window(ctx.now)
+                        if callable(getattr(type(stream), "sampled_feed", None)):
+                            ctx.futures_stream_feed = stream.sampled_feed(ctx.now)
                     except Exception:
                         print("Schwab futures snapshot unavailable.", flush=True)
             ctx.target_room_revision = grant.revision if target_room_enabled and {"paper", "ai"}.issubset(flags) else None
@@ -428,9 +435,20 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
             queue = queue and still_allowed()
             if queue and plan.get("price_context_ready") and any(not p["reasons"] for p in attempts):
                 published = scenarios.daily(plan, read, now, still_allowed=still_allowed)
-                if comparison_entries is True and paper_enabled and "paper" in flags and still_allowed():
-                    scenarios.record(plan, read, now, ctx, published=published,
-                                     still_allowed=still_allowed)
+                if compare and still_allowed():
+                    try:
+                        status = scenarios.record(plan, read, now, ctx, published=published,
+                                                  still_allowed=still_allowed)
+                        if status == "PAPER CANDIDATE":
+                            comparison_status = "candidate queued"
+                            if entry_ready is not None:
+                                entry_ready.set()
+                        elif status == "WAIT":
+                            comparison_status = "waiting"
+                    except Exception as exc:
+                        # A comparison failure must not suppress profile and Chart Match scans.
+                        comparison_status = "evaluation error"
+                        print(f"Paper A/B/C comparison unavailable for {symbol} ({type(exc).__name__}).", flush=True)
             elif queue:
                 scenarios.planner_wait(symbol, str(active_session(now)), "Regular", now,
                                        "No verified cash quote and completed candle pair for this scan.",
@@ -454,7 +472,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         read=read, now=now, abc_enabled=queue,
                         kli=kli, evaluated=original is not None and not display_plan(original),
                         early_error=original_error, kli_error=kli_error)
-                    payload.update(scan_started_at=started_at.isoformat(), scan_watchlist_revision=grant.revision,
+                    payload.update(abc_comparison_status=comparison_status,
+                                   scan_started_at=started_at.isoformat(), scan_watchlist_revision=grant.revision,
                                    scan_watchlist_refreshed_at=(watchlist.last_success.isoformat()
                                    if getattr(watchlist, "last_success", None) else None),
                                    scan_grants=list(grant.features), scan_worker_revision=watchlist.worker_revision)

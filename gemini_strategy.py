@@ -62,7 +62,7 @@ def combined_geometry(plan, leg, side):
             "rr": round(side * (tp1 - entry) / risk, 2), "rr2": round(side * (tp2 - entry) / risk, 2)}
 
 
-def assess(plan, read, daily, now):
+def assess(plan, read, daily, now, *, defer_contract=False):
     """Return a prospective paper plan and the exact reasons an entry was withheld."""
     if display_plan(plan) or session_state(now)["status"] != "OPEN":
         return None, ["A live regular-session scan is required."]
@@ -95,7 +95,9 @@ def assess(plan, read, daily, now):
         return None, [f"{name} calls for {leg['setup']}. Quant Desk detected {plan.get('setup')}."]
     reasons.extend(plan.get("blocks") or [])
     option = plan.get("option_quote")
-    if option is not None and not option.get("ready"):
+    # The displayed contract can differ from the selected series. Only defer
+    # this check to the actual, mandatory broker ranking on the standalone lane.
+    if option is not None and not option.get("ready") and not defer_contract:
         reasons.append(f"Waiting for an executable exact-expiry option quote · {option.get('status', 'unavailable')}.")
     if plan.get("premium_review_required"):
         reasons.append("Executable premium requires review.")
@@ -108,6 +110,10 @@ def assess(plan, read, daily, now):
             reasons.append("Waiting for the range-edge rejection, subsequent 1m close and 1m/3m EMA turn.")
     else:
         move = plan["movement"]
+        # A scenario may choose one premium interval. It still needs the
+        # trend strategy's two completed price bars before contract ranking.
+        if move.get("price_confirmed") is not True:
+            reasons.append("Waiting for two completed 5m price bars in the setup direction.")
         if any(plan["ema"][tf]["direction"] != side for tf in ("1m", "3m", "5m")):
             reasons.append("The 5m trend and 1m/3m EMA timing must agree.")
         if move["range_hold"] or move["momentum"] != side:
@@ -452,7 +458,7 @@ class ScenarioMonitor:
                 reasons.append("Standalone A/B/C comparison requires exact-contract ranking and paper risk checks.")
         candidate = None
         if not reasons:
-            candidate, reasons = assess(plan, read, daily, now)
+            candidate, reasons = assess(plan, read, daily, now, defer_contract=standalone)
         ident = f"gemini-entry:{day}:{symbol}:{plan.get('entry_bar')}"
         if candidate:
             rows = self.journal.records(symbol, "candidate", scope=plan_scope(plan), settled=True, limit=1200)
@@ -469,6 +475,9 @@ class ScenarioMonitor:
                         reasons, candidate = ["A fresh contract comparison is required for this scenario."], None
                     else:
                         from decision_flow import finalize_contract
+                        if standalone:
+                            candidate.update(standalone_abc=True, paper_producer="standalone",
+                                             monitor_features=list(getattr(ctx, "monitor_features", ())))
                         candidate = finalize_contract(ctx, candidate, read, track=SHADOW)
                         if candidate["status"] not in ENTRY_STATES:
                             reasons, candidate = candidate.get("missing") or candidate.get("blocks") or ["No qualified contract for the revised scenario."], None
@@ -492,8 +501,6 @@ class ScenarioMonitor:
             if standalone and not still_allowed():
                 return
             if candidate:
-                if standalone:
-                    candidate["standalone_abc"] = True
                 seen = self.jobs.run(db, "SELECT 1 FROM qd25_observation WHERE id=?", ident).fetchone()
                 if not seen:
                     if self.journal._claim_entry_window(db, symbol, "Gemini paper comparison", captured, ENTRY_COOLDOWN):
@@ -501,7 +508,7 @@ class ScenarioMonitor:
                         self.journal._insert(db, ident, symbol, "gemini_entry", day, captured, {"plan": strategy_record(candidate)})
                     else:
                         reasons = ["An ABC paper entry was recorded for this ticker in the last 10 minutes."]
-            state = "WAIT" if reasons else "PAPER CANDIDATE"
+            state = "PAPER CANDIDATE" if candidate and not reasons else "WAIT"
             check = {"evaluated_at":captured.isoformat(), "option_scope":getattr(ctx, "scope", None),
                      "plan_id": (daily or {}).get("id"), "status": state, "reasons": reasons, "baseline": plan["status"],
                      "baseline_reasons": list(dict.fromkeys(plan["data_reasons"] + plan["blocks"] + plan["missing"])),
@@ -514,6 +521,8 @@ class ScenarioMonitor:
                 if json.loads(old)["status"] != "PAPER CANDIDATE":
                     self.jobs.run(db, "UPDATE qd25_observation SET origin=?,payload=? WHERE id=? AND payload=?",
                                   utc(now).isoformat(timespec="microseconds"), packed(check), key, old)
+        # Only signal the ledger owner after the candidate transaction commits.
+        return state
 
 
 def abc_outcomes(journal, symbol, session, scans):
