@@ -88,8 +88,10 @@ def test_replay_requires_prior_archive_as_of_selected_time(tmp_path, monkeypatch
     monkeypatch.setattr(data.context,"saved",stub)
     state = data.prepare(ctx, {}, {})
     assert state["mode"] == "Replay"
-    assert stub.call_args.kwargs["scope"] == "0 DTE"
+    stub.assert_not_called()
     assert not data.evaluate(state,DAY,99,1)["matches"]
+    assert stub.call_args.kwargs["scope"] == "0 DTE"
+    assert stub.call_args.args[2] == (DAY,)
     result = data.evaluate(state,DAY,100,1)
     assert result["matches"] and len(result["current"]["forward"]) == 16
     assert "forward" not in data.evaluate(state,DAY,380,1)["current"]
@@ -180,3 +182,41 @@ def test_live_route_checks_quote_and_respects_opening_exclusion(tmp_path, monkey
     ctx.quote.assert_called_once()
     assert full.called == (minute >= 30 and fresh)
     assert render.call_args.args[1]["bars_ready"] is fresh
+
+
+def test_session_context_uses_only_eligible_range_and_reuses_nearby_minutes(tmp_path, monkeypatch):
+    ctx, _ = live_inputs(tmp_path)
+    store(ctx.journal, ctx.ticker, DAY)
+    ctx.now = CLOSE + 20*M
+    stub = Mock(return_value={DAY:{246:dict(cvd=.7)}, PRIOR:{246:dict(cvd=.7)}})
+    monkeypatch.setattr(data.context, "saved", stub)
+    state = data.prepare(ctx, {}, {})
+    stub.assert_not_called()
+    assert "cvd" in data.evaluate(state,DAY,246,1)["matches"][0]["shared"]
+    assert stub.call_args.kwargs["window"] == (210,285)
+    for minute in (240,254):
+        data.evaluate(state,DAY,minute,3)
+    assert stub.call_count == 1
+    data.evaluate(state,DAY,255,1)
+    assert stub.call_args.kwargs["window"] == (225,300)
+    assert stub.call_count == 2
+    # A different reference date cannot reuse newer evidence.
+    data.evaluate(state,PRIOR,255,1)
+    assert stub.call_args.args[2] == (PRIOR,)
+    assert stub.call_count == 3
+
+
+def test_timeout_preserves_price_chart_and_recovers_without_session_restart(tmp_path, monkeypatch):
+    ctx, read = live_inputs(tmp_path)
+    clock = Mock(return_value=10.)
+    monkeypatch.setattr(data, "monotonic", clock)
+    stub = Mock(side_effect=[TimeoutError(), {PRIOR:{62:dict(gamma=-1)}}])
+    monkeypatch.setattr(data.context,"saved",stub)
+    state = data.prepare(ctx, read, {})
+    result = data.evaluate(state, DAY, 62, 1)
+    assert "unavailable" in result["note"] and result["available"]
+    assert stub.call_args.args[2] == (PRIOR,)
+    clock.return_value = 26.
+    again = data.evaluate(state, DAY, 62, 1)
+    assert again["matches"][0]["features"]["gamma"] == -1
+    assert "unavailable" not in again["note"]

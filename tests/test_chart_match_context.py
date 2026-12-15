@@ -121,6 +121,19 @@ def exercise(journal):
         assert saved(journal, "QQQ", (DAY_ID,), seen, scope="0 DTE") == expected
     assert not saved(journal, "QQQ", (DAY_ID,), seen, scope="All DTE")
     assert not saved(journal, "QQQ", (DAY_ID,), ctx.now, scope="0 DTE")
+    # Poison adjacent minutes to verify filtering precedes JSON parsing. The
+    # second date exercises independent indexed ranges across an early close.
+    days = (DAY_ID, "2026-11-27")
+    for symbol, kind, values in (("SPY", "paper_scan_event", result), ("QQQ", "v3_scan", expected)):
+        assert not saved(journal, symbol, days, seen, "0 DTE", window=(20, 45))
+        assert not saved(journal, symbol, days, seen+2*M, "0 DTE", window=(46, 50))
+        assert not saved(journal, symbol, days, seen, "0 DTE", window=(45, 45))
+        with journal.connection() as db:
+            for i in (-1, 1):
+                at = (ctx.now+i*M).isoformat(timespec="microseconds")
+                db.execute(journal.sql("""INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload)
+                                         VALUES(?,?,?,?,?,?)"""), (symbol+str(i), symbol, kind, DAY_ID, at, "{"))
+        assert saved(journal, symbol, days, seen+2*M, "0 DTE", window=(45, 46)) == values
 
 
 def test_saved_scans(tmp_path):
