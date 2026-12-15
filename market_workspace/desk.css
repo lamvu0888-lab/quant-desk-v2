@@ -56,6 +56,9 @@ i svg{width:16px;height:16px;stroke-width:1.65;fill:none;stroke:currentColor;str
 #signal.up{color:var(--green);background:#11332d}#signal.down{color:var(--red);background:#38202a}
 #setup{flex:none;max-width:32%;font-weight:600;color:var(--ink)}
 #reason{border-left:1px solid var(--edge);padding-left:10px;color:var(--soft)}
+#chartMatches{flex:none;white-space:nowrap;color:var(--blue);font-weight:600}
+#chartMatches:hover{text-decoration:underline}
+@media(max-width:420px){.context:has(#chartMatches:not([hidden])) #setup{max-width:24%}}
 #contextButton,#healthButton,footer button{gap:6px;font-weight:520;white-space:nowrap;color:var(--muted)}
 #healthButton:hover,#contextButton:hover,footer button:hover,#pin:hover{color:white}
 [aria-expanded=true] i[data-icon=down]{transform:rotate(180deg)}

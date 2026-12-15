@@ -73,14 +73,19 @@ def record(ctx, read, decision, profile, clock):
     """Attach compact observations to existing paper scans only. Never backdate decisions."""
     if ctx.preview or ctx.paused or ctx.ticker not in SYMBOLS:
         return None
-    signal, _ = snapshot(ctx, read, decision, profile)
+    signal, rows = snapshot(ctx, read, decision, profile)
     if not signal["available"] or signal["mode"] != "Live":
         return None
+    try:
+        from chart_match_context import extras
+        match = extras(ctx, rows, profile, time_or_none(signal["through"]))
+    except Exception:
+        match = {}  # Optional diagnostics cannot suppress the existing warning.
     now = clock()
     if not ctx.now <= now < time_or_none(signal["through"]) + timedelta(minutes=1):
         return None
     return dict(observed=now.isoformat(), symbol=ctx.ticker, source=ctx.price_provider, scope=ctx.scope,
-                **{key: signal[key] for key in ("version", "through", "price", "base_crash", "base_rally",
+                match=match, **{key: signal[key] for key in ("version", "through", "price", "base_crash", "base_rally",
                                                 "crash", "rally", "points", "pattern", "expansion", "reversal")})
 
 

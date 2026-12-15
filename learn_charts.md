@@ -345,3 +345,21 @@ The separate three-session study compares past periods with similar five-day dir
 ### Inspect false alarms
 
 Choose a session to replay the price path against intraday scores. Archived candles cannot recreate missing real-time flow, gamma, volume or receipt times. Review the actual recorded scans separately. An alert can occur after a large move has already begun. Lead time measures time remaining until a 2% closing-minute move from a prior extreme, not time before the move began. This page never changes orders or entries.
+
+## Chart Matches
+
+### Read a live pattern
+
+Choose SPX, SPY or QQQ, then open Chart Matches. During regular hours the reference ends at the latest verified cash minute. The 1m view uses 20 completed closes and the 3m view uses ten completed three-minute closes aligned to the open. If the current 3m candle is still building, the comparison uses the last completed one. Both views measure subsequent price changes from the displayed reference minute. Times are Eastern.
+
+### Read the score
+
+Each line is scaled to its own mean and standard deviation so different price levels can be compared. The search keeps one qualifying pattern per earlier session within 30 minutes of the reference time. A high score means the paths and available context resemble each other. It gives no probability of a winning trade.
+
+Compare the EMA 9/21 trend, completed five-minute trend efficiency, position relative to VWAP and the frozen value area, cumulative volume delta pressure, options flow and gamma. Missing fields earn no points. SPX cash has no share volume. Its volume context requires synchronized futures evidence. Positive dealer gamma describes exposure and does not imply a bullish move.
+
+### Inspect the next 15 minutes
+
+Compare outcomes with the same time on earlier days, then switch the highlighted session. The forward lines track the underlying. They omit option spreads, execution timing and fees. Use the separate breakout comparison to check whether the latest one-minute close crossed the upper band and whether its trend filter agreed.
+
+During regular hours, choose the same expiration scope as the saved scans to compare options data. After the close, choose a saved session and minute. Replay uses recorded 0 DTE options data where available. The options flow comparison uses signed pressure from one-minute or five-minute bins, or a blend when both are available. Reveal its later path only after inspecting the comparison. Archive bars can differ from what arrived in real time. This study cannot reserve or fill a trade.

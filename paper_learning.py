@@ -11,7 +11,7 @@ from instrument_universe import is_security
 from kli_review import valid_bar
 from market_session import active_session, calendar, rth_bounds
 from paper_evidence import EVENT, setup_review
-from terminal_data import numeric, price_bars, time_or_none
+from terminal_data import numeric, positive, price_bars, time_or_none
 from tradytics_feed import Feed, FeedError, Snapshot
 from v3_provenance import display_only
 
@@ -45,7 +45,7 @@ def _cash_history(journal, symbol, day, source, now, schwab, webull):
         rows = price_bars(Feed(snap),symbol,max(now,snap.received_at))
     else:
         return [], "recorded scan bars only", False
-    by_time = {}
+    by_time, chart_weights = {}, {}
     duplicates = set()
     for row in rows:
         at = time_or_none(row.get("time_utc"))
@@ -53,6 +53,15 @@ def _cash_history(journal, symbol, day, source, now, schwab, webull):
                 or row.get("forming") or row.get("closed") is False):
             continue
         bar = {"time_utc":at.isoformat(),**{k:row[k] for k in ("open","high","low","close")},"closed":True}
+        # Preserve observed ETF weights for future chart comparisons. The cash
+        # index has no share volume. Never manufacture a missing minute VWAP.
+        if symbol in ("SPY", "QQQ"):
+            size, avg = numeric(row.get("volume")), positive(row.get("vwap"))
+            weight = [size, avg if avg and bar["low"] <= avg <= bar["high"] else None]
+            if size is None or size < 0 or (at in by_time and chart_weights.get(bar["time_utc"]) != weight):
+                chart_weights.pop(bar["time_utc"], None)
+            else:
+                chart_weights[bar["time_utc"]] = weight
         if at in by_time and by_time[at] != bar:
             duplicates.add(at)
         by_time[at] = bar
@@ -61,7 +70,7 @@ def _cash_history(journal, symbol, day, source, now, schwab, webull):
     if complete:
         journal.insert(f"{HISTORY}:{symbol}:{source}:{day}",symbol,HISTORY,day,max(now,snap.received_at),
             dict(source=source,symbol=symbol,session=day,label_only=True,complete=True,
-                 received_at=snap.received_at.isoformat(),bars=bars))
+                 received_at=snap.received_at.isoformat(),bars=bars,chart_weights=chart_weights))
     return bars, "complete historical session" if complete else "incomplete historical session", not complete
 
 

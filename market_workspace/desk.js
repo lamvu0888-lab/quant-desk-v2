@@ -315,6 +315,7 @@
     if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
     data=newData;
     if(offline)buttons('symbol',data.ticker);
+    $('chartMatches').hidden=Boolean(offline)||!['SPX','SPY','QQQ'].includes(data.ticker);
     stats();warnings();gammaGuide();sources();levelsPanel();premium();ladder(reset);tape();
     filters.update(data,Boolean(offline));
     studies.update(data);
@@ -354,6 +355,10 @@
     const b=e.target.closest('button');if(!b||!data)return;
     if(b.closest('#priceFilters,#filterToggle,#profileReadout'))return;
     const attr=b.dataset;
+    if(b.id==='chartMatches'){
+      if(!offline)post('setComponentValue',{dataType:'json',value:{action:'chart_matches',ticker:data.ticker,request:Date.now()}});
+      return;
+    }
     if(b.id==='warnings'){
       if(!offline)post('setComponentValue',{dataType:'json',value:{action:'warnings',ticker:data.ticker,request:Date.now()}});
       return;

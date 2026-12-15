@@ -11,6 +11,11 @@ from warning_backtest import EVENT_MOVES, study, timeline
 
 
 def archive(journal, symbol, cutoff, session=None):
+    return {day: (source, bars) for day, (source, bars, _) in
+            archived_sessions(journal, symbol, cutoff, session, weights=False).items()}
+
+
+def archived_sessions(journal, symbol, cutoff, session=None, *, weights=True):
     """Bound reads and deduplicate brokers. The same session gets only one vote."""
     if not journal or symbol not in SYMBOLS:
         return {}
@@ -25,7 +30,14 @@ def archive(journal, symbol, cutoff, session=None):
                 continue
             (day, _, source), bars = result
             if day not in sessions or source == "Schwab" and sessions[day][0] != "Schwab":
-                sessions[day] = (source, [bars[t] for t in sorted(bars)])
+                # Supplement only the matcher. Other studies keep their original inputs.
+                extra = row["payload"].get("chart_weights")
+                if weights and symbol != "SPX" and isinstance(extra, dict):
+                    for bar in bars.values():
+                        pair = extra.get(bar["time_utc"])
+                        if isinstance(pair, list) and len(pair) == 2:
+                            bar.update(volume=pair[0], vwap=pair[1])
+                sessions[day] = (source, [bars[t] for t in sorted(bars)], at)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             continue
     return {day: sessions[day] for day in sorted(sessions, reverse=True)[:15]}
