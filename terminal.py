@@ -431,6 +431,17 @@ def main():
     with st.container(key="qd_live_workspace"):
         workspace()
 
+    # The morning snapshot has its own clock. Quote updates never rebuild it.
+    if page == "Overview":
+        from morning_overview import render_morning
+
+        @st.fragment(run_every=None if preview or paused else 10)
+        def morning():
+            render_morning(journal, ticker, datetime.now(UTC), preview=preview)
+
+        with st.container(key="qd_morning_overview"):
+            morning()
+
 
 if __name__ == "__main__":
     main()
