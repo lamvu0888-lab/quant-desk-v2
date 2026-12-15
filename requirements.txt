@@ -12,3 +12,5 @@ tzdata>=2025.2
 pytest>=8,<10
 psycopg[binary]>=3.2,<4
 cryptography>=42
+
+Pillow>=11,<14

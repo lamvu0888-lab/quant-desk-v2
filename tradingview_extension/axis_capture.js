@@ -1,6 +1,7 @@
 // Observe labels as the chart paints its visible price axis. This script runs
 // in the page world so it can observe the chart's own canvas calls.
 (() => {
+  if(new URL(location.href).searchParams.get("qd_morning")==="1")return;
   const prototype = CanvasRenderingContext2D.prototype;
   const labels = new WeakMap();
   const eventName = "quant-desk-axis";

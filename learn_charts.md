@@ -363,3 +363,11 @@ Compare the EMA 9/21 trend, completed five-minute trend efficiency, position rel
 Compare outcomes with the same time on earlier days, then switch the highlighted session. The forward lines track the underlying. They omit option spreads, execution timing and fees. Use the separate breakout comparison to check whether the latest one-minute close crossed the upper band and whether its trend filter agreed.
 
 During regular hours, choose the same expiration scope as the saved scans to compare options data. After the close, choose a saved session and minute. Replay uses recorded 0 DTE options data where available. The options flow comparison uses signed pressure from one-minute or five-minute bins, or a blend when both are available. Reveal its later path only after inspecting the comparison. Archive bars can differ from what arrived in real time. This study cannot reserve or fill a trade.
+
+### Chart Match Breakout in Trade Plan
+
+Trade Plan shows an independent shadow strategy for SPX, SPY and QQQ. It evaluates when the workspace refreshes. The main plan and the seven paper books keep their existing rules. No shadow result reserves a contract, changes a stop or triggers an order.
+
+The strategy starts at 10:00 a.m. ET and stops with 15 minutes remaining. The 1m and 3m charts must share at least three earlier dates with same-time returns available. On each chart at both horizons, two thirds of those dates must agree on direction and the median matched return minus that date's same-time return must favor that direction. Flat outcomes count in the denominator. The dates overlap across comparisons, so the four rows are not four independent samples.
+
+WATCH also needs agreement from the last four completed 5m candles. A 1m close strictly through the preceding three candles' high or low confirms the breakout. The other edge invalidates it. The reference levels roll with each close. Outside regular hours, use the dated replay and reveal the outcome separately. The sample minimum and vote threshold are research settings. A confirmation provides no estimate of expected option profit.

@@ -1,4 +1,5 @@
 (() => {
+  if(new URL(location.href).searchParams.get("qd_morning")==="1")return;
   if(document.getElementById("qd-tv-root"))return;
   const {scopes,modes,filterDefaults,snapshotRefreshMs,validFilters,validSymbol,cashIndex,scopeLabel,glyph,money,usd}=QDesk;
   const defaultBubbleOpacity=65;

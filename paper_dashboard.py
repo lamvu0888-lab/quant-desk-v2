@@ -142,6 +142,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     entry_ready = Event()
     research = None
     next_research = 0.0
+    next_chart_cleanup = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
 
     def fresh_permission(symbol, feature):
@@ -269,6 +270,12 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
             now = clock()
             # Run once at startup to catch recent sessions, then poll only in the
             # scheduled report/feedback window rather than searching all night.
+            if research_pool and time.monotonic() >= next_chart_cleanup:
+                # Scrub only expired extension images. Use the background research
+                # executor, never the paper quote, entry, exit or plan hot paths.
+                from morning_capture import cleanup
+                next_chart_cleanup = time.monotonic() + 300
+                research_pool.submit(cleanup, journal, now)
             review_close = rth_bounds(active_session(now))[1] if research_pool else None
             review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
             if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research

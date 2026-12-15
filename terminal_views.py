@@ -1483,6 +1483,8 @@ def trade_plan(ctx):
                            "Status": "Exit pending" if p.get("exit_qty") else p.get("exit_status", "HOLD"),
                            "Details": p.get("reason")} for p in profiles], hide_index=True, width="stretch")
             st.link_button("Open Paper Trading ledger", ledger_url)
+    from chart_match_plan import panel as breakout_panel
+    breakout_panel(ctx, read, decision, managing=bool(positions), fresh_pair=_current_cash_pair)
     profile_panel(ctx)
     paper_worker_status(ctx)
     with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:

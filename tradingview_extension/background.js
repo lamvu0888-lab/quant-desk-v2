@@ -1,4 +1,4 @@
-importScripts("common.js","research.js","quota.js","spreads.js","view_settings.js");
+importScripts("common.js","research.js","quota.js","spreads.js","view_settings.js","morning_scheduler.js");
 const endpointCache=new Map();
 const endpointInflight=new Map();
 const {snapshotRefreshMs, cashIndex, validSymbol, printDte, sideOf} = QDesk;

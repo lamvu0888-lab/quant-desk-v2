@@ -134,11 +134,12 @@ const markup=fs.readFileSync(new URL("popup.html",files),"utf8");
 const nodes=Object.fromEntries([...markup.matchAll(/id="([^"]+)"/g)].map(([,id])=>[id,{
   value:"",addEventListener(event,callback){this[event]=callback;},append(){}
 }]));
-const saved={},session={};
+const saved={},session={},messages=[];
 const store=state=>({get:async()=>state,set:async v=>Object.assign(state,v),remove:async k=>delete state[k]});
 const popup=vm.createContext({
   document:{getElementById:id=>nodes[id],createElement:()=>({})},
-  chrome:{storage:{local:store(saved),session:store(session),onChanged:{addListener(){}}}},QDesk
+  chrome:{storage:{local:store(saved),session:store(session),onChanged:{addListener(){}}},
+    runtime:{id:"extension-id",sendMessage:async msg=>{messages.push(msg.type);return {ok:true};}}},QDesk
 });
 vm.runInContext(fs.readFileSync(new URL("popup.js",files),"utf8"),popup);
 await new Promise(resolve=>setImmediate(resolve));
@@ -160,4 +161,18 @@ nodes.feedMode.input();
 await nodes.save.click();
 assert.equal(saved.feedMode,"direct");
 assert(!session.gatewayToken);
+assert.equal(nodes.morningId.textContent,"extension-id");
+assert.equal(nodes.morningEnabled.checked,false);
+assert(!Object.hasOwn(saved,"morningEnabled"));
+await nodes.morningPair.onclick({currentTarget:nodes.morningPair});
+await nodes.morningDry.onclick({currentTarget:nodes.morningDry});
+await nodes.morningAll.onclick({currentTarget:nodes.morningAll});
+assert.deepEqual(messages,["QD_MORNING_PAIR","QD_MORNING_TEST","QD_MORNING_TEST_ALL"]);
+assert(!Object.hasOwn(saved,"morningEnabled"));
+nodes.morningEnabled.checked=true;
+await nodes.morningEnabled.change();
+assert.equal(saved.morningEnabled,true);
+nodes.morningEnabled.checked=false;
+await nodes.morningEnabled.change();
+assert.equal(saved.morningEnabled,false);
 console.log("Passed popup validation, source switching and session-only token checks.");

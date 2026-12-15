@@ -154,7 +154,7 @@ def completed_result(obj, schema):
 
 
 def structured(journal, key, model, effort, name, instructions, data, schema, ident,
-               *, get=os.getenv, post=None, lookup=None, now=None, group=None):
+               *, get=os.getenv, post=None, lookup=None, now=None, group=None, chart_images=None):
     if not key:
         raise IntelligenceError("OpenAI key unavailable.")
     content = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=True)
@@ -165,9 +165,26 @@ def structured(journal, key, model, effort, name, instructions, data, schema, id
     size = len(json.dumps(request, ensure_ascii=False).encode())
     if size > 48000:
         raise IntelligenceError("Structured AI snapshot exceeds the allowed size.")
+    # The 48 KB text ceiling stays intact. Only the paired, sanitized premarket
+    # packet may add images. No remote URLs or screenshots of the whole browser.
+    vision_allowance = 0
+    if chart_images is not None:
+        from morning_capture import INTERVALS, MAX_URL, PREFIX
+        if (name != "plan" or data.get("stage") != "Premarket" or len(chart_images) != len(INTERVALS)
+                or not all(isinstance(url,str) and url.startswith(PREFIX) and len(url) <= MAX_URL
+                           for url in chart_images)):
+            raise IntelligenceError("Invalid premarket chart attachment.")
+        blocks = [{"type": "input_text", "text": content}]
+        for frame, url in zip(("5m","10m","15m","1h","2h","4h","1D"),chart_images):
+            blocks.extend([{"type":"input_text","text":frame},
+                           {"type":"input_image","image_url":url,"detail":"high"}])
+        request["input"] = [{"role":"user","content":blocks}]
+        # Reserve conservatively for each fixed 960x540 image, then reconcile
+        # actual API usage through the existing shared daily and monthly limits.
+        vision_allowance = 8192*len(chart_images)
     fingerprint = hashlib.sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     # Use bytes as a conservative token ceiling and allow for protocol framing.
-    cap = ((size+2048)*RATES[model][2] + OUTPUT_LIMIT*RATES[model][3])/1e6
+    cap = ((size+2048+vision_allowance)*RATES[model][2] + OUTPUT_LIMIT*RATES[model][3])/1e6
     day = (now or datetime.now(timezone.utc)).astimezone(ET).date()
     claim = reserve(journal, day, cap, ident=ident, group=group, get=get, fingerprint=fingerprint)
     if isinstance(claim, Receipt):
