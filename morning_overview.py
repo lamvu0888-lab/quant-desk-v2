@@ -8,6 +8,7 @@ import streamlit as st
 
 from market_session import ET, rth_bounds
 from morning_capture import FEEDS, INTERVALS, SYMBOLS
+from morning_levels import CASH_LABELS, guide, price_text
 from paper_plan_history import _validated_plan
 from terminal_data import time_or_none
 from v3_provenance import display_plan
@@ -48,12 +49,12 @@ def select_morning(db, sql, day, opened, now):
         if not plan or not plan["context"] or not str(plan["model"]).startswith("gpt-"):
             continue
         sample = plan["input"]
-        if (sample.get("stage") != "Premarket" or display_plan(sample)
+        if (sample.get("stage") != "Premarket" or display_plan(sample) or not isinstance(sample.get("levels"), dict)
                 or time_or_none(sample["as_of"]) < start):
             continue
         capture = verified_capture(plan, opened)
         if capture or symbol not in plans:
-            plans[symbol] = dict(at=plan["at"], source=sample["source"], model=plan["model"],
+            plans[symbol] = dict(at=plan["at"], source=sample["source"], model=plan["model"], levels=sample["levels"],
                                  legs=plan["legs"], context=plan["context"], capture=capture)
     return plans
 
@@ -69,18 +70,47 @@ def _clock(value):
 
 
 def _level(leg, key, title):
-    price = f'{leg[key]:,.4f}'
-    price = price[:-2] + price[-2:].rstrip("0")
-    label = leg[key + "_label"].replace("ATH ", "After-hours ").replace("RTH ", "Prior session ").replace("PRE ", "Premarket ")
+    price = price_text(leg[key])
+    label = leg[key + "_label"]
+    label = CASH_LABELS.get(label, label)
     return f'<div><small>{title}</small><strong>{price}</strong><small>{escape(label)}</small></div>'
 
 
-def _scenario(name, leg):
+def _guide_html(rows):
+    if not rows:
+        return '<p>No verified cash levels were saved for this plan.</p>'
+    lines = []
+    for row in rows:
+        notes = "".join(f'<div class="mo-note">{escape(note)}</div>' for note in row.notes)
+        higher = f'↑ {price_text(row.higher)}' if row.higher else "No higher level"
+        lower = f'↓ {price_text(row.lower)}' if row.lower else "No lower level"
+        lines.append(f"""<div class="mo-step">
+            <div class="mo-price">{price_text(row.price)}<small>{escape(" · ".join(row.labels))}</small></div>
+            <div class="up"><small class="mo-mobile">Hold / break ↑</small>{higher}</div>
+            <div class="down"><small class="mo-mobile">Reject / break ↓</small>{lower}</div>{notes}</div>""")
+    return f"""<div class="mo-guide">
+        <b>Level by level · Cash prices</b>
+        <p>A hold from above points to the next higher level. A rejection from below points to the next lower one.
+        On a break, follow that direction only if the retest holds. A failed break puts the opposite level back in play.</p>
+        <div class="mo-step mo-head"><div>Price</div><div>Holds or breaks up</div><div>Rejects or breaks down</div></div>
+        {''.join(lines)}
+        <small>Quant Desk derives the arrows from the morning cash levels. They mark nearby checkpoints.
+        Only labeled targets belong to active scenarios. Wait levels are for observation.
+        A price touch alone does not trigger a paper trade.</small></div>"""
+
+
+def _scenario(name, leg, watch=None):
     wait = leg["setup"] == "Wait"
     side = "wait" if wait else "up" if name in ("A", "C support") else "down"
     letter = name[0]
     levels = ""
-    if not wait:
+    if wait and watch:
+        observation = {"A": "Reclaim", "B": "Breakdown", "C support": "Bounce", "C resistance": "Rejection"}[name]
+        neighbor = watch.higher if name in ("A", "C support") else watch.lower
+        next_step = f"Next checkpoint {price_text(neighbor)}" if neighbor else "No further level on this side"
+        levels = (f'<div class="mo-observe">{observation} watch · <b>{price_text(watch.price)}</b>'
+                  f'<small>{next_step} · Watch only</small></div>')
+    elif not wait:
         values = "".join(_level(leg, key, label) for key, label in
                          (("trigger", "Trigger"), ("invalidation", "Invalidation"), ("target", "Target")))
         levels = (f'<div class="mo-levels">{values}</div><div class="mo-checks">'
@@ -102,12 +132,15 @@ def _card(symbol, plan, due):
                       ("text fallback", "no complete capture") else "TradingView chart inclusion could not be verified.")
     basis = "Spreadex gives overnight context only. " if symbol == "SPX" and capture else ""
     color = "down" if context["bias"] == "Bearish" else "up" if context["bias"] == "Bullish" else "wait"
-    cards = "".join(_scenario(name, plan["legs"][name]) for name in TITLES)
+    rows, watches = guide(plan["levels"], plan["legs"])
+    by_price = {row.price: row for row in rows}
+    cards = "".join(_scenario(name, plan["legs"][name], by_price.get(watches.get(name))) for name in TITLES)
     return f"""<div class="mo-plan">
         <div class="mo-summary"><b class="{color}">{symbol} · {escape(context['bias'])} · {escape(context['regime'])}</b>
         <span class="{'mo-late' if late else ''}">{'Late · ' if late else ''}Published {published} ET</span></div>
         <div class="mo-source{' mo-late' if not capture else ''}">{provenance}</div>
         <div class="mo-source">{basis}Cash levels from {escape(plan['source'])} · {escape(plan['model'])}</div>
+        {_guide_html(rows)}
         <p class="mo-risk"><b>Key risk</b> &nbsp; {escape(context['risk_factor'])}</p>
         <div class="mo-grid">{cards}</div></div>"""
 
@@ -119,6 +152,17 @@ _STYLE = """
 .mo-plan .mo-summary b {font-size:1.12rem}
 .mo-plan .mo-summary span,.mo-plan .mo-source,.mo-plan .mo-checks,.mo-plan small {color:#b5c4d8;font-size:.82rem}
 .mo-plan .mo-source {margin-top:3px}
+.mo-plan .mo-guide {margin:14px 0;border:1px solid #344457;background:#0e151f;border-radius:10px;padding:14px}
+.mo-plan .mo-guide p {margin:4px 0 12px;color:#c0cede;font-size:.87rem}
+.mo-plan .mo-step {display:grid;grid-template-columns:1fr 1fr 1fr;align-items:baseline;gap:5px 12px;
+    border-top:1px solid #2b394d;padding:10px 0;font-size:1rem;font-weight:650;font-variant-numeric:tabular-nums}
+.mo-plan .mo-price {color:#f8fafc}
+.mo-plan .mo-step small {font-weight:400;font-size:.8rem}
+.mo-plan .mo-step .mo-mobile {display:none}
+.mo-plan .mo-note {grid-column:1/-1;font-size:.87rem;font-weight:400;color:#cedaeb}
+.mo-plan .mo-head {align-items:end;color:#b8cbdf;font-size:.81rem;line-height:1.3}
+.mo-plan .mo-guide>small {display:block;border-top:1px solid #344457;padding-top:10px}
+.mo-plan .mo-observe {margin-top:10px;padding-left:10px;border-left:2px solid #92a9c4}
 .mo-plan .mo-risk {border-left:3px solid #dab779;padding:5px 12px;margin:14px 0;background:#191e27}
 .mo-plan .mo-late {color:#ffca81!important}
 .mo-plan .mo-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -134,6 +178,15 @@ _STYLE = """
 .mo-plan .mo-leg p {margin:10px 0 0;color:#d4deed}
 .mo-plan p {font-size:.92rem;line-height:1.52}
 @container (max-width:760px) {.mo-plan .mo-grid {grid-template-columns:1fr}}
+@container (max-width:500px) {
+    .mo-plan .mo-guide {padding:10px}
+    .mo-plan .mo-step {gap:5px 6px;font-size:.92rem}
+    .mo-plan .mo-head {display:none}
+    .mo-plan .mo-step small {font-size:.76rem}
+    .mo-plan .mo-step .mo-mobile {display:block;font-size:.71rem;line-height:1.3;margin-bottom:3px}
+    .mo-plan .mo-step {align-items:start}
+}
+@container (max-width:320px) {.mo-plan .mo-step {font-size:.8rem}.mo-plan .mo-head {font-size:.72rem}}
 @container (max-width:340px) {.mo-plan .mo-leg {padding:10px}.mo-plan small {font-size:.72rem}.mo-plan .mo-levels strong {font-size:.96rem}}
 </style>
 """
