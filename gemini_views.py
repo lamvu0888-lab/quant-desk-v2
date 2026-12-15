@@ -13,7 +13,7 @@ from terminal_data import eastern_display, et_time, time_or_none
 
 
 @st.cache_data(ttl=10, max_entries=80, show_spinner=False)
-def session_view(symbol, day, identity, _journal, now):
+def session_view(symbol, day, identity, _journal, now, *, include_worker=False):
     with _journal.connection() as db:
         attempt, published = display_plans(db, _journal.sql, symbol, day, now)
         versions = display_versions(db, _journal.sql, symbol, day, now)
@@ -21,7 +21,18 @@ def session_view(symbol, day, identity, _journal, now):
         gates = observations_at(db, _journal.sql, symbol, "abc_plan_gate", day, now, 2)
         kind = "abc_futures_reference" if symbol == "SPX" else "abc_etf_reference"
         refs = observations_at(db, _journal.sql, symbol, kind, day, now, 4)
-    return attempt, published, scans, versions, gates, [r["payload"] for r in refs]
+        result = attempt, published, scans, versions, gates, [r["payload"] for r in refs]
+        if include_worker:
+            # Read the single current heartbeat on the same connection. Validate its
+            # timestamps against the exact display clock on every render, even on cache hits.
+            row = db.execute("SELECT payload FROM qd25_observation WHERE id='paper:watchlist:health' "
+                             "AND symbol='DESK' AND kind='paper_watchlist_health' AND scope='watchlist'").fetchone()
+            try:
+                health = json.loads(row[0]) if row else {}
+            except (TypeError, ValueError):
+                health = {}
+            return (*result, health)
+    return result
 
 
 def _frame_summary(data, frame):
@@ -157,10 +168,16 @@ def scenario_panel(ctx, plan=None, read=None, *, live=False):
             at = observed or datetime.now(timezone.utc)
             day = observed.astimezone(ET).date() if observed and session_state(observed)["status"] == "PREMARKET" else ctx.session
             cutoff = view_cutoff(at, live)
-            attempt, daily, scans, versions, gates, references = session_view(ctx.ticker, str(day), identity, ctx.journal, cutoff)
+            attempt, daily, scans, versions, gates, references, *worker = session_view(
+                ctx.ticker, str(day), identity, ctx.journal, cutoff, include_worker=live)
         except Exception:
             st.caption("AI planning journal unavailable. Check the workers’ setup and the dashboard’s read access.")
             return
+        if worker:
+            from paper_scan_health import worker_permissions
+            policy = worker_permissions(worker[0], ctx.ticker, at)
+            st.caption(f"{ctx.ticker} · A/B/C paper entries {policy['abc_paper_entries']} · "
+                       f"Worker check {et_time(policy['checked_at'])}")
         if (getattr(ctx, "ai_plans_enabled", False) and plan and read and plan.get("price_context_ready") and plan.get("symbol") == ctx.ticker
                 and not plan.get("demo") and observed and session_state(observed)["status"]=="OPEN"):
             if st.button(f"Request A/B/C plan for {ctx.ticker}", key="request_abc_"+ctx.ticker):

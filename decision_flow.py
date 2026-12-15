@@ -10,9 +10,9 @@ from adaptive_exits import propose as propose_exits
 from data_utils import DataError, field, utc
 from dealer_hedging import hedge_scenarios, hedge_snapshot, level_crossings
 from dealer_integrity import validate_exposure
-from futures_proxy import price_confirmation, recent_pressure, pressure_health
+from futures_proxy import price_confirmation, recent_pressure, pressure_health, webull_price_denial
 from flow_diagnostics import flow_health
-from schwab_futures import fetch_context as schwab_futures_context
+from schwab_futures import fetch_context as schwab_futures_context, stream_return
 from v3_provenance import simulated_context, simulated_feed
 from early_flow import confirmation
 from footprint_policy import DISABLED as FOOTPRINT_DISABLED, footprint_enabled
@@ -167,9 +167,9 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
                     read.setdefault("independent_footprints", {})[root] = standalone_footprint_health(
                         raw, root, contract, minute_close, ctx.now)
             if feed.error or not feed.snapshot or simulated_feed(feed) or feed_has_delay(feed) or feed.snapshot.meta.get("delay_minutes") != 0:
+                denial = webull_price_denial(feed.error)
                 futures_status[root] = {
-                    "price": ("Webull rejected the candle request" if feed.error and "HTTP 403" in str(feed.error)
-                              else "Waiting for verified zero-delay Webull candles"),
+                    "price": (f"Webull HTTP 403 · {denial}" if denial else "Waiting for verified zero-delay Webull candles"),
                     "footprint": "Waiting for a verified contract" if use_footprint else FOOTPRINT_DISABLED,
                 }
                 continue
@@ -208,6 +208,8 @@ def build_decision(ctx, read, *, warm_options=True, defer_contract=False):
             pressure = recent_pressure(points, minute_close)
             if pressure is not None:
                 cvd_proxy = {**pressure, "symbol": ctx.ticker, "quality": "footprint"}
+    if cross_market is None:
+        cross_market = stream_return(ctx, minute_close)
     future_proxy = schwab_futures_context(ctx, minute_close)
     if future_proxy:
         leg = future_proxy["legs"][future_proxy["primary"]]
@@ -433,8 +435,8 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
     trace = None
     watch_rank = (plan["status"] == "GET READY" and plan.get("rank_contracts")
                   and (getattr(ctx, "paper_atm_selection", False) or (plan.get("model") or {}).get("p_tp1") is not None))
-    if (isinstance(attempts, dict) and track in EXECUTION_BOOKS and (plan["status"] in ENTRY_STATES or watch_rank)
-            and not ctx.preview and "gemini" not in plan):
+    if (isinstance(attempts, dict) and (plan["status"] in ENTRY_STATES or watch_rank) and not ctx.preview
+            and ((track in EXECUTION_BOOKS and "gemini" not in plan) or plan.get("standalone_abc") is True)):
         from paper_rank_audit import RankAttempt
         trace = RankAttempt(plan, plan.get("option_quote") or getattr(ctx, "paper_display_quote", None), ctx)
         attempts[track] = trace

@@ -6,7 +6,15 @@ The SPX index has no executed share volume. During cash regular hours, a configu
 
 The CVD panel uses the Market Data Production quotes endpoint, with symbols /ES and /MES and the quote and reference field groups. The worker warms these quotes between full scans. The existing in-process cache limits this endpoint to a combined request every three seconds while active. A display running in a different process may poll independently. The adapter requires a real-time FUTURE, a concrete active quarterly contract, recent exchange trade time, last size, cumulative volume and last price. Missing entitlements, delayed quotes, closed sessions or inadequate sampling leave the estimate unavailable.
 
-The SPX paper profile has a separate streaming fallback described below. Level One updates can combine many executions. The stream does not establish the aggressor side of each trade. Actual availability for this brokerage account requires authorized market-hour observation. [Schwab Market Data Production](https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production) · [Schwab client streaming fields](https://schwab-py.readthedocs.io/en/latest/streaming.html)
+The paper worker also uses its existing authorized Schwab futures stream. Level One updates can combine many executions. The stream does not establish the aggressor side of each trade. Actual availability for this brokerage account requires authorized market-hour observation. [Schwab Market Data Production](https://developer.schwab.com/products/trader-api--individual/details/specifications/Market%20Data%20Production) · [Schwab client streaming fields](https://schwab-py.readthedocs.io/en/latest/streaming.html)
+
+## Worker fallback and diagnostics
+
+The paper worker first checks the Webull ES/MES return. When unavailable, two completed Schwab chart bars for the same active contract can establish the return. Each bar must have positive volume and must be received by the scan cutoff. The latest trade must be in the current minute and at most 12 seconds old. An eligible sampled futures return remains the final fallback. All of these returns are comparison data only. Cash price, triggers, levels and fills still require a verified cash source.
+
+For estimated CVD, the worker prefers qualified Level One samples and falls back to the pinned REST snapshot. It never combines the two transports. A Level One update needs a current trade time, a volume counter and a valid last size in that update to sign a print. Unclassified increments still count in the coverage denominator. Chart bar volume alone cannot establish the trade side. The public app uses its own REST feed for the live chart and shows the worker's separate data sources and times in **Paper worker status**. No extra socket opens.
+
+An explicit Webull futures HTTP 403 pauses automatic retries for that root and session for 15 minutes. Cash, options and Schwab continue independently. The worker records the failed endpoint when known. The daily report separates the after-close Webull probe from counts of Schwab peer-price, sampled CVD and profile observations recorded during that session. The probe cannot establish whether a footprint subscription exists when footprint is disabled.
 
 ## How the estimate works
 

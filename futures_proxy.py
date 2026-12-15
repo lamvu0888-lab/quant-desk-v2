@@ -5,6 +5,16 @@ from data_utils import DataError, number, records, reported_delay, utc
 from market_session import rth_bounds
 
 
+def webull_price_denial(error):
+    """Only return a fixed label for a confirmed price request HTTP 403."""
+    if not error or not re.search(r"\bHTTP 403\b", str(error)):
+        return None
+    for stage in ("contracts", "candles", "snapshot"):
+        if str(error).startswith("Futures " + stage + ":"):
+            return stage
+    return "price"
+
+
 def footprint_distribution(row, buy_total, sell_total):
     """Preserve actual price bins only if both sides reconcile to the provider totals."""
     from terminal_data import numeric

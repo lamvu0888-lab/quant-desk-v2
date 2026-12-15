@@ -90,16 +90,34 @@ def _windows(rows, outcome):
     return selected
 
 
-def _futures_probe(journal, webull, day, now):
+def _schwab_scans(scans):
+    """Count actual intraday worker observations, never invent after-close quotes."""
+    from schwab_profile import BARS, LIVE, LABEL
+    prices, samples, volume = Counter(), Counter(), Counter()
+    for _, scan in scans:
+        peer = scan.get("schwab_peer") or {}
+        if peer.get("price") in ("streamed futures bars","sampled futures return"):
+            prices[peer["price"]] += 1
+        if peer.get("cvd") in ("Level One","REST"):
+            samples[peer["cvd"]] += 1
+        profile = (scan.get("profile_shadow") or {}).get("volume_source")
+        if profile in (BARS, LIVE, LABEL):
+            volume[profile] += 1
+    return dict(scans=len(scans), peer_price=dict(prices), estimated_cvd=dict(samples), volume_profile=dict(volume))
+
+
+def _futures_probe(journal, webull, day, now, scans=()):
     """A post-close read verifies the deployed decoder without authorizing any entry."""
     saved = journal.records("SPX","paper_futures_health",scope=day,limit=1)
     use_footprint = footprint_enabled()
     if (saved and saved[0]["payload"].get("version")==VERSION
             and saved[0]["payload"].get("footprint_enabled")==use_footprint and not saved[0]["payload"].get("retry")):
         return saved[0]["payload"]
-    if webull is None:
-        return {}
     result = {"label_only":True,"session":day,"version":VERSION,"footprint_enabled":use_footprint}
+    if scans:
+        result["schwab_session"] = _schwab_scans(scans)
+    if webull is None:
+        return result if scans else {}
     for root in ("ES","MES"):
         value = {"price":"unavailable","footprint":"unavailable" if use_footprint else FOOTPRINT_DISABLED}
         try:
@@ -114,10 +132,13 @@ def _futures_probe(journal, webull, day, now):
                     value["footprint"] = ("access denied" if isinstance(fp,FeedError) and fp.status=="FOOTPRINT ACCESS DENIED" else
                                           "unavailable" if isinstance(fp,FeedError) else "observed" if fp.data.get("points") else "no finalized minutes")
         except Exception as exc:
+            from futures_proxy import webull_price_denial
             value["error_type"] = type(exc).__name__
             status = re.search(r"\bHTTP ([1-5][0-9]{2})\b",str(exc))
             if status:
                 value["http_status"] = int(status[1])
+            if stage := webull_price_denial(exc):
+                value.update(price="Webull access denied", request=stage)
         result[root] = value
     result["retry"] = any(v.get("price")!="verified" and v.get("http_status") not in (401,403)
                           or v.get("footprint")=="unavailable" and v.get("error_type")=="BudgetPause"
@@ -155,7 +176,7 @@ def run(journal, now, permissions, *, schwab=None, webull=None):
                 if scope == str(day):
                     health[symbol] = {"status":"no recorded paper scans"}
                 continue
-            futures = _futures_probe(journal,webull,scope,now) if symbol=="SPX" and scope==str(day) else {}
+            futures = _futures_probe(journal,webull,scope,now,scans) if symbol=="SPX" and scope==str(day) else {}
             histories, coverage, retry = {}, {}, bool(futures.get("retry"))
             for source in sorted({p["source"] for _,p in scans}):
                 try:
@@ -219,4 +240,7 @@ def render_report(report):
                                                "underlying_path","gate","source")}
                           for r in report["setups"]],hide_index=True,width="stretch")
     if report.get("futures_probe"):
-        st.write("After-close ES/MES data check",{k:v for k,v in report["futures_probe"].items() if k in ("ES","MES")})
+        if prices := {k:v for k,v in report["futures_probe"].items() if k in ("ES","MES")}:
+            st.write("After-close Webull ES/MES data check", prices)
+        if schwab := report["futures_probe"].get("schwab_session"):
+            st.write("Schwab ES/MES observations during the cash session", schwab)

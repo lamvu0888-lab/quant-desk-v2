@@ -85,6 +85,18 @@ def test_opening_counterfactual_keeps_other_gates(monkeypatch,premium,expected):
     assert not plan["contract_recommendation"] and plan["status"] in {"GET READY","REVERSAL WATCH"}
 
 
+def test_dec15_archived_spy_rejections_preserve_the_best_priced_near_money_ratio():
+    from paper_evidence import _best_rejected_ratio
+    item = {"near_money": True, "eligible": False}
+    row = dict(rank_mode="paper_atm", status="unavailable", gate="Stale quote",
+               evaluated=[dict(item, risk_reward=1.040706), dict(item, risk_reward=.963),
+                          dict(item, risk_reward=2, near_money=False), dict(item, risk_reward=None)])
+    assert _best_rejected_ratio(row) == 1.0407
+    assert _best_rejected_ratio(dict(row, best_rejected_reward_risk=1.11815)) == round(1.11815, 4)
+    assert _best_rejected_ratio(dict(row, status="qualified")) is None
+    assert _best_rejected_ratio(dict(row, evaluated=[dict(item, risk_reward="NaN")])) is None
+
+
 def test_archived_spx_risk_does_not_disappear_behind_stale_or_leak_raw_books(tmp_path):
     from contract_recommendation import OUTSIDE_NEAR_MONEY
     from paper_engine import PaperLedger

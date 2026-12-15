@@ -198,8 +198,8 @@ def checklist(sig, plan):
         details.append("SPX has no native trading volume. Observed CVD requires synchronized ES or MES footprint.")
         if feed_status:
             details.append(" · ".join(f"{root}: {state['footprint']}" for root, state in feed_status.items()) + ".")
-        if sampled:
-            details.append(sampled + ".")
+    if cash_index and sampled:
+        details.append(sampled + ".")
     flow_next = {"Conflicting":"Watch whether premium flow and signed volume return to the same direction.",
                  "Supportive":("Watch whether both remain aligned into the next completed minute." if use_footprint else
                                "Watch whether netflow remains aligned into the next completed minute.")}.get(flow_status,

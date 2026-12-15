@@ -12,7 +12,7 @@ import time
 
 import requests
 
-from instrument_universe import FEATURES, feature_map
+from instrument_universe import DEFAULT_MONITORED, FEATURES, feature_map
 from monitor_storage import CONFIG_PATH, SharedStore, validate_watchlist
 
 POLL = 30
@@ -135,6 +135,8 @@ class PaperWatchlist:
         self.ticking = ticking
         self.snapshot = None
         self.state = None
+        self.abc_scheduler = False
+        self.abc_comparison_entries = False
         self.revision = None
         self.last_success = None
         self.next_attempt = 0.
@@ -178,7 +180,14 @@ class PaperWatchlist:
                 self.last_success = datetime.fromisoformat(previous["last_success_at"])
                 self.revision = previous.get("revision")
         snapshot = self.verified()
+        # Report effective worker state separately from conditional entry decisions.
+        # A saved heartbeat is never an authorization for a later scan or fill.
+        comparison = self.abc_scheduler and self.abc_comparison_entries
+        eligible = [s for s in DEFAULT_MONITORED if comparison and snapshot and
+                    all(s in snapshot.grants.get(f, ()) for f in ("monitor", "paper", "ai"))]
         payload = dict(status=self.state, revision=self.revision, worker_revision=self.worker_revision,
+                       abc_scheduler=self.abc_scheduler, abc_comparison_entries=comparison,
+                       abc_comparison_symbols=eligible,
                        grants=snapshot.grants if snapshot else None, last_success_at=self.last_success.isoformat() if self.last_success else None,
                        valid_until=valid_until.isoformat() if valid_until else None, checked_at=now.isoformat(),
                        next_attempt_at=(now+timedelta(seconds=max(0.,self.next_attempt-self.ticking()))).isoformat(),

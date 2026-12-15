@@ -10,9 +10,10 @@ from urllib.parse import urlsplit
 import requests
 
 from market_session import rth_bounds
-from schwab_futures import MAX_GAP, MINUTE, MULTIPLIER
+from schwab_futures import MAX_GAP, MINUTE, MULTIPLIER, SampledFutures
 from schwab_profile import BARS, LIVE, MIN_BARS, ProfileSampler, Window
 from terminal_data import numeric, positive, time_or_none
+from tradytics_feed import Feed, Snapshot
 
 PREFERENCES = "https://api.schwabapi.com/trader/v1/userPreference"
 LEVEL = "LEVELONE_FUTURES"
@@ -72,6 +73,7 @@ class Leg:
         self.last = None
         self.trades = deque(maxlen=64)
         self.sampler = ProfileSampler()
+        self.flow = SampledFutures()
         self.sampled = []
         self.charts = deque(maxlen=390)
         self.reason = reason
@@ -118,6 +120,14 @@ class Leg:
         self.last = dict(at=at, last=price, total=total, received=received, contract=code)
         self.trades.append(self.last)
         self.sampled = self.sampler.update(self.last)
+        size = positive(row.get("9"))
+        quote_at = time_or_none(row.get("10"))
+        if not quote_at or not self.bounds[0] <= quote_at <= received:
+            quote_at = None
+        self.flow.append_trade(self.root, dict(self.last,
+            size=size if size and size.is_integer() and size <= total else None,
+            bid=positive(row.get("1")), ask=positive(row.get("2")),
+            bid_at=quote_at, ask_at=quote_at))
         self.reason = "warming"
 
     def chart(self,row,received):
@@ -142,13 +152,20 @@ class Leg:
         self.charts.append(dict(symbol=self.last["contract"][1:], time_utc=start, received_at=received,
                                 open=o, high=h, low=l, close=c, volume=v))
 
+    def current_trade(self,now):
+        if not self.bounds[0] <= now < self.bounds[1]:
+            return None
+        trade = next((item for item in reversed(self.trades) if item["received"] <= now),None)
+        if (trade and now.replace(second=0,microsecond=0) <= trade["at"] <= trade["received"] <= now
+                and now-trade["at"] <= MAX_GAP):
+            return trade
+        return None
+
     def window(self,now):
         end = now.replace(second=0,microsecond=0)
         if not self.last:
             return Window(status=self.reason)
-        trade = next((item for item in reversed(self.trades) if item["received"] <= now),None)
-        if (not trade or not end <= trade["at"] <= trade["received"] <= now <= trade["at"]+MAX_GAP
-                or not self.bounds[0] <= now < self.bounds[1]):
+        if not self.current_trade(now):
             return Window(status="waiting for current trade")
         code = self.last["contract"][1:]
         charts = [b for b in self.charts if b["received_at"] <= now]
@@ -185,6 +202,26 @@ class StreamBook:
             return best
         return Window(status=" · ".join(f"{k} {v.status}" for k,v in options.items()))
 
+    def sampled_feed(self, now):
+        """Snapshot only observations received at or before the paper decision."""
+        legs = {}
+        receipts = []
+        for root, leg in self.legs.items():
+            trade = leg.current_trade(now)
+            if not trade:
+                continue
+            receipts.append(trade["received"])
+            # Chart bars remain separate from sampled trades: they may verify
+            # a return but cannot establish volume direction.
+            bars = [bar.copy() for bar in leg.charts if bar["received_at"] <= now][-2:]
+            receipts.extend(bar["received_at"] for bar in bars)
+            legs[root] = dict(contract=trade["contract"], last_trade=trade["at"].isoformat(),
+                              points=leg.flow.completed(root, now), bars=bars)
+        if not legs:
+            return Feed()
+        return Feed(Snapshot(legs, {"source":"Schwab","transport":"Level One","delay_minutes":0},
+                             max(receipts)))
+
 
 def send(ws,info,rid,service,command,parameters):
     ws.send(json.dumps({"requests":[dict(service=service,command=command,requestid=str(rid),
@@ -207,6 +244,10 @@ class FuturesStream:
     def window(self,now):
         with self.lock:
             return self.book.window(now) if self.book else Window(status=self.status)
+
+    def sampled_feed(self, now):
+        with self.lock:
+            return self.book.sampled_feed(now) if self.book else Feed()
 
     def start(self,session,authorized):
         if (self.stop.is_set() or self.conflict_session == session or time.monotonic()<self.retry_after
@@ -284,7 +325,7 @@ class FuturesStream:
                     raise StreamIssue("Schwab stream declined "+service)
                 enabled.add(service)
                 if service=="ADMIN":
-                    send(ws,info,2,LEVEL,"SUBS",dict(keys="/ES,/MES",fields="0,3,8,11,31,32,34,35"))
+                    send(ws,info,2,LEVEL,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,8,9,10,11,31,32,34,35"))
                     send(ws,info,3,CHART,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,4,5,6"))
                     pending.update({"2":LEVEL,"3":CHART})
                 elif service==LEVEL:

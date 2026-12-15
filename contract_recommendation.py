@@ -34,6 +34,7 @@ SIM_PATHS = 256
 CASH_EXPIRED_DURING_RANK = "Underlying cash quote expired during contract ranking."
 OUTSIDE_NEAR_MONEY = "Outside ATM and adjacent OTM strikes."
 EXPIRED_DURING_RANK = "Selected contract quote expired while evaluating this snapshot."
+BELOW_STRUCTURAL_FLOOR = "Target reward is below 1.35 times stressed stop loss after costs."
 
 
 def _dtes(listing, ctx):
@@ -172,8 +173,10 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
         target_net = (target_bid - ask) * spec.multiplier - 2 * fee
         rr = float(target_net / benchmark_loss)
         allowed = rr >= 1.35 if plan.get("structural_risk") else rr > 0
+        rejection = (BELOW_STRUCTURAL_FLOOR if plan.get("structural_risk")
+                     else "Insufficient target reward relative to stressed stop loss after costs.")
         return dict(eligible=allowed, quantity=qty, spread=spread_fraction(row),
-                    reason="Near-money paper contract" if allowed else "Insufficient target reward relative to stressed stop loss after costs.",
+                    reason="Near-money paper contract" if allowed else rejection,
                     cost=round(debit*qty, 2), risk_per_contract=benchmark_loss, risk_reward=rr,
                     target_net=round(float(target_net)*qty, 2), fee_per_side=fee, rate=rate, dividend=dividend,
                     iv=iv, delta=delta, gamma=gamma, theta=theta, vega=vega, target_premium=float(target_bid),
@@ -216,7 +219,7 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     elif sampling_floor <= 0:
         rejection = "The modeled gain is within Monte Carlo sampling noise."
     elif plan.get("structural_risk") and rr < 1.35:
-        rejection = "Target reward is below 1.35 times stressed stop loss after costs."
+        rejection = BELOW_STRUCTURAL_FLOOR
     elif base["mode"] == "conservative" and stressed_avg <= 0:
         rejection = "Expected net turns negative under IV contraction and wider exit spreads."
     explanation = (f"Modeled net ${avg*qty:,.2f} for {qty} contract(s), quoted spread {spread:.1%}, "
@@ -328,8 +331,10 @@ def _rank_key(row, mode):
     return -value, -row["score"], row["spread"],row["contract"]
 
 
-def _chain_sources(ctx, expiry, right, *, prior_webull=None, observe=None):
+def _chain_sources(ctx, expiry, right, *, prior_webull=None, observe=None, cache_only=False):
     kwargs = {"prior_webull": prior_webull} if prior_webull else {}
+    if cache_only:
+        kwargs["cache_only"] = True
     if observe:
         kwargs["observe"] = observe
     feed, source = contract_chain(ctx, expiry, right, broker_only=True, **kwargs)
@@ -339,11 +344,30 @@ def _chain_sources(ctx, expiry, right, *, prior_webull=None, observe=None):
     # A complete listing can still contain unusable timestamps or quotes.
     # The warmed secondary cache may price those series. The caller deduplicates
     # contracts already evaluated successfully by the primary broker.
-    other = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry, right=right, paused=ctx.paused)
+    other = ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry, right=right,
+                                 paused=ctx.paused or cache_only)
     other = live_feed(other)
     if observe:
         observe(other, "Schwab", expiry, "secondary broker read", "sent to ranker")
     yield other, "Schwab"
+
+
+def _paper_rejection(rows, symbol, spot, side, diagnostics):
+    """Explain the furthest check reached by the actual ATM/OTM books on either venue."""
+    near = [r for r in rows if (strike := positive(r.get("strike"))) and
+            _near_money_strike(symbol, spot, strike, side) and r.get("reason")]
+    priced = [r for r in near if numeric(r.get("risk_reward")) is not None]
+    if priced:
+        best = max(priced, key=lambda r: r["risk_reward"])
+        diagnostics["best_rejected_reward_risk"] = best["risk_reward"]
+        return best["reason"]
+    for key in ("size_rejection", "price_check"):
+        checked = Counter(r["reason"] for r in near if key in r)
+        if checked:
+            return checked.most_common(1)[0][0]
+    if near:
+        return Counter(r["reason"] for r in near).most_common(1)[0][0]
+    return None
 
 
 def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=None, trace=None):
@@ -431,11 +455,12 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
         return _unavailable(result,"Invalid configured interest rate or dividend yield.")
     right = "call" if side==1 else "put"
     probability_cache = {}
-    # The standalone Original, Early and KLI paper books can use either broker.
-    # A/B/C scenario plans and other consumers keep their existing route.
+    # Only the standalone scanner (including its explicitly enabled comparison)
+    # gets paper-specific venue checks. Legacy A/B/C and UI routes are unchanged.
     standalone_paper = (
         ctx.ticker in DEFAULT_MONITORED
-        and not ctx.preview and "gemini" not in plan and callable(getattr(ctx, "paper_risk_clock", None))
+        and not ctx.preview and ("gemini" not in plan or plan.get("standalone_abc") is True)
+        and callable(getattr(ctx, "paper_risk_clock", None))
         and {"paper", "monitor"}.issubset(getattr(ctx, "monitor_features", ()) or ())
     )
     watch_rank = near_money and plan.get("status") == "GET READY"
@@ -446,11 +471,18 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
     cash_expires = at + timedelta(seconds=QUOTE_SECONDS)
     latest_expiry = min(cash_expires, ctx.now + quote_lifetime)
     pinned = getattr(ctx, "paper_option_chain_at_cutoff", None) if compare_rejected_quotes else None
+    # A new download cannot be known at this scan's cutoff. Keep the two
+    # prewarmed listings and the selected expiry active, but don't enqueue
+    # dozens of long-dated requests behind cash, reserved orders and exits.
+    # Still evaluate every available cached expiry with the usual clocks.
+    active_dtes = {*dtes[:2], getattr(ctx, "dte", None)}
     for dte in dtes:
         expiry = (ctx.session+timedelta(days=dte)).isoformat()
+        cache_only = standalone_paper and dte not in active_dtes
         assessed = set()
         prior = pinned[3] if pinned and pinned[:3] == (ctx.ticker, expiry, ctx.now) else None
-        for feed,source in _chain_sources(ctx,expiry,right,prior_webull=prior, observe=trace.observe if trace else None):
+        for feed,source in _chain_sources(ctx,expiry,right,prior_webull=prior, observe=trace.observe if trace else None,
+                                           cache_only=cache_only):
             meta = feed.snapshot.meta if feed.snapshot else {}
             feed_provenance = broker_attribution_issue(meta, source) if standalone_paper else None
             returned = feed.rows
@@ -458,6 +490,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
                     and str(r.get("contract","")).replace(" ","").upper() not in assessed]
             summary = {"expiry":expiry,"source":source,"returned":len(rows),"eligible":0,
                        "series_discovered":meta.get("discovered"),"series_requested":meta.get("requested")}
+            if cache_only:
+                summary["cache_only"] = True
             if trace is not None:
                 trace.link_listing(feed, source, expiry, summary)
                 matching = sum(row.get("type") == right for row in returned)
@@ -594,8 +628,9 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
                 expired_qualified = True
     # Keep a single quote for an exact series, preferring a qualified book,
     # then one we could price. At equal quality retain the primary broker.
+    venue_rows = result["candidates"]
     preferred = {}
-    for row in result["candidates"]:
+    for row in venue_rows:
         if "expected_net" not in row and not compare_rejected_quotes:
             continue
         prior = preferred.get(row["contract"])
@@ -612,11 +647,15 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
     if not eligible:
         if expired_qualified:
             return _unavailable(result, CASH_EXPIRED_DURING_RANK if completed >= cash_expires else EXPIRED_DURING_RANK)
+        if near_money:
+            reason = _paper_rejection(venue_rows, ctx.ticker, spot, side, diag)
+            if reason:
+                return _unavailable(result, reason)
         reasons = Counter(diag["rejected"])
         if near_money and len(reasons) > 1:
             reasons.pop(OUTSIDE_NEAR_MONEY, None)
         if not reasons and watch_rank:
-            issues = {listing.get("issue") for listing in diag["listings"]}
+            issues = {listing.get("issue") for listing in diag["listings"] if not listing.get("cache_only")}
             if issues == {"Chain was not available at the decision timestamp."}:
                 return _unavailable(result, "Chain was not available at the decision timestamp.")
             if issues == {"COOLDOWN"}:

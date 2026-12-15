@@ -1,4 +1,5 @@
 """Read-only contract workspace routing. Worker execution uses its own established route."""
+from collections import Counter
 from datetime import datetime, timezone
 
 from option_quotes import EXECUTION_QUOTE_SECONDS, fresh_option_rows, quote_age, quote_status
@@ -11,32 +12,61 @@ from instrument_universe import INDEX_SYMBOLS, is_security
 from webull_feed import DEFAULT_WORKSPACE_STRIKES
 
 
-def _schwab_row(raw, symbol, expiry, right):
+SCHWAB_CHAIN_ISSUES = frozenset({"empty_map", "bucket", "format", "side", "expiry", "provenance",
+                                "terms", "deliverable", "conflicting_prices", "specification"})
+
+
+def _schwab_row(raw, symbol, expiry, right, *, rejected=None):
+    def reject(reason):
+        if rejected is not None:
+            rejected[reason] += 1
+        return None
+
     if not isinstance(raw, dict):
-        return None
-    if (raw.get("putCall") != right.upper() or str(raw.get("expirationDate", ""))[:10] != expiry):
-        return None
+        return reject("format")
+    if raw.get("putCall") != right.upper():
+        return reject("side")
+    expiration = raw.get("expirationDate")
+    if isinstance(expiration, (int, float)):
+        at = time_or_none(expiration)
+        expiration = at.date().isoformat() if at else None
+    if str(expiration)[:10] != expiry:
+        return reject("expiry")
+    if not clean_broker_record(raw, "Schwab"):
+        return reject("provenance")
+    # Schwab chain variants use either nonStandard/bid/ask or
+    # isNonStandard/bidPrice/askPrice. Conflicting fields cannot verify a book.
+    nonstandard = raw.get("nonStandard", raw.get("isNonStandard"))
+    if (any(type(raw[k]) is not bool for k in ("nonStandard", "isNonStandard") if k in raw)
+            or ("isNonStandard" in raw and raw["isNonStandard"] is not nonstandard)):
+        return reject("terms")
+    if any(k in raw and k + "Price" in raw and numeric(raw[k]) != numeric(raw[k + "Price"])
+           for k in ("bid", "ask")):
+        return reject("conflicting_prices")
     deliverables = raw.get("optionDeliverablesList") or []
-    adjusted = bool(raw.get("nonStandard") or raw.get("isMini") or raw.get("mini"))
+    adjusted = bool(nonstandard or raw.get("isMini") or raw.get("mini"))
     share = deliverables[0] if isinstance(deliverables,list) and len(deliverables)==1 and isinstance(deliverables[0],dict) else {}
     simple = (share.get("assetType") in ("EQUITY","ETF") and share.get("symbol")==symbol
               and positive(share.get("deliverableUnits")) is not None
               and numeric(share["deliverableUnits"])==positive(raw.get("multiplier")))
-    cash_index = (symbol in INDEX_SYMBOLS and not adjusted and raw.get("nonStandard") is False
+    cash_index = (symbol in INDEX_SYMBOLS and not adjusted and nonstandard is False
                   and share.get("assetType") in ("CASH", "CURRENCY") and share.get("currencyType", "USD") == "USD")
     if (adjusted or deliverables) and not (simple or cash_index):
-        return None
+        return reject("deliverable")
+    if not simple and nonstandard is not False:
+        return reject("terms")
     timestamp = positive(raw.get("quoteTimeInLong"))
     at = time_or_none(timestamp) if timestamp else None
     volatility_pct = positive(raw.get("volatility"))
     row = {
         "symbol": symbol, "contract": str(raw.get("symbol", "")).replace(" ", ""),
         "expiry": expiry, "type": right, "strike": positive(raw.get("strikePrice")),
-        "standard": simple or raw.get("nonStandard") is False, "adjusted": adjusted,
+        "standard": simple or nonstandard is False, "adjusted": adjusted,
         "deliverable_symbol": symbol if simple else None, "verified_root": raw.get("optionRoot") if simple else None, "exercise_style": raw.get("exerciseType"),
         "settlement_type": raw.get("settlementType"), "multiplier": numeric(raw.get("multiplier")), "updated_at": at.isoformat() if at else None,
         "bid_size": numeric(raw.get("bidSize")), "ask_size": numeric(raw.get("askSize")),
-        "bid": positive(raw.get("bid")), "ask": positive(raw.get("ask")), "last": positive(raw.get("last")),
+        "bid": positive(raw.get("bid", raw.get("bidPrice"))), "ask": positive(raw.get("ask", raw.get("askPrice"))),
+        "last": positive(raw.get("last", raw.get("lastPrice"))),
         "volume": numeric(raw.get("totalVolume")), "open_interest": numeric(raw.get("openInterest")),
         "iv": volatility_pct / 100 if volatility_pct is not None and volatility_pct <= 500 else None,
     }
@@ -46,7 +76,7 @@ def _schwab_row(raw, symbol, expiry, right):
     try:
         spec = contract_spec(row, symbol)
     except (TypeError, ValueError):
-        return None
+        return reject("specification")
     row["expiry_utc"] = min(spec.last_trade, spec.expires).isoformat()
     return row
 
@@ -81,15 +111,23 @@ def read_schwab_contracts(client, name, symbol, expiry=None, right=None):
     if not isinstance(entries, dict):
         raise FeedError("READ ERROR", "Schwab returned an unrecognized option-chain layout.")
     rows = []
+    rejected = Counter()
+    if not entries:
+        rejected["empty_map"] += 1
     for bucket, strikes in entries.items():
         if str(bucket).split(":")[0] != expiry or not isinstance(strikes, dict):
+            rejected["bucket"] += 1
             continue
         for items in strikes.values():
             if isinstance(items, list):
                 for raw in items:
-                    row = _schwab_row(raw, symbol, expiry, right)
+                    row = _schwab_row(raw, symbol, expiry, right, rejected=rejected)
                     if row is not None:
                         rows.append(row)
+            else:
+                rejected["format"] += 1
+    if rejected:
+        meta["chain_rejections"] = dict(rejected)
     if not rows:
         meta["coverage_note"] = "No verified simple-deliverable contracts for this expiration and side. Adjusted baskets and unverified settlement terms cannot be priced."
     return Snapshot(rows, meta, datetime.now(timezone.utc))
@@ -124,7 +162,7 @@ def clean_broker_record(row, source):
 def clean_option_book(row, source):
     """An exact quote cannot contradict the standard terms of the selected series."""
     return (clean_broker_record(row, source) and row.get("standard", True) is True
-            and not any(row.get(key) for key in ("adjusted", "nonStandard", "mini", "isMini"))
+            and not any(row.get(key) for key in ("adjusted", "nonStandard", "isNonStandard", "mini", "isMini"))
             and all(numeric(row.get(key, 100)) == 100
                     for key in ("multiplier", "contract_multiplier", "contractMultiplier")))
 
@@ -210,7 +248,8 @@ def usable_chain(feed, ctx, expiry, right, *, broker_only=False, strike=None):
 
 
 def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, workspace=False,
-                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES, workspace_strike=None, prior_webull=None, observe=None):
+                   workspace_strikes=DEFAULT_WORKSPACE_STRIKES, workspace_strike=None, prior_webull=None, observe=None,
+                   cache_only=False):
     expiry = str(expiry)
     if ctx.preview:
         return ctx.option_chain(expiry, right=right, near=False)
@@ -218,7 +257,12 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
     candidates = []
     if ctx.has_webull_options:
         can_browse = browse and ctx.ticker == "XSP" and not broker_only
-        if workspace and not broker_only:
+        if cache_only and broker_only:
+            # Do not pause quality checks on the decision context. Only suppress
+            # new network work on this particular spot-anchored cache key.
+            feed = ctx.webull_store.options(ctx.ticker, expiry, ctx.chart_quote["price"], ctx.now, paused=True)
+            label = "Webull"
+        elif workspace and not broker_only:
             quote = ctx.chart_quote
             feed = ctx.webull_store.options(ctx.ticker, expiry, quote["price"] if quote else None,
                                             ctx.now, paused=ctx.paused, browse=can_browse,
@@ -246,7 +290,7 @@ def contract_chain(ctx, expiry, right, *, broker_only=False, browse=False, works
         candidates.append((feed, label))
     if ctx.schwab_store and is_security(ctx.ticker):
         feed = live_feed(ctx.schwab_store.get("option_chain", symbol=ctx.ticker, expiry=expiry,
-                                              right=right, paused=ctx.paused))
+                                              right=right, paused=ctx.paused or cache_only))
         usable = usable_chain(feed, ctx, expiry, right, broker_only=broker_only, strike=workspace_strike)
         if observe:
             observe(feed, "Schwab", expiry, "broker read", "routed" if usable else "unusable")
