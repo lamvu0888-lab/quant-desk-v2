@@ -15,6 +15,9 @@ from v3_provenance import display_plan
 
 MINUTE = timedelta(minutes=1)
 TICKERS = tuple(SYMBOLS)
+# Streamlit hashes _read itself, not the return format of select_morning.
+# Change this key when the publication fields change across a hot deployment.
+PUBLICATION_FORMAT = 2
 TITLES = {"A": "Bullish", "B": "Bearish", "C support": "Support bounce", "C resistance": "Resistance rejection"}
 
 
@@ -132,7 +135,7 @@ def _card(symbol, plan, due):
                       ("text fallback", "no complete capture") else "TradingView chart inclusion could not be verified.")
     basis = "Spreadex gives overnight context only. " if symbol == "SPX" and capture else ""
     color = "down" if context["bias"] == "Bearish" else "up" if context["bias"] == "Bullish" else "wait"
-    rows, watches = guide(plan["levels"], plan["legs"])
+    rows, watches = guide(plan["levels"], plan["legs"]) if plan.get("levels") else ([], {})
     by_price = {row.price: row for row in rows}
     cards = "".join(_scenario(name, plan["legs"][name], by_price.get(watches.get(name))) for name in TITLES)
     return f"""<div class="mo-plan">
@@ -218,10 +221,17 @@ def render_morning(journal, ticker, now, *, preview=False):
         identity = sha256(f"{journal.dsn}\0{journal.path}".encode()).hexdigest()
         # Match the exact-day cutoff. Closed premarket windows can reuse one read for all quote ticks.
         cutoff = min(opened, now.replace(second=now.second//10*10, microsecond=0))
-        plans = _read(identity, day, opened, cutoff, journal)
+        plans = _read((PUBLICATION_FORMAT, identity), day, opened, cutoff, journal)
     except Exception:
         st.caption(f"{day} · Could not read the morning publications. Check the shared journal connection.")
         return
+    if any("levels" not in plan for plan in plans.values()):
+        # Recover a rolling upgrade without clearing another user's caches.
+        try:
+            with journal.connection() as db:
+                plans = select_morning(db, journal.sql, day, opened, cutoff)
+        except Exception:
+            st.caption("Could not refresh the level guide. Showing the saved scenario cards.")
     covered = sum(bool(p["capture"]) for p in plans.values())
     on_time = sum(bool(p["capture"]) and p["at"] <= due for p in plans.values())
     phase = "Historical morning plan" if now >= closed else "Original morning plan"
