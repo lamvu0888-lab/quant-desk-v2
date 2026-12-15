@@ -1414,7 +1414,8 @@ def trade_plan(ctx):
     from movement_command import confirmed_direction
     from profile_plan_view import panel as profile_panel
     from paper_scan_health import panel as paper_worker_status
-    from profile_books import PROFILE_BOOKS
+    from chart_match_plan import panel as breakout_panel
+    from trade_plan_focus import split_positions
     from trade_plan_focus import ABC, KLI, MOVEMENT, ORIGINAL, choose_focus, recent_abc_candidate
 
     ledger_url = "https://quant-desk-v2-lxhzdtkhkjjz2zcpitzb65.streamlit.app/"
@@ -1426,14 +1427,13 @@ def trade_plan(ctx):
             st.markdown("**WAIT** · Paper position status unavailable")
             st.write("No new strategy is shown until this dashboard can check for open paper positions.")
             st.link_button("Open Paper Trading ledger", ledger_url)
+        breakout_panel(ctx, {}, {}, positions=None, fresh_pair=_current_cash_pair)
         profile_panel(ctx)
         paper_worker_status(ctx)
         trade_movement_review(ctx)
         return
 
-    # Independent profile simulations must never lock the primary Trade Plan.
-    profiles = [p for p in positions if p.get("track") in PROFILE_BOOKS]
-    positions = [p for p in positions if p.get("track") not in PROFILE_BOOKS]
+    positions, profiles, breakouts = split_positions(positions)
     read = read_workspace(ctx)
     mode = configured_mode() if not positions and v3_enabled("SELECTION", True) and is_security(ctx.ticker) else None
     decision, iv = dashboard_decision(ctx, read, mode=mode, contracts=not positions)
@@ -1483,8 +1483,7 @@ def trade_plan(ctx):
                            "Status": "Exit pending" if p.get("exit_qty") else p.get("exit_status", "HOLD"),
                            "Details": p.get("reason")} for p in profiles], hide_index=True, width="stretch")
             st.link_button("Open Paper Trading ledger", ledger_url)
-    from chart_match_plan import panel as breakout_panel
-    breakout_panel(ctx, read, decision, managing=bool(positions), fresh_pair=_current_cash_pair)
+    breakout_panel(ctx, read, decision, positions=breakouts, fresh_pair=_current_cash_pair, ledger_url=ledger_url)
     profile_panel(ctx)
     paper_worker_status(ctx)
     with st.expander("Strategy details and history", on_change="rerun", key="trade_strategy_details") as details:

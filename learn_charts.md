@@ -366,8 +366,17 @@ During regular hours, choose the same expiration scope as the saved scans to com
 
 ### Chart Match Breakout in Trade Plan
 
-Trade Plan shows an independent shadow strategy for SPX, SPY and QQQ. It evaluates when the workspace refreshes. The main plan and the seven paper books keep their existing rules. No shadow result reserves a contract, changes a stop or triggers an order.
+The hosted worker scans for SPX, SPY and QQQ breakouts even when Trade Plan is closed. In Trade Plan, the on-screen study and the latest worker scan have separate timestamps. Watch the paper status to see whether the worker reserved a contract, filled it or rejected it. The browser and replay never submit orders. The other seven paper strategies retain their own rules.
 
 The strategy starts at 10:00 a.m. ET and stops with 15 minutes remaining. The 1m and 3m charts must share at least three earlier dates with same-time returns available. On each chart at both horizons, two thirds of those dates must agree on direction and the median matched return minus that date's same-time return must favor that direction. Flat outcomes count in the denominator. The dates overlap across comparisons, so the four rows are not four independent samples.
 
 WATCH also needs agreement from the last four completed 5m candles. A 1m close strictly through the preceding three candles' high or low confirms the breakout. The other edge invalidates it. The reference levels roll with each close. Outside regular hours, use the dated replay and reveal the outcome separately. The sample minimum and vote threshold are research settings. A confirmation provides no estimate of expected option profit.
+
+
+Only a confirmed live breakout can reserve a simulated call for a long setup or a put for a short setup. The four required checks account for 60 points. Extra shared dates and stronger agreement can add up to 40. This rule score is experimental. It does not estimate the odds of winning.
+
+Open **Paper Trading → Paper strategy → Chart Match Breakout** for reservations, fills, exit reasons and P/L. The independent book requires fresh monitor and paper permissions, a qualified risk-adjusted option, a fresh cash price still beyond the trigger, and a new executable quote with size at or below the ranked ask. It allows up to two open contracts, $3,000 in open debit with entry fees, and a $1,000 daily loss halt across the three tickers. One position per ticker and a 10-minute reservation cooldown apply. A halt cannot guarantee the price of the next available bid.
+
+Initial stops include a buffer beyond the opposite side of the setup. Targets start at two and three times the underlying distance from the signal close to the stop. The plan uses a 15-minute holding window, the standard paper exit checks and a verified exit bid. The worker can skip a confirmation for price, liquidity, session, cooldown, or risk reasons. Setting `QD_CHART_MATCH_PAPER_ENTRIES=false` pauses new entries and leaves exit management running.
+
+Morning TradingView charts are a separate input to the A/B/C plan. Chart Match Breakout uses the verified regular-session broker feed. It does not require the extension or an AI request.

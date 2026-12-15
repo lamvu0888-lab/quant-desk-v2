@@ -10,6 +10,7 @@ import sqlite3
 import psycopg
 
 from adaptive_exits import POLICY
+from chart_match_strategy import NAME as CHART_MATCH, MAX_DEBIT as CHART_DEBIT, entries_enabled as chart_entries_enabled
 from cash_pair import CASH_SOURCES, CASH_STATES, error_code, feed_issue
 from contract_sources import clean_broker_record, clean_option_book
 from data_utils import DataError, reported_delay
@@ -39,11 +40,13 @@ MAX_DEBIT = 5000
 KLI = "Key Level Intelligence"
 ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
 # Profiles use the same execution checks, each with a separate paper account.
-EXECUTION_BOOKS = (*ACTIVE_BOOKS, *PROFILE_BOOKS)
-STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS}
+INDEPENDENT_BOOKS = (*PROFILE_BOOKS, CHART_MATCH)
+EXECUTION_BOOKS = (*ACTIVE_BOOKS, *INDEPENDENT_BOOKS)
+STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS,
+                  "chart_match_entry": CHART_MATCH}
 DAILY_STOP = -1000
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
-LOSS_KEYS = {KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
+LOSS_KEYS = {CHART_MATCH: "chart_match_loss_stop", KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
 EXPERIMENTS = {f"Research {parent} USD {b}": (parent,b) for parent in (BASELINE,EARLY,SHADOW) for b in BUDGETS}
 LOSS_KEYS.update({name: "halt:" + name for name in EXPERIMENTS})
 HEARTBEAT_MAX_AGE = 60
@@ -219,6 +222,9 @@ class PaperLedger:
                 continue
             day = time_or_none(origin).astimezone(ET).date().isoformat()
             invalid = track in PROFILE_BOOKS and not valid_profile_intent(symbol, track, payload, origin)
+            if track == CHART_MATCH:
+                from chart_match_paper import valid_chart_intent
+                invalid = not valid_chart_intent(symbol, track, payload, origin)
             if invalid:
                 payload = {"plan": {}}
             trade = {"id": ident, "symbol": symbol, "origin": origin, "session": day, "track": track,
@@ -246,8 +252,8 @@ class PaperLedger:
         table = "qd_exit_trial" if row.get("track") == POLICY else "qd_paper_trade"
         if row.get("track") in EXPERIMENTS:
             table = "qd_budget_trial"
-        # The monitor forwards paper_management to Discord. Profile exits stay local.
-        if (table == "qd_paper_trade" and row.get("track") not in PROFILE_BOOKS
+        # The monitor forwards paper_management to Discord. Independent book exits stay local.
+        if (table == "qd_paper_trade" and row.get("track") not in INDEPENDENT_BOOKS
                 and row.get("exit_status") not in (None,"HOLD") and row.get("opened")):
             status = row["exit_status"]
             identity = [status,row.get("current_stop"),row.get("remaining"),row.get("state")]
@@ -535,10 +541,17 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return skip(trade, "Synthetic data excluded from paper execution")
     strategy_only = strategy_only_trade(trade)
     profile = trade.get("track") in PROFILE_BOOKS
-    if (profile != (plan.get("strategy_family") == "Profile")
+    chart = trade.get("track") == CHART_MATCH
+    strict_book = profile or chart
+    if (chart != (plan.get("strategy_family") == "Chart Match")
+            or chart and (plan.get("setup") != CHART_MATCH or strategy_only or not chart_entries_enabled()
+                          or (plan.get("contract_recommendation") or {}).get("capacity_track") != CHART_MATCH)
+            or profile != (plan.get("strategy_family") == "Profile")
             or profile and (plan.get("setup") != trade["track"] or not strategy_only
                             or plan["contract_recommendation"].get("mode") != "paper_atm")):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
+    if chart:
+        available_debit = min(available_debit, CHART_DEBIT)
     if halted and not strategy_only:
         return skip(trade, "Daily paper loss stop")
     if not valid_plan(plan) or not is_security(symbol):
@@ -574,14 +587,14 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         cash_gate = "no_verified_quote"
     elif not 0 <= (now - quote["at"]).total_seconds() <= 45:
         cash_gate = "outside_age_window"
-    elif quote["at"] < earliest_cash or (profile and quote["at"] == earliest_cash):
+    elif quote["at"] < earliest_cash or (strict_book and quote["at"] == earliest_cash):
         cash_gate = "before_required_time"
     if scoped:
         evidence = fill_cash_evidence(ctx, symbol, source, quote, earliest_cash, cash_gate)
         trade["last_fill_cash"] = evidence
         if retained:
             evidence["cooldown_cache_used"] = True
-        elif profile and cash_gate == "passed" and (not evidence["received_at"] or evidence["feed_issue"]):
+        elif strict_book and cash_gate == "passed" and (not evidence["received_at"] or evidence["feed_issue"]):
             cash_gate = evidence["gate"] = "no_verified_quote"
     if cash_gate != "passed":
         trade["reason"] = ("Waiting for the originating ticker and cash price provider" if cash_gate == "source_mismatch"
@@ -611,7 +624,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
 
     def entry_quote_fits(row):
         nonlocal fill_terms
-        if row["at"] < earliest or (profile and row["at"] == earliest):
+        if row["at"] < earliest or (strict_book and row["at"] == earliest):
             return False
         if not row.get("ask"):
             remember_book(trade, spec.code, row, earliest, "missing_ask")
@@ -621,11 +634,11 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             if received is None or not row["at"] <= received <= get_now():
                 remember_book(trade, spec.code, row, earliest, "invalid_receipt")
                 return False
-        if ranking.get("mode") == "paper_atm" and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
+        if (chart or ranking.get("mode") == "paper_atm") and not (positive(row.get("bid_size")) and positive(row.get("ask_size"))):
             trade["reason"] = "Waiting for executable bid and ask size on the selected contract"
             remember_book(trade, spec.code, row, earliest, "missing_size")
             return False
-        if profile and (not _profile_quote(row, spec.code, get_now()) or not positive(row.get("ask_size")).is_integer()
+        if strict_book and (not _profile_quote(row, spec.code, get_now()) or not positive(row.get("ask_size")).is_integer()
                         or abs((row["at"] - quote["at"]).total_seconds()) > QUOTE_AGE):
             remember_book(trade, spec.code, row, earliest, "unverified_book")
             return False
@@ -748,7 +761,7 @@ def price_exit(trade, ctx):
             queue_exit(trade, closed, "STOP")
         elif tp2 and direction * (favorable - tp2) >= 0:
             queue_exit(trade, closed, "TP2")
-        elif ((not policy or strategy_only_trade(trade)) and positive(plan.get("invalidation"))
+        elif ((not policy or strategy_only_trade(trade) or trade.get("track") == CHART_MATCH) and positive(plan.get("invalidation"))
               and direction * (bar["close"] - plan["invalidation"]) < 0):
             queue_exit(trade, closed, "INVALIDATED")
         elif not trade.get("tp1_seen") and direction * (favorable - plan["tp1"]) >= 0:
@@ -820,8 +833,8 @@ def update_trade(trade, ctx, quote, halted):
         queue_exit(trade, now, "DAILY LOSS STOP")
     if not quote or quote["at"] < time_or_none(trade["opened"]):
         return
-    profile = trade.get("track") in PROFILE_BOOKS
-    if profile and not _profile_quote(quote, trade["contract"], now):
+    strict_book = trade.get("track") in INDEPENDENT_BOOKS
+    if strict_book and not _profile_quote(quote, trade["contract"], now):
         return
     at, bid = quote["at"], quote["bid"]
     if at < time_or_none(trade["mark_at"]) or not 0 <= (now - at).total_seconds() <= QUOTE_AGE:
@@ -844,7 +857,7 @@ def update_trade(trade, ctx, quote, halted):
     if not trade.get("exit_qty") or (last_exit and at <= last_exit):
         return
     exit_at = time_or_none(trade["exit_at"])
-    if at < exit_at or (profile and at == exit_at):
+    if at < exit_at or (strict_book and at == exit_at):
         return
     size = quote["bid_size"]
     qty = min(trade["exit_qty"], math.floor(size) if size is not None else 1)
@@ -852,7 +865,7 @@ def update_trade(trade, ctx, quote, halted):
         return
     trade["fills"].append({"at": stamp(now), "quote_at": stamp(at), "qty": qty, "bid": bid,
                            "pnl": option_pnl(trade, bid, qty), "reason": trade["exit_reason"]})
-    if profile:
+    if strict_book:
         trade["fills"][-1].update(source=quote.get("source", "Webull"), received_at=stamp(time_or_none(quote["received_at"])),
                                   bid_size=size, ask=quote.get("ask"))
     trade["last_exit_quote"] = stamp(at)
@@ -908,7 +921,7 @@ class SessionRisk:
 
     def buying_power(self, track):
         books = ACTIVE_BOOKS if track in ACTIVE_BOOKS else (track,)
-        available = MAX_DEBIT - sum(self.debit[t] for t in books)
+        available = (CHART_DEBIT if track == CHART_MATCH else MAX_DEBIT) - sum(self.debit[t] for t in books)
         return max(0., available), max(0, 2 - sum(self.contracts[t] for t in books))
 
     def remaining(self, track, halted):
@@ -976,8 +989,9 @@ class PaperWorker:
         self.permission_check = permission_check
 
     def permits_entry(self, trade):
-        if trade.get("track") in PROFILE_BOOKS:
-            return (profile_entries_enabled() and self.permission_check is not None
+        if trade.get("track") in INDEPENDENT_BOOKS:
+            enabled = chart_entries_enabled if trade["track"] == CHART_MATCH else profile_entries_enabled
+            return (enabled() and self.permission_check is not None
                     and all(self.permission_check(trade["symbol"], f) for f in ("monitor", "paper")))
         if self.permission_check is None:
             return True
@@ -1020,10 +1034,10 @@ class PaperWorker:
         except DataError:
             quotes = {}
 
-        # Existing books can mark an unsized bid. Profiles need verified size,
+        # Existing books can mark an unsized bid. Independent books need verified size,
         # so check the other venue without replacing any shared account quote.
         profile_quotes = {}
-        codes = {t["contract"] for t in open_rows if t.get("track") in PROFILE_BOOKS}
+        codes = {t["contract"] for t in open_rows if t.get("track") in INDEPENDENT_BOOKS}
         if codes and self.schwab and quotes:
             checked = self.get_now()
             missing = sorted(c for c in codes if c in quotes and quotes[c].get("source", "Webull") == "Webull"
@@ -1036,7 +1050,7 @@ class PaperWorker:
 
         def current_quote(trade):
             code = trade["contract"]
-            if trade.get("track") in PROFILE_BOOKS:
+            if trade.get("track") in INDEPENDENT_BOOKS:
                 return profile_quotes.get(code, quotes.get(code))
             return quotes.get(code)
 
@@ -1081,8 +1095,8 @@ class PaperWorker:
 
         shadow_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == SHADOW}
         account_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track", BASELINE) in ACTIVE_BOOKS}
-        profile_open = {(t["track"], t["symbol"]) for t in open_rows
-                        if t["state"] == "OPEN" and t.get("track") in PROFILE_BOOKS}
+        independent_open = {(t["track"], t["symbol"]) for t in open_rows
+                            if t["state"] == "OPEN" and t.get("track") in INDEPENDENT_BOOKS}
         for trade in active:
             if trade["state"] != "PENDING":
                 continue
@@ -1093,10 +1107,13 @@ class PaperWorker:
                     skip(trade, "Standalone ABC comparison disabled or scenario ID missing")
                 elif track in PROFILE_BOOKS and not profile_entries_enabled():
                     skip(trade, "New profile paper entries are paused")
-                elif track in PROFILE_BOOKS and trade["symbol"] not in profile_allowed:
+                elif track == CHART_MATCH and not chart_entries_enabled():
+                    skip(trade, "New chart match paper entries are paused")
+                elif track in INDEPENDENT_BOOKS and trade["symbol"] not in profile_allowed:
                     skip(trade, "Paper trading disabled for ticker")
-                elif (track, trade["symbol"]) in profile_open:
-                    skip(trade, "Another position is open for this profile setup and ticker")
+                elif (track, trade["symbol"]) in independent_open:
+                    skip(trade, "Another position is open for this chart match and ticker" if track == CHART_MATCH
+                         else "Another position is open for this profile setup and ticker")
                 elif not self.permits_entry(trade):
                     trade["reason"] = "Waiting for fresh watchlist permission for this ticker"
                     if now-time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):
@@ -1148,8 +1165,8 @@ class PaperWorker:
                         skip(trade,"Scenario superseded before the paper fill")
                 if track in ACTIVE_BOOKS and trade["state"] == "OPEN":
                     account_open.add(trade["symbol"])
-                if track in PROFILE_BOOKS and trade["state"] == "OPEN":
-                    profile_open.add((track, trade["symbol"]))
+                if track in INDEPENDENT_BOOKS and trade["state"] == "OPEN":
+                    independent_open.add((track, trade["symbol"]))
                 if track == SHADOW and trade["state"] == "OPEN":
                     shadow_open.add(trade["symbol"])
                 risk.include(trade, self.get_now())

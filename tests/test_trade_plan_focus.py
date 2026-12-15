@@ -93,3 +93,14 @@ trade_plan(SimpleNamespace(ticker="SPX", price_provider="Schwab", preview=False,
     assert not app.exception
     assert f"**ENTER LONG** · {ORIGINAL}" in [m.value for m in app.markdown]
     assert decision_calls == [True]
+
+
+def test_independent_breakout_cannot_own_or_block_primary_focus():
+    from trade_plan_focus import CHART_MATCH, split_positions
+    from profile_books import PROFILE_BOOKS
+    breakout = dict(track=CHART_MATCH, remaining=1, exit_qty=1)
+    profile = dict(track=PROFILE_BOOKS[0], remaining=1)
+    original = dict(track="Original", remaining=2)
+    assert split_positions([breakout, original, profile]) == ([original], [profile], [breakout])
+    assert choose_focus(LONG, WAIT, positions=[breakout])["status"] == "ENTER LONG"
+    assert choose_focus(WAIT, WAIT, positions=[breakout, original])["strategy"] == ORIGINAL

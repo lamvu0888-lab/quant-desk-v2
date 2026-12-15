@@ -355,6 +355,10 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
     """
     from paper_engine import DAILY_STOP, FEE, MAX_DEBIT
     from settings import Settings
+    debit_limit = MAX_DEBIT
+    if plan.get("strategy_family") == "Chart Match":
+        from chart_match_strategy import MAX_DEBIT as chart_debit
+        debit_limit = min(MAX_DEBIT, chart_debit)
     started = time.monotonic()
     mode = mode or configured_mode()
     result = dict(version=VERSION,origin=ctx.now.isoformat(),expires_at=ctx.now.isoformat(),symbol=ctx.ticker,
@@ -528,20 +532,20 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, trace=None):
                     continue
                 width = spread_fraction(raw)
                 debit = item["ask"] * spec.multiplier + FEE
-                wide, over_budget = width > MAX_RELATIVE_SPREAD, not near_money and debit > MAX_DEBIT
+                wide, over_budget = width > MAX_RELATIVE_SPREAD, not near_money and debit > debit_limit
                 if wide or over_budget:
                     item["reason"] = "Spread or single-contract debit exceeds the paper limit."
                     if standalone_paper:
                         item.update(reason=PRICE_REASONS[wide, over_budget], fee_per_side=FEE,
                                     price_check=dict(spread=width, spread_limit=MAX_RELATIVE_SPREAD,
-                                                     debit_per_contract=debit, debit_budget=MAX_DEBIT))
+                                                     debit_per_contract=debit, debit_budget=debit_limit))
                     continue
                 try:
                     calibrated=calibrate_quote(spec,raw,spot,at,ctx.now,carry,div,max_quote_age=QUOTE_SECONDS)
                     if not calibrated.iv or not calibrated.midpoint_iv:
                         item["reason"]="No valid midpoint IV from synchronized option and underlying observations."
                         continue
-                    estimate = _estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div,MAX_DEBIT,capacity),calibrated)
+                    estimate = _estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div,debit_limit,capacity),calibrated)
                     if "size_rejection" in estimate and not standalone_paper:
                         item["reason"] = "Ask size, buying budget or remaining modeled loss capacity cannot cover one contract."
                         continue

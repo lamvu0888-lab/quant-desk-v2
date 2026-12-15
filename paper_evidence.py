@@ -6,6 +6,7 @@ import time
 from data_utils import DataError
 from kli_review import MINUTE, target_before_stop, valid_bar
 
+from chart_match_strategy import NAME as CHART_MATCH
 from contract_recommendation import OUTSIDE_NEAR_MONEY
 from contract_sources import BROKER_SOURCE_MISMATCH, SIMULATED_BROKER_QUOTE
 from ema_trend import EMA_PULLBACK
@@ -20,7 +21,7 @@ from structural_risk import MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS
 from terminal_data import numeric, time_or_none
 
 EVENT = "paper_scan_event"
-SETUPS = {*PROFILE_BOOKS, EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch", "Range reversal",
+SETUPS = {*PROFILE_BOOKS, CHART_MATCH, EMA_PULLBACK, "Breakout and retest", "Breakout close", "Breakout watch", "Range reversal",
           "Range reversal watch", "VWAP reclaim", "VWAP rejection", "Liquidity sweep reclaim",
           "Liquidity sweep rejection", "Failed breakout and liquidity trap", "Early confirmed breakout",
           "Key level rejection", "Key level bounce"}
@@ -147,7 +148,8 @@ def _et(value):
 
 def session_report(db, sql, symbol, session):
     opened, closed = rth_bounds(session)
-    kinds = ("paper_scan_event", "candidate", "early_paper_entry", "kli_paper_entry", "paper_entry_event", *PROFILE_KINDS)
+    kinds = (EVENT, "candidate", "early_paper_entry", "kli_paper_entry", "paper_entry_event",
+             "chart_match_entry", *PROFILE_KINDS)
     query = f"""SELECT id,kind,origin,payload FROM qd25_observation WHERE symbol=?
         AND kind IN ({",".join("?" for _ in kinds)}) AND origin>=? AND origin<? ORDER BY origin,id"""
     args = (symbol, opened.isoformat(timespec="microseconds"), closed.isoformat(timespec="microseconds"))
@@ -189,9 +191,10 @@ def session_report(db, sql, symbol, session):
                 gates.update((family, reason) for reason in reasons if reason)
             for family, ref in p.get("refs", {}).items():
                 queued.setdefault(ref, (family, time_or_none(p.get("queued_at", {}).get(family)) or at, p))
-        elif kind in PROFILE_KINDS:
+        elif kind in PROFILE_KINDS or kind == "chart_match_entry":
             if p.get("paper_producer") == "standalone" and p.get("paper_only") is True:
-                queued.setdefault(ident, (kind, at, {}))
+                family = "chart_match" if kind == "chart_match_entry" else kind
+                queued.setdefault(ident, (family, at, {}))
         elif kind in ("early_paper_entry", "kli_paper_entry"):
             if (p.get("plan") or {}).get("paper_producer") == "standalone":
                 family = "early" if kind == "early_paper_entry" else "kli"
@@ -243,6 +246,9 @@ def session_report(db, sql, symbol, session):
                           "quantity":numeric(trade.get("qty")),
                           "entry_ask": state.get("entry_ask"), "setup_to_queue_s": delay,
                           "queue_to_fill_s": (ts-at).total_seconds() if ts else None, "net_pnl": pnl})
+        if family == "chart_match":
+            timelines[-1].update({key: state.get(key) for key in ("entry_debit","estimated_risk","risk_limit")})
+            continue
         if family in PROFILE_KINDS:
             continue
         profile = scan.get("session_profile") or {}

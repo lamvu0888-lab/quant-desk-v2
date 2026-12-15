@@ -83,7 +83,7 @@ def panel(ctx):
         profiles, comparisons = rows(scan)
         st.dataframe(profiles, hide_index=True, width="stretch", column_config={
             "Confirmation / wait": st.column_config.TextColumn(width="large")})
-        with st.expander("Gamma comparison · 7 paper strategies"):
+        with st.expander(f"Gamma comparison · {len(PAPER_TRACKS)} paper strategies"):
             if review.get("regime"):
                 st.caption(f"{review['regime']} GEX · {review['scope']} · Model {review['at']} ET · Cash {review['spot']:.2f}")
             else:

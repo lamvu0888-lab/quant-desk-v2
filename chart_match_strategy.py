@@ -1,15 +1,22 @@
-"""Shadow-only breakout study. No broker, order, paper ledger or trade signal imports."""
+"""Pure breakout rules shared by the live paper producer and read-only replay."""
+from datetime import timedelta
+import os
 from statistics import median
 
 from chart_match import HORIZON, WINDOWS
 from kli_review import valid_bar
 from market_session import rth_bounds
 from terminal_data import numeric, time_or_none
-from datetime import timedelta
 
 NAME = "Chart Match Breakout"
 MIN_DAYS = 3
+MAX_DEBIT = 3000
 MINUTE = timedelta(minutes=1)
+
+
+def entries_enabled():
+    """New reservations and fills can pause without stopping management of open positions."""
+    return os.getenv("QD_CHART_MATCH_PAPER_ENTRIES", "true").strip().lower() in ("true", "1", "yes")
 
 
 def wait(reason, **evidence):

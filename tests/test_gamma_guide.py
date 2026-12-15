@@ -18,7 +18,7 @@ def ladder(ctx, spot, age=0):
 
 @pytest.mark.parametrize("symbol", ["SPY","SPX","QQQ"])
 @pytest.mark.parametrize("track", [*TRACKS, "reversals", "continuations"])
-def test_seven_paper_books(tmp_path, monkeypatch, symbol, track):
+def test_original_early_kli_and_profile_books(tmp_path, monkeypatch, symbol, track):
     if track in TRACKS:
         expected = {TRACKS[track]}
         positions, _, journal = fixture.replay(tmp_path, monkeypatch, symbol, TRACKS[track], gamma_factory=ladder)
@@ -72,7 +72,8 @@ def test_trade_plan_without_open_positions(tmp_path, monkeypatch):
     from profile_plan_view import rows
     from paper_scan_health import KIND
     empty, all_books = rows({})
-    assert len(empty) == 4 and len(all_books) == 7
+    assert len(empty) == 4 and len(all_books) == 8
+    assert {r["Strategy"] for r in all_books} == set(PAPER_TRACKS.values())
     assert all(r["Scan"]=="Not scanned" for r in empty)
     _, _, journal, _ = run_profile(tmp_path, monkeypatch, gamma_factory=ladder)
     scan = journal.records("SPY", KIND)[0]
@@ -92,5 +93,5 @@ panel(SimpleNamespace(ticker="SPY", preview=False, journal=ReadOnly(),
     app.run()
     assert not app.exception
     assert any("Historical scan" in text.value for text in app.caption)
-    assert len(app.dataframe[0].value)==4 and len(app.dataframe[1].value)==7
+    assert len(app.dataframe[0].value)==4 and len(app.dataframe[1].value)==8
     assert app.dataframe[0].value["Trigger"].count()==2

@@ -485,6 +485,20 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             except Exception as exc:
                                 payload["profile_evaluation_error"] = True
                                 print(f"Profile entry evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                        if "paper" in grant.features and still_allowed():
+                            try:
+                                from chart_match_paper import record as record_chart
+                                payload["_chart_context"] = plan or {}
+                                record_chart(review_journal, ctx, read, payload, clock=now_fn, still_allowed=still_allowed)
+                                if entry_ready is not None and payload["refs"].get("chart_match"):
+                                    entry_ready.set()
+                            except Exception as exc:
+                                payload["chart_match_error"] = True
+                                payload.setdefault("families", {})["chart_match"] = "data not ready"
+                                payload["chart_match_reasons"] = ["Chart match evaluation unavailable"]
+                                print(f"Chart match evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                            finally:
+                                payload.pop("_chart_context", None)
                         try:
                             from gamma_guide import capture as gamma_capture
                             payload.update(gamma_capture(ctx, read, payload))
