@@ -40,6 +40,7 @@ RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values(
     "No usable broker option chain for the listed expirations.", "Waiting for a verified listing of expirations.",
     "Chain was not available at the decision timestamp.", "Broker option chain refresh on cooldown.",
     "Underlying cash quote expired during contract ranking.",
+    "The modeled gain is within Monte Carlo sampling noise.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
     "Insufficient completed price history for the shared path model."}
@@ -453,3 +454,4 @@ def review_panel(connect, symbol, day):
             st.dataframe(report[key], hide_index=True, width="stretch")
     if not report["intents"]:
         st.caption("No linked standalone reservations found in the available records.")
+
