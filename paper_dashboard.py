@@ -435,7 +435,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         swing_ui = st.secrets.get("QD_SWING_PRIVATE_UI") or config("QD_SWING_PRIVATE_UI")
     except FileNotFoundError:
         swing_ui = config("QD_SWING_PRIVATE_UI")
-    if is_demo or str(swing_ui).lower() in ("1","yes","true"):
+    include_swing = str(swing_ui).lower() in ("1", "yes", "true")
+    if is_demo or include_swing:
         paper_view(read_connection, selected_symbol, preview=is_demo)
 
     def read_reviews(day):
@@ -478,7 +479,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     meta[name] = json.loads(raw)
             today = str(now.astimezone(ET).date())
             halted = {name for name, key in LOSS_KEYS.items() if meta.get(key) == today}
-            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted
+            swing = None
+            if selected_symbol is None and include_swing:
+                try:
+                    swing = [json.loads(raw) for raw, in db.execute("SELECT payload FROM qd_swing_paper")]
+                except (ValueError, sqlite3.Error, psycopg.Error):
+                    # The optional ledger can be unavailable during worker setup.
+                    pass
+            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted, swing
         finally:
             db.close()
 
@@ -489,13 +497,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
 
     @st.fragment(run_every=None if paused else 5)
     def view():
+        swing = None
         if is_demo:
             trades, reports, now, heartbeat, _ = demo()
             halted = set()
             st.info("Demo data · example fills and P/L")
         else:
             try:
-                trades, reports, now, heartbeat, halted = live_data()
+                trades, reports, now, heartbeat, halted, swing = live_data()
             except Exception:
                 st.warning("Waiting for the paper worker and shared journal. Check the setup guide.")
                 return
@@ -506,6 +515,12 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         shadow_halted = SHADOW in halted
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
+        if selected_symbol is None:
+            from paper_pnl import show_performance
+            if include_swing and not is_demo and swing is None:
+                st.warning("Swing & LEAPS could not be loaded. Totals below cover intraday options only.")
+            show_performance(trades, now, swing)
+            st.subheader("Strategy detail")
         # Keep the existing timing, ABC and exit comparisons on their original populations.
         comparison_trades = [t for t in trades if t.get("track") not in (*PROFILE_BOOKS, CHART_MATCH)]
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]

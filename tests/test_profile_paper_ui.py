@@ -53,6 +53,21 @@ def _grid(app, column):
     return next(d.value for d in app.dataframe if column in d.value)
 
 
+def test_all_strategy_summary_respects_swing_visibility_and_missing_marks(dashboard_ledger, monkeypatch):
+    monkeypatch.setenv("QD_SWING_PRIVATE_UI", "false")
+    app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py", default_timeout=20).run()
+    assert not app.exception
+    panel = "".join(e.proto.body for e in app.get("html"))
+    assert "+$137.00" in panel and "+$99.00" in panel and "+$38.00" in panel
+    assert panel.count("—") >= 2 and "Swing · Baseline" not in panel
+    assert any("Intraday options only" in c.value for c in app.caption)
+    monkeypatch.setenv("QD_SWING_PRIVATE_UI", "true")
+    app.run()
+    assert not app.exception
+    assert any("intraday options only" in w.value for w in app.warning)
+    assert "+$137.00" in "".join(e.proto.body for e in app.get("html"))
+
+
 def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger):
     from profile_books import PROFILE_BOOKS
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py", default_timeout=20).run()
