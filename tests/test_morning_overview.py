@@ -62,9 +62,10 @@ def test_same_day_all_charts_remain_pinned_after_open(journal):
         assert source in body and "7/7 charts" in body and "101.00" in body and "106.00" in body
         assert "99.00" in body and "Planned hold" in body and "One aligned close" in body
         assert "Support bounce" in body and "Resistance rejection" in body
-        assert body.index("Level by level") < body.index("A · Bullish")
-        assert "Holds or breaks up" in body and "Rejects or breaks down" in body
-        assert "A trigger" in body and "A target" in body and "A invalidation" in body
+        assert "Level by level" not in body and "mo-guide" not in body
+        assert "Hold / break" not in body and "Reject / break" not in body
+        assert body.index("Key risk") < body.index("A · Bullish")
+        assert all(label in body for label in ("Trigger", "Invalidation", "Target", "Watch only"))
     tomorrow = demo_app(journal, now+timedelta(days=1))
     assert not tomorrow.get("html") and len(tomorrow.warning) == 3
 
@@ -83,7 +84,7 @@ def test_hot_upgrade_reloads_older_cache_without_losing_cards(journal, monkeypat
     monkeypatch.setattr("morning_overview._read", lambda *args: legacy)
     upgraded = demo_app(journal, OPEN)
     assert not upgraded.exception
-    assert "Level by level" in upgraded.get("html")[0].proto.body
+    assert "Breakdown watch" in upgraded.get("html")[0].proto.body
     assert "101.00" in upgraded.get("html")[0].proto.body
     def offline(*args):
         raise ConnectionError
@@ -91,7 +92,7 @@ def test_hot_upgrade_reloads_older_cache_without_losing_cards(journal, monkeypat
     offline_app = demo_app(journal, OPEN)
     assert not offline_app.exception
     card = offline_app.get("html")[0].proto.body
-    assert "A · Bullish" in card and "101.00" in card and "No verified cash levels" in card
+    assert "A · Bullish" in card and "101.00" in card and "Breakdown watch" not in card
 
 
 def test_later_premarket_revision_cannot_replace_the_first_chart_plan(journal):
