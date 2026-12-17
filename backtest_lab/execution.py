@@ -40,6 +40,8 @@ def simulate(
     size=1,
     age=5,
     exit_rule="Baseline",
+    entry_window_ms=None,
+    ceiling=None,
 ):
     """Single-leg long. An exit at a price trigger still requires a later executable bid."""
     if evidence not in ("Real quotes", "Estimated") or exit_rule not in ("Baseline", "Structural", "Premium"):
@@ -98,6 +100,10 @@ def simulate(
         if fill is None:
             if (t - due).total_seconds() > age:
                 break
+            if entry_window_ms is not None and (t - decision).total_seconds() * 1000 >= entry_window_ms:
+                return dict(result, status="Expired")
+            if ceiling is not None and e["ask"] + pad > ceiling:
+                return dict(result, status="Limit missed")
             fill = e["ask"] + pad
             result.update(
                 status="Missing exit quote", entry=eastern(t), ask=e["ask"], entry_bid=e["bid"], paid=fill

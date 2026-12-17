@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Quant Desk Executor</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div><b>◩ &nbsp; QUANT DESK</b> &nbsp; / &nbsp; Executor</div>
+      <small>MOCK ONLY</small
+      ><button data-op="stop" class="danger">Emergency stop</button>
+    </header>
+    <main>
+      <section id="pair">
+        <h1>Connect to your simulator</h1>
+        <p>
+          Run the local Quant Desk gateway. Paste the temporary pairing key from
+          its private console. Use one controller at a time.
+        </p>
+        <input
+          type="password"
+          id="key"
+          autocomplete="off"
+          placeholder="Session key"
+          aria-label="Session key"
+        /><button id="connect" class="go">Connect</button>
+        <p id="error"></p>
+      </section>
+      <div hidden id="app">
+        <div id="banner"></div>
+        <div class="tools">
+          <select id="mode" aria-label="Execution mode">
+            <option>OFF</option>
+            <option>Observer</option>
+            <option>Mock Manual</option>
+            <option>Mock Automatic</option>
+            <option disabled>External assisted · locked</option>
+            <option disabled>External automatic · locked</option></select
+          ><select id="account" aria-label="Account"></select
+          ><button id="expand">Open terminal</button
+          ><button id="disconnect">Disconnect</button>
+        </div>
+        <div id="stats" class="cards"></div>
+        <nav></nav>
+        <p id="notice" role="status"></p>
+        <div id="panel"></div>
+        <article id="live"></article>
+      </div>
+      <footer>
+        Quant Desk Executor 1.0 &nbsp; · &nbsp; Mock DXtrade XT lab &nbsp; ·
+        &nbsp; External routing locked
+      </footer>
+    </main>
+    <script src="link.js"></script>
+    <script src="ui.js"></script>
+  </body>
+</html>

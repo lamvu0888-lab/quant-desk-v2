@@ -1,0 +1,23 @@
+name: Mock Executor smoke
+on:
+  push:
+    branches: [feat/mock-executor]
+    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', '.github/workflows/mock-executor.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium --no-shell
+      - run: python tools/mock_browser.py --extensions
+      - run: for t in tradingview_extension/test*.mjs; do node "$t"; done

@@ -388,3 +388,9 @@ Start with **Results**. Select SPX, SPY or QQQ, then choose one source of eviden
 Use **Experiments** for entry delays, opening range confirmation, flow, gamma, contract expirations, missed setups and morning levels. Missing observations cannot establish whether an input helped. **Trade explorer** shows the recorded entry and exit and the session cash chart. A stop can fill beyond its trigger.
 
 **Daily research** includes weekly and monthly summaries through the selected session. **Tradytics** lists suggested independent checks. Operators can copy a prompt and keep its QD identifier in the backtest. A later sync imports matched runs for review. **Inventory** distinguishes executable books from studies and older research. Nothing on this page can place a trade or promote a strategy.
+
+## Execution Lab
+
+Compare closed forward paper results with adverse premium shocks per side. Profit and loss includes existing paper fees. An assumed cost is a sensitivity test. Only recorded executable quotes can validate a delay or a different contract.
+
+Use **Timeline** for mock acknowledgment and fill history on a connected private ledger. Data comes from the selected simulation only. No external destination is available. Review account limits, rejected orders and unresolved exits before reading a fill rate.
