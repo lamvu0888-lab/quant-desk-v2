@@ -45,7 +45,7 @@ def test_kli_scan_freezes_rejects_and_one_idempotent_entry(tmp_path, monkeypatch
     now = START + timedelta(seconds=3)
     def enter(trade, ctx, webull, stop, get_now, **budgets):
         assert trade["track"] == pe.KLI and not stop
-        assert budgets["available_debit"] == 10_000
+        assert budgets["available_debit"] is None
         trade.update(state="OPEN",remaining=1,qty=1,opened=pe.stamp(now), entry_ask=2.,mark_bid=1.96,
                      mark_at=pe.stamp(now),contract="SPY261113C00676000",current_stop=674,estimated_risk=90,
                      deadline=pe.stamp(now+timedelta(minutes=6)))
@@ -80,8 +80,8 @@ def test_kli_shares_bid_marks_contract_cap_and_daily_pnl():
     r.debit[pe.KLI]=2500
     r.debit[pe.EARLY]=1200
     r.contracts[pe.KLI]=1
-    assert r.buying_power(pe.KLI)==(6300,1)
-    assert r.buying_power(pe.BASELINE)==(6300,1)
+    assert r.buying_power(pe.KLI)==(None,1)
+    assert r.buying_power(pe.BASELINE)==(None,1)
     r.contracts[pe.BASELINE]=1
     assert r.remaining(pe.KLI,halted)[0]==0
     r.contracts[pe.BASELINE]=0
@@ -90,8 +90,8 @@ def test_kli_shares_bid_marks_contract_cap_and_daily_pnl():
     r.unmarked.clear()
     r.pnl[pe.KLI],r.pnl[pe.BASELINE]=-2350,-2650
     for name in pe.ACTIVE_BOOKS:
-        assert r.remaining(name,halted)==(0.,"Daily paper loss stop")
-    assert r.remaining(pe.SHADOW,halted)[0]==5000
+        assert r.remaining(name,halted)==(None,"")
+    assert r.remaining(pe.SHADOW,halted)==(None,"")
 
 
 def test_kli_runner_up_marks_use_shared_history_poll_without_training_incumbent(tmp_path,monkeypatch):

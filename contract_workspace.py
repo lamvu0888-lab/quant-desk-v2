@@ -197,7 +197,6 @@ def contracts(ctx):
     from contract_sources import contract_chain,contract_expirations
     from decision_ui import dashboard_decision
     from terminal_views import read_workspace
-    from paper_engine import MAX_DEBIT
     from v3_views import combined,compare_contracts,chart_history
     if not enabled("OPTIONS",True):
         st.info("Contract Intelligence is disabled.")
@@ -411,7 +410,7 @@ def contracts(ctx):
         if enabled("SELECTION",True):
             with st.expander("Compare target outcomes at this expiry",key="opc_strike_outcomes",on_change="rerun") as panel:
                 if panel.open:
-                    rank_scenario(rows,ctx,spot,target,arrival,rate,dividend,fee,qty,future_iv-iv,MAX_DEBIT,today)
+                    rank_scenario(rows,ctx,spot,target,arrival,rate,dividend,fee,qty,future_iv-iv,None,today)
         with st.expander("Compare contracts under this scenario",key="opc_comparisons",on_change="rerun") as panel:
             if panel.open:
                 compare_contracts(ctx,dates,exp,side,spec,times,stats,spot,target,arrival,future_iv-iv,rate,dividend,fee,path,primary_entry=entry,primary_spread=ask-bid,qty=qty,
@@ -472,7 +471,7 @@ def rank_scenario(rows,ctx,spot,target,arrival,rate,dividend,fee,qty,iv_shift,bu
             continue
         ask,bid=row["ask"],row["bid"]
         debit=qty*(ask*spec.multiplier+fee)
-        if debit>budget:
+        if budget is not None and debit>budget:
             continue
         iv=calibrate_quote(spec,row,spot,spot_at,ctx.now,rate,dividend,ctx.option_max_age).iv
         if iv is None or not .001<=iv+iv_shift<=5:
@@ -487,7 +486,7 @@ def rank_scenario(rows,ctx,spot,target,arrival,rate,dividend,fee,qty,iv_shift,bu
     ranked.sort(key=lambda r:(-r[0],r[1],r[2].code))
     st.markdown("**Contract comparison**")
     if not ranked:
-        st.caption(f"No fresh {rows[0][0].right} series has a usable scenario within the {number(budget,dollar=True)} debit cap and trading reference.")
+        st.caption(f"No fresh {rows[0][0].right} series has a usable scenario at the current trading reference.")
         return
     pnl,debit,spec=ranked[0]
     if pnl>0 and session_state(arrival)["status"]=="OPEN":

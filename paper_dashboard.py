@@ -21,7 +21,7 @@ from early_flow import EARLY, STANDARD
 from entry_comparison import paired_entries, summarize
 from instrument_universe import DEFAULT_MONITORED
 from market_session import ET, active_session, rth_bounds, session_state
-from paper_engine import ACTIVE_BOOKS, DAILY_STOP, HEARTBEAT_MAX_AGE, LOSS_KEYS, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
+from paper_engine import HEARTBEAT_MAX_AGE, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
 from profile_books import PROFILE_BOOKS
 from rotation import BOOKS as ROTATION_BOOKS
@@ -515,8 +515,6 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     reports.append(json.loads(raw))
                 else:
                     meta[name] = json.loads(raw)
-            today = str(now.astimezone(ET).date())
-            halted = {name for name, key in LOSS_KEYS.items() if meta.get(key) == today}
             swing = None
             if selected_symbol is None and include_swing:
                 try:
@@ -534,7 +532,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     scans = {sym: json.loads(value).get("rotation") for sym, value in cursor}
                 except (ValueError, sqlite3.Error, psycopg.Error):
                     pass
-            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted, swing, scans
+            return rows, reports, now, time_or_none(meta.get("heartbeat")), swing, scans
         finally:
             db.close()
 
@@ -548,10 +546,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         if is_demo:
             st.info("Demo data · example fills and P/L")
             trades, reports, now, heartbeat, _ = demo()
-            halted, swing, scans = set(), None, {}
+            swing, scans = None, {}
         else:
             try:
-                trades, reports, now, heartbeat, halted, swing, scans = live_data()
+                trades, reports, now, heartbeat, swing, scans = live_data()
             except Exception:
                 st.warning("Waiting for the paper worker and shared journal. Check the setup guide.")
                 return
@@ -559,7 +557,6 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             trades = [t for t in trades if t["symbol"] == selected_symbol]
         comparison_trades = [t for t in trades if t.get("track") not in INDEPENDENT_BOOKS]
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
-        shadow_halted = SHADOW in halted
         if selected_symbol is None:
             status = st.empty()
             cards = st.empty()
@@ -617,7 +614,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         with research:
             st.caption("Saved reports · Refresh reports to load new research.")
             learning, gemini, advanced = st.tabs(["Daily learning", "ABC comparison", "Experiments"])
-        snapshot = [trades, reports, now, heartbeat, halted, swing, scans]
+        snapshot = [trades, reports, now, heartbeat, swing, scans]
 
         def matches(t):
             if selected_book == "Automatic picks":
@@ -639,13 +636,11 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     warnings.append("Disconnected · showing the last successful snapshot")
                     snapshot[2] = clock()
             first = False
-            rows, _, stamp, beat, stops, multi, scans = snapshot
+            rows, _, stamp, beat, multi, scans = snapshot
             if selected_symbol:
                 rows = [t for t in rows if t["symbol"] == selected_symbol]
             if not beat or (stamp - beat).total_seconds() > HEARTBEAT_MAX_AGE:
                 warnings.append("The paper worker has not reported in the last minute.")
-            if stops.intersection(ACTIVE_BOOKS):
-                warnings.append("The daily loss halt is active for the shared Original, Early and KLI account.")
             if selected_symbol is None:
                 if include_swing and not is_demo and multi is None:
                     warnings.append("Swing & LEAPS could not be loaded. Totals cover intraday options only.")
@@ -694,9 +689,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 len(closed),
                 f"{sum(realized(t) > 0 for t in closed) / len(closed):.0%} win rate" if closed else None,
             )
-            if selected_book in stops:
-                health.warning(f"The daily loss halt is active for {selected_book}.")
-            elif selected_book in INDEPENDENT_BOOKS:
+            if selected_book in INDEPENDENT_BOOKS:
                 health.caption(
                     f"Independent simulation · {sum(t['state'] == 'PENDING' for t in group)} pending · "
                     f"{sum(t['state'] == 'SKIPPED' for t in group)} skipped · {sum(t['state'] == 'UNRESOLVED' for t in group)} unresolved"
@@ -721,9 +714,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                    "Score": t["plan"].get("score"), "Scenario": (t["plan"].get("gemini") or {}).get("leg"),
                                    "Plan version": (t["plan"].get("gemini") or {}).get("revision"), "Qty": t.get("qty"), "Remaining": t.get("remaining"),
                                    "Entry ask": t.get("entry_ask"), "Last bid": t.get("mark_bid"),
-                                   "Bid ET": display_time(t.get("mark_at")), "Stop": t["plan"].get("stop"),
+                                   "Bid ET": display_time(t.get("mark_at")), "Invalidation": t["plan"].get("invalidation"), "Stop": t["plan"].get("stop"),
                                    "Trailing stop": t.get("current_stop"), "Management": t.get("exit_status"),
-                                   "Estimated risk $": t.get("estimated_risk"), "Emergency limit $": t.get("risk_limit"),
+                                   "Estimated risk $": t.get("estimated_risk"), "30% stop bid": t.get("premium_stop_bid"),
                                    "TP1": t["plan"].get("tp1"), "TP2": t["plan"].get("tp2"),
                                    "Realized $": realized(t), "Unrealized $": unrealized(t, now),
                                    "Details": t["reason"]} for t in rows])
@@ -751,8 +744,6 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 frame["Reservation ID"] = [t["id"] if t.get("entry_audit") else None for t in rows]
                 frame["Realized $"] = [realized(t) if t["fills"] else None for t in rows]
                 frame.drop(columns=["Scenario", "Plan version"], inplace=True)
-                if selected_book != CHART_MATCH:
-                    frame.drop(columns=["Emergency limit $"], inplace=True)
             if frame.empty:
                 st.caption("No records yet.")
             else:
@@ -818,7 +809,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             else:
-                paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
+                paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), scoped=bool(selected_symbol))
         with advanced:
             if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
                 group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
@@ -1024,10 +1015,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
     with st.container(key="qd_live_paper"):
         view()
     with st.expander("Risk limits and system status"):
-        st.caption(f"Intraday paper limits · ${MAX_DEBIT:,.0f} open debit including entry fees · "
-                   f"Up to two open contracts · ${abs(DAILY_STOP):,.0f} daily loss halt")
-        st.caption("Original, Early and KLI share these limits. Each independent strategy and "
-                   "the A/B/C comparison have separate balances. Single-contract setups still use one lot.")
+        st.caption("Paper exits at setup invalidation or a 30% loss on the option premium, whichever comes first. "
+                   "Fills need a verified bid and can be worse after a gap. No daily trade quota or dollar caps.")
+        st.caption("Original, Early and KLI share two simultaneous contract slots. Independent intraday strategies "
+                   "have their own slots. Single-contract setups still use one lot.")
 
         if selected_symbol is None and not is_demo:
             with st.expander("Paper worker status", on_change="rerun", key="standalone_worker_status") as diagnostics:

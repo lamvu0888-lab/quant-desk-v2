@@ -122,6 +122,6 @@ def test_dashboard_has_separate_trade_history_and_budget(journal, monkeypatch):
     history = next(d.value for d in app.dataframe if "Reserved contract" in d.value and len(d.value)==2)
     assert history.loc[history.State=="PENDING", "Realized $"].isna().all()
     closed = history.loc[history.State=="CLOSED"].iloc[0]
-    assert closed["Qty"] == 2 and closed["Emergency limit $"] == 200
+    assert closed["Qty"] == 2 and "30% stop bid" in closed and "Emergency limit $" not in closed
     assert closed["Rank venue"] == "Webull" and closed["Fill venue"] == "Schwab"
     assert set(paper_results(journal, DAY)["SPY"]) == {"Original"}

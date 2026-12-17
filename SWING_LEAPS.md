@@ -98,22 +98,13 @@ decisions. The standalone Paper Trading page still shows simulated results only.
   each way. Debit spreads remain research-only.
   Stock prices determine triggers and exits but no new share trades are opened.
   Historical share records are retained and labeled, not converted.
-- Each independent rule book has $20,000 of combined open Swing and LEAPS
-  option debit including entry fees, and up to five positions per horizon.
-  The intraday book is unchanged. The optional AI review recommends a per-ticker
-  full-loss budget. It can constrain a call to less than the available debit,
-  never override the cap or deterministic gates. If no valid recommendation
-  exists, the conservative per-position fallback is $1,000 including the
-  entry fee. Recommendations use existing close and conditional morning
-  slots and never cause a new call on each poll.
-- A $5,000 daily loss halts new paper entries in the affected rule book for
-  the rest of that ET session, including after a restart. The worker checks
-  realized option losses and net P/L including open positions at fresh bids.
-  Overnight positions use their last verified bid mark from an earlier session
-  as the baseline. A position without an earlier mark uses its original cost.
-  Missing current bids pause new entries. The spread and fees of a new fill
-  must fit inside the remaining daily loss capacity. Exit checks continue.
-  Quotes can move between checks, so losses can exceed the halt threshold.
+- Each independent rule book holds up to five simultaneous positions per horizon.
+  There is no daily trade count, debit budget, daily loss halt or AI dollar gate.
+  The optional AI review supplies research commentary only.
+- Each regular-session poll checks the exact option bid, including before the
+  first 15-minute bar closes. A bid at or below 70% of the entry premium
+  triggers the stop even if underlying bars are unavailable. Missing marks
+  still pause entries in that book. Gaps can cause a worse exit.
 - Options exit on executable bids after a completed 15-minute invalidation or
   target, or 10 (Swing)/63 (LEAPS) exchange sessions. The worker checks the
   final candle after the regular or early close and can recover that check
@@ -135,6 +126,6 @@ a private deployment smoke test.
 
 After an approved deployment, compare the first saved watchlist coverage and
 broker statuses with the worker revision. Distinguish unavailable input from
-a failed setup, a budget skip and a simulated option fill. A valid session can
+a failed setup, a quote rejection and a simulated option fill. A valid session can
 have zero fills. To roll back this release, restore the previous worker and
 dashboard revisions together. Keep the original journal and configuration.

@@ -3,7 +3,6 @@ import streamlit as st
 
 from chart_match_data import evaluate, prepare
 from chart_match_strategy import NAME, assess, wait
-from paper_limits import DAILY_STOP, MAX_DEBIT
 from chart_match_view import _clock
 from market_session import session_state
 from terminal_data import et_time
@@ -151,8 +150,7 @@ def panel(ctx, read, decision, *, fresh_pair, positions=(), managing=False, ledg
             five, fifteen = result["reveal"]
             st.write(f"Underlying after 5m {five:+.3f}% · after 15m {fifteen:+.3f}%")
         with st.expander("Breakout rules and evidence"):
-            st.write(f"This independent book can simulate up to two contracts per entry, with a "
-                     f"debit cap of USD {MAX_DEBIT:,} including fees and a daily loss halt at USD {abs(DAILY_STOP):,}. "
+            st.write("This book simulates up to two contracts. Stops use invalidation or a 30% premium decline. "
                      "The worker checks the live setup and quote. Replay cannot submit an entry.")
             st.write("Use at least three prior sessions shared by both charts. At least two thirds must "
                      "move the same way at both 5 and 15 minutes on each chart. The median difference "

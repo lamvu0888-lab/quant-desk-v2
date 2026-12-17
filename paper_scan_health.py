@@ -169,6 +169,7 @@ FILL_REASONS = {
     "Waiting for current underlying price", "Waiting for a fresh post-alert executable quote on the ranked contract",
     "Waiting for executable bid and ask size on the selected contract",
     "Executable ask exceeds the ranked entry limit", "Executable spread exceeds the 20% maximum",
+    "Insufficient executable size or available contract slots", "Open positions consume the two-contract limit",
     "Dollar-risk, executable size or debit budget cannot cover a contract", "New KLI paper entries are paused",
     "An active account strategy already holds this ticker", "Another Gemini paper position is open for this ticker",
     "Scenario superseded before the paper fill", "Waiting for verified market data", "Webull or market feed temporarily unavailable",

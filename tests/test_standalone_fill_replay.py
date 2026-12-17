@@ -435,7 +435,7 @@ def test_near_money_fill_requires_two_sided_size(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("family", [BASELINE, EARLY, KLI])
-def test_atm_strategy_blocks_new_reservations_on_daily_halt(tmp_path, monkeypatch, family):
+def test_atm_strategy_ignores_historical_daily_halt(tmp_path, monkeypatch, family):
     start = PaperLedger.start
     def halted_start(book, now):
         start(book, now)
@@ -443,13 +443,7 @@ def test_atm_strategy_blocks_new_reservations_on_daily_halt(tmp_path, monkeypatc
             book.set_meta(db, "loss_stop", str(now.date()))
     monkeypatch.setattr(PaperLedger, "start", halted_start)
     positions, requested, _ = replay(tmp_path, monkeypatch, "SPX", family)
-    assert not positions and not requested
-
-
-def test_atm_entry_uses_account_debit_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(paper_engine, "MAX_DEBIT", 1.)
-    positions, requested, _ = replay(tmp_path, monkeypatch, "SPX", BASELINE)
-    assert not positions and not requested
+    assert positions and positions[0]["state"] == "OPEN" and requested
 
 
 def test_atm_strategy_retains_structural_exit_without_per_entry_dollar_cap(tmp_path, monkeypatch):

@@ -42,6 +42,7 @@ RANK_REASONS = CAPACITY | set(SIZE_REASONS.values()) | set(PRICE_REASONS.values(
     "Underlying cash quote expired during contract ranking.",
     "The modeled gain is within Monte Carlo sampling noise.",
     "Selected contract quote expired while evaluating this snapshot.", "Waiting for a current underlying quote.",
+    "Spread exceeds the paper limit.", "Ask size cannot cover one contract.",
     "No verified remaining daily paper loss capacity.", "Spread or single-contract debit exceeds the paper limit.",
     "Insufficient completed price history for the shared path model."}
 

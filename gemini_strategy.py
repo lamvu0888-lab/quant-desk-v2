@@ -487,7 +487,7 @@ class ScenarioMonitor:
             rec = candidate.get("contract_recommendation") or {}
             _, issue = approved_series({"symbol": symbol, "origin": captured, "plan": candidate}, captured)
             if issue or rec.get("daily_capacity_verified") is not True:
-                candidate, reasons = None, [issue or "Daily paper risk capacity was not verified."]
+                candidate, reasons = None, [issue or "Paper worker and available contract slots could not be verified."]
         if candidate and (session_state(captured)["status"] != "OPEN"
                           or captured - utc(plan["entry_bar"]) > timedelta(seconds=90)
                           or captured - utc(plan["quote_at"]) > timedelta(seconds=45)):

@@ -97,8 +97,8 @@ def test_rejects_conflict_or_missing_scope_even_if_model_would_favor_it(inputs):
 
 def test_bad_quotes_unprofitable_paths_day_capacity_and_size(inputs,monkeypatch):
     ctx,get_chain=inputs
-    assert engine.recommend(ctx,PLAN,{},remaining_loss=0)["selected"] is None
-    assert engine.recommend(ctx,PLAN,{},remaining_loss=.01)["selected"] is None
+    assert engine.recommend(ctx,PLAN,{},remaining_loss=0)["selected"] is not None
+    assert engine.recommend(ctx,PLAN,{},remaining_loss=.01)["selected"] is not None
     def invalid(c,e,r,**kw):
         feed,label=get_chain(c,e,r,**kw)
         feed.rows[0]["updated_at"]=(ctx.now-timedelta(minutes=2)).isoformat()
@@ -340,7 +340,7 @@ def test_paper_near_money_selects_despite_negative_path_expectancy(inputs, monke
 @pytest.mark.parametrize("budget,capacity,gate", [
     (1., 5000., "debit_budget"), (10000., .01, "remaining_daily_risk"),
 ])
-def test_atm_ranking_uses_remaining_book_limits(inputs, monkeypatch, budget, capacity, gate):
+def test_atm_ranking_ignores_legacy_dollar_limits(inputs, monkeypatch, budget, capacity, gate):
     ctx, chain = inputs
     ctx.paper_atm_selection = True
     ctx.paper_risk_clock = lambda: NOW
@@ -355,9 +355,9 @@ def test_atm_ranking_uses_remaining_book_limits(inputs, monkeypatch, budget, cap
     monkeypatch.setattr(engine, "contract_chain", sized_chain)
     plan = {**PLAN, "structural_risk": True, "tp1": 102.}
     rec = engine.recommend(ctx, plan, {}, "paper_atm", remaining_loss=capacity, buying_power=(budget, 1))
-    assert rec["selected"] is None
-    assert rec["available_contracts"] == 1 and rec["available_debit"] == budget
-    assert any(row["reason"] == engine.SIZE_REASONS[gate] for row in rec["candidates"])
+    assert rec["selected"]["quantity"] == 1
+    assert rec["available_contracts"] == 1 and rec["available_debit"] is None
+    assert not any(row["reason"] == engine.SIZE_REASONS[gate] for row in rec["candidates"])
 
 
 @pytest.mark.parametrize("age, expected", [(18, engine.BELOW_STRUCTURAL_FLOOR), (31, "Stale quote")])

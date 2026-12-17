@@ -186,8 +186,8 @@ def test_daily_and_retry_dont_double_count(tmp_path,monkeypatch):
 
 
 def test_contract_page_and_risk_limits(monkeypatch):
-    from paper_engine import MAX_DEBIT,DAILY_STOP
-    assert (MAX_DEBIT, DAILY_STOP) == (10_000, -5_000)
+    from paper_limits import stop_bid
+    assert stop_bid(2.5) == 1.75
     app=AppTest.from_file(str(Path(__file__).resolve().parents[1]/"terminal.py"),default_timeout=40).run()
     app.selectbox(key="desk_page").set_value("Contracts").run()
     assert not app.exception and charts(app)

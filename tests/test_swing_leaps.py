@@ -219,7 +219,7 @@ def test_eastern_display_is_a_presentation_copy():
     assert raw["nested"][0]["filled_at_utc"].endswith("Z")
 
 
-def test_option_budget_and_no_share_fallback(tmp_path):
+def test_uncapped_call_entry_without_share_fallback(tmp_path):
     j=Journal(path=tmp_path/"budget.sqlite3",dsn="")
     now=[ENTRY]
     w=q.Worker(j,Feed(),lambda key,default="":default,
@@ -229,22 +229,18 @@ def test_option_budget_and_no_share_fallback(tmp_path):
     plan.update(contracts={"call":{"code":SWING_CODE,"expiry":"2027-01-15"}},contract_status="available")
     trigger=OPEN+timedelta(minutes=30)
     entry=(trigger,101.2,102,100,101.3)
-    status,fill=w.fill(plan,"Baseline",entry,trigger,ENTRY,ENTRY.date(),[],{})
-    assert "fallback" in status and not fill and not w.book.items("OPEN")
+    status,fill=w.fill(plan,"News filtered",entry,trigger,ENTRY,ENTRY.date(),[],{})
+    assert status=="filled" and fill["premium_stop_bid"]==10.5
     ident=f"swing-ai:{DAY}:close"
     j.insert(ident,"DESK",q.AI,str(DAY),CLOSE,{"slot":"close"})
-    j.settle(ident,{"status":"ready","loss_budgets":[dict(symbol="NVDA",mode="Swing",loss_budget_usd=1800,reason="Fixture")]})
-    # Existing open LEAPS debit counts toward the same combined book cap,
-    # but does not consume capacity in the independent news-filtered book.
+    j.settle(ident,{"status":"ready","loss_budgets":[dict(symbol="NVDA",mode="Swing",loss_budget_usd=1,reason="Fixture")]})
     active=[dict(state="OPEN",mode="LEAPS",variant="Baseline",symbol="SPY",
                  option_code="SPY280121C00500000",option_entry=190,
                  risk_mark=dict(at=ENTRY.isoformat(),pnl=-10,basis=0))]
     status,fill=w.fill(plan,"Baseline",entry,trigger,ENTRY,ENTRY.date(),active,{})
-    assert "$20,000" in status and not fill and not w.book.items("OPEN")
-    status,fill=w.fill(plan,"News filtered",entry,trigger,ENTRY,ENTRY.date(),active,{})
-    assert status=="filled" and fill["loss_budget_usd"]==1800 and fill["option_debit"]==1500.65
+    assert status=="filled" and "loss_budget_usd" not in fill and fill["option_debit"]==1500.65
     assert not any(key.startswith("share_") for key in fill)
-    assert q.open_option_debit(active,"Baseline")==19000.65
+    assert q.open_option_debit(active,"Baseline")==20501.30
 
 
 def test_swing_entry_uses_eligible_alternate_without_changing_exit_marks(monkeypatch):

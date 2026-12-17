@@ -29,25 +29,14 @@ def closed(w, pnl, at=ENTRY, ident="prior"):
                           option_code=CODE,option_exit=5,option_closed=at.isoformat(),option_pnl=pnl))
 
 
-def test_exact_combined_halt_survives_restart_recovery_and_resets_next_et_session(tmp_path):
+@pytest.mark.parametrize("loss", [-4978.70, -5000, -50000])
+def test_new_entry_after_loss_and_worker_restart(tmp_path,loss):
     clock = [ENTRY]
     worker = make_worker(tmp_path,clock)
-    closed(worker,-5000)
-    reason, fill = attempt(worker)
-    assert fill is None and "$5,000" in reason
-    closed(worker,300,ident="recovery")
-    restarted = make_worker(tmp_path,clock)
-    assert "daily loss halt" in attempt(restarted)[0]
-    assert attempt(restarted,"News filtered")[0]=="filled"
-    later = ENTRY+timedelta(days=1)
-    assert swing.SwingRisk(restarted.journal,later.date()).check([],"Baseline",later)==(5000., "")
-
-
-@pytest.mark.parametrize("loss, outcome", [(-4978.70,"Spread and fees"),(-4978.69,"filled")])
-def test_entry_mark_and_both_fees_must_fit_daily_loss_capacity(tmp_path,loss,outcome):
-    worker = make_worker(tmp_path,[ENTRY])
     closed(worker,loss)
-    assert outcome in attempt(worker)[0]
+    restarted = make_worker(tmp_path,clock)
+    assert attempt(restarted)[0]=="filled"
+    assert attempt(restarted,"News filtered")[0]=="filled"
 
 
 def test_carried_option_loss_counts_from_prior_mark_and_exits_still_run(tmp_path):
@@ -63,15 +52,13 @@ def test_carried_option_loss_counts_from_prior_mark_and_exits_still_run(tmp_path
     w.poll()
     held = w.book.items("OPEN")[0]
     assert held["risk_mark"]["basis"]==198.7
-    assert "daily loss halt" in attempt(w)[0]
+    assert swing.SwingRisk(w.journal, ENTRY.date()).check([held],"Baseline",ENTRY) == (None, "")
     held.update(exit_signal_at=OPEN.isoformat(),exit_reason="Invalidated")
     w.book.put("held",held,"OPEN")
     clock[0] += timedelta(seconds=1)
     w.poll()
     assert not w.book.items("OPEN")
-    daily = swing.SwingRisk(w.journal,ENTRY.date())
-    assert daily.realized["Baseline"] == -5000
-    assert daily.halted == {"Baseline"}
+    assert attempt(w)[0]=="filled"
 
 
 def test_missing_stale_or_mismatched_marks_pause_only_the_affected_book(tmp_path):
@@ -84,17 +71,36 @@ def test_missing_stale_or_mismatched_marks_pause_only_the_affected_book(tmp_path
     active = w.book.items("OPEN")
     risk = w._daily_risk(active,ENTRY.date(),*rth_bounds(ENTRY.date()))
     assert "Waiting for verified" in risk.check(active,"Baseline",ENTRY)[1]
-    assert risk.check(active,"News filtered",ENTRY)==(5000., "")
-    assert not risk.halted
+    assert risk.check(active,"News filtered",ENTRY)==(None, "")
 
 
-def test_debit_is_still_twenty_thousand_including_entry_fees(tmp_path):
-    assert swing.MAX_OPEN_OPTION_DEBIT == 20_000
+def test_debit_over_twenty_thousand_does_not_block_new_paper_trade(tmp_path):
     w = make_worker(tmp_path,[ENTRY])
     leg = dict(symbol="NVDA",state="OPEN",mode="LEAPS",variant="Baseline",option_code=CODE,
                option_entry=190.99,risk_mark=dict(at=ENTRY.isoformat(),pnl=-10,basis=0))
-    assert "$20,000" in attempt(w,active=[leg])[0]
-    leg["option_entry"] = 190.98
     active = [leg]
     assert attempt(w,active=active)[0]=="filled"
-    assert swing.open_option_debit(active,"Baseline")==19999.30
+    assert swing.open_option_debit(active,"Baseline")==20000.30
+
+
+@pytest.mark.parametrize("mode,code", [("Swing",SWING_CODE),("LEAPS",CODE)])
+@pytest.mark.parametrize("variant", swing.VARIANTS)
+def test_opening_premium_stop_even_without_completed_candle(tmp_path,mode,code,variant):
+    now = OPEN + timedelta(minutes=1)
+    clock = [now]
+    worker = make_worker(tmp_path,clock)
+    prev = (OPEN-timedelta(hours=18)).isoformat()
+    leg = dict(id="carried",symbol="NVDA",state="OPEN",mode=mode,variant=variant,
+               deadline="2026-12-11",opened=prev,stop=95,target=110,instrument="option",
+               option_code=code,option_entry=10.)
+    worker.book.put("carried",leg)
+    for bid,at in [(6.,now-timedelta(seconds=31)), (7.01,now)]:
+        worker.option_quotes = lambda codes:{code:dict(at=at,bid=bid,ask=bid+.01)}
+        worker.poll()
+        assert worker.book.items("OPEN")
+    clock[0] += timedelta(seconds=1)
+    worker.option_quotes = lambda codes:{code:dict(at=clock[0],bid=7.,ask=7.05)}
+    worker.poll()
+    closed_leg, = worker.book.items("CLOSED")
+    assert closed_leg["exit_reason"] == swing.PREMIUM_STOP
+    assert closed_leg["option_exit"] == 7. and closed_leg["option_pnl"] == -301.30

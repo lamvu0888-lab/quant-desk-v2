@@ -32,6 +32,6 @@ The selector has no extra balance. Performance describes a subset of fills and c
 
 ## Execution
 
-Each new strategy has independent intraday paper limits shared across its three tickers. The existing single near-money contract path checks capacity, a buffered structural stop, at least 1.35 times initial risk to target, a fresh post-reservation ask with size, a 15-minute maximum planned hold and a subsequent executable exit bid. Non-gap targets use 1.8 times planned risk. The debit cap is $10,000 including entry fees, the contract cap is two, and the daily loss halt is $5,000. Existing books keep their own rules.
+Each new strategy has independent intraday paper limits shared across its three tickers. The existing single near-money contract path checks capacity, a buffered structural stop, at least 1.35 times initial risk to target, a fresh post-reservation ask with size, a 15-minute maximum planned hold and a subsequent executable exit bid. Non-gap targets use 1.8 times planned risk. At most two contracts can be open per intraday book. Paper stops use setup invalidation or a verified bid at or below 70% of the actual option entry premium, whichever comes first. Dollar exposure, daily losses and daily trade count are uncapped. Gaps and missing quotes can cause a worse exit. All strategies retain their profit and time exits.
 
 Set QD_ROTATION_PAPER_ENTRIES=false on the paper worker to pause new reservations and pending entries while preserving exit management. Keep the new ledger reader deployed while the new books have open trades.

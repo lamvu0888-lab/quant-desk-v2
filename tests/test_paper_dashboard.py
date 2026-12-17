@@ -82,7 +82,7 @@ def test_worker_from_confirmed_alert_to_partial_and_stop(tmp_path, monkeypatch, 
         assert unrealized(rows()[0], now) == -22.60
         with journal.connection() as db:
             budgets = {t["risk_limit"]: t["qty"] for t in book.rows(db, budgets=True)}
-        assert budgets == {100: 1, 150: 1, 200: 2}
+        assert budgets == {}
 
         now, spot, bid = START + timedelta(seconds=20), 677.50, 2.90
         worker.poll(assert_lock)
@@ -127,7 +127,7 @@ def test_next_listed_expiration_and_slow_classification():
 def test_dashboard_starts_and_filters():
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py").run()
     assert not app.exception
-    assert any("$10,000" in caption.value and "$5,000" in caption.value for caption in app.caption)
+    assert any("30%" in caption.value and "No daily trade quota" in caption.value for caption in app.caption)
     assert app.metric[0].label == "Realized P/L"
     assert app.metric[1].value == "$61.40"
     assert app.metric[2].value == "1"

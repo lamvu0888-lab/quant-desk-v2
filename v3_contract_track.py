@@ -5,7 +5,6 @@ from v3_options import research_rank
 
 
 def comparison(ctx,feed,sig,plan):
-    from paper_engine import MAX_DEBIT
     side=sig["side"];spot=sig["price"]
     arrival=ctx.now+timedelta(minutes=5)
     target=plan.get("tp1")
@@ -13,7 +12,7 @@ def comparison(ctx,feed,sig,plan):
         target=sig["forecasts"]["5"]["upper" if side==1 else "lower"]
     eligible=fresh_option_rows(feed,ctx.ticker,ctx.expiry,ctx.now,max_age=ctx.option_max_age,paused=ctx.paused)
     by_code={r.get("contract"):r for r in eligible if r.get("type")==("call" if side==1 else "put")}
-    ranked=research_rank(by_code.values(),spot,target,arrival,ctx.now,.04,0.,MAX_DEBIT,.65,ctx.ticker)
+    ranked=research_rank(by_code.values(),spot,target,arrival,ctx.now,.04,0.,None,.65,ctx.ticker)
     quotes=[]
     for rank in ranked[:8]:
         row=by_code[rank["contract"]]

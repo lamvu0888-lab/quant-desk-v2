@@ -425,7 +425,6 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
         return _return(plan,watch,"Reversal needs a directional shift in pressure or momentum.")
     if plan["score"] < plan["entry_minimum"]:
         return _return(plan,"GET READY",f"Evidence score below {plan['entry_minimum']}/100.")
-    from paper_engine import MAX_DEBIT
     from decision_flow import finalize_contract
     plan.update(status="ENTER LONG" if side==1 else "ENTER SHORT",confirmed=True,missing=[],
                 underlying_cost_bps=1.0, premium_review_required=original.get("premium_review_required",False))
@@ -433,7 +432,7 @@ def evaluate(ctx, read, original, zones, *, confirmation="adaptive", minute_flow
     rec = ranked.get("contract_recommendation") or {}
     if (not rec.get("selected") or rec.get("status")!="qualified" or rec.get("simulated") is not False or
             rec.get("daily_capacity_verified") is not True or
-            (positive(rec["selected"].get("cost")) or float("inf"))>MAX_DEBIT):
+            not positive(rec["selected"].get("cost"))):
         return _return(ranked,"GET READY",rec.get("reason") or "Waiting for a qualified executable option and verified risk capacity.")
     ranked["reasons"] = []
     return ranked

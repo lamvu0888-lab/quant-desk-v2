@@ -80,7 +80,7 @@ def position_panel(trade, now):
         st.write(f"{trade.get('track','Paper')} · {trade.get('exit_status','HOLD')} · underlying entry {number(trade.get('spot'))} · "
                  f"original stop {number(plan['stop'])} · trailing stop {number(trade.get('current_stop'))}")
         st.caption(f"{policy.get('reason')} · ATR buffer {number(policy.get('buffer'))} · estimated risk {money(trade.get('estimated_risk'))} · "
-                   f"emergency limit {money(trade.get('risk_limit'))} · TP1 {number(plan.get('tp1'))} · TP2 {number(plan.get('tp2'))} · "
+                   f"30% stop bid {money(trade.get('premium_stop_bid'))} · TP1 {number(plan.get('tp1'))} · TP2 {number(plan.get('tp2'))} · "
                    f"reward/risk {number(plan.get('rr'))} · estimated stop bid {money(selected.get('stop_premium'))}")
         if trade.get("stop_history"):
             st.dataframe(eastern_display(trade["stop_history"]), hide_index=True)
@@ -127,14 +127,14 @@ def contract_panel(ctx, plan):
                f"{row['quantity']} contract(s) · {row['expiry']}")
     if rec.get("daily_capacity_verified") is False:
         st.caption(f"{rec.get('capacity_issue') or 'Paper capacity unverified'}. Quantity and debit are scenario estimates.")
-    elif rec.get("daily_capacity") is not None:
-        st.caption(f"Available modeled daily loss capacity at evaluation: {money(rec['daily_capacity'])}.")
+    else:
+        st.caption("Paper stops use setup invalidation or a 30% decline from the actual fill premium.")
     target = row.get("target_premium")
     if "risk_per_contract" in row:
         st.caption(f"Stressed risk per contract {money(row['risk_per_contract'])} · TP2 estimated net {money(row.get('target2_net'))} · "
                    + " / ".join(f"${b}: {q} contracts" for b,q in row.get('paper_sizes', {}).items()))
     stop = row.get("stop_premium")
-    kpis([("Bid / ask", f"{money(row['bid'])} / {money(row['ask'])}", f"Budgeted debit {money(row['cost'])}", ""),
+    kpis([("Bid / ask", f"{money(row['bid'])} / {money(row['ask'])}", f"Estimated debit {money(row['cost'])}", ""),
           ("At target", money(target), f"Modeled net {money(row.get('target_net'))}", ""),
           ("At stop", money(stop), f"Modeled net {money(row.get('stop_net'))}", ""),
           ("Estimated net", money(row.get("expected_net")), f"Modeled return {percent(row.get('expected_return'))}", "")], small=True)

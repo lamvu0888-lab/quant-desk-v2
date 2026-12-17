@@ -4,7 +4,7 @@ import json
 
 import pytest
 import paper_engine as pe
-from structural_risk import buffered, discretionary, pivots, paper_budget
+from structural_risk import buffered, discretionary, pivots
 from exit_performance import replay_premium_baseline
 from tests.test_paper_dashboard import START
 
@@ -56,15 +56,15 @@ def test_swing_trails_persist_and_gap_requires_an_executable_bid(monkeypatch, si
     assert t["state"]=="CLOSED" and pe.realized(t)<-t["risk_limit"]
 
 
-def test_percentage_loss_does_not_close_position_but_dollar_limit_does(monkeypatch):
+def test_stop_by_premium_not_fixed_dollars(monkeypatch):
     monkeypatch.setattr(pe,"read_price",lambda c:dict(bars_usable=False))
     ctx=SimpleNamespace(now=START+timedelta(seconds=5),chart_quote=None)
     t=position()
     pe.update_trade(t,ctx,dict(at=ctx.now,bid=1.55,bid_size=2),False)
     assert not t["fills"] and t["state"]=="OPEN"
     ctx.now+=timedelta(seconds=1)
-    pe.update_trade(t,ctx,dict(at=ctx.now,bid=1.49,bid_size=2),False)
-    assert t["state"]=="CLOSED" and t["exit_status"]=="FINANCIAL RISK LIMIT HIT"
+    pe.update_trade(t,ctx,dict(at=ctx.now,bid=1.40,bid_size=2),False)
+    assert t["state"]=="CLOSED" and t["exit_status"]==pe.PREMIUM_STOP
 
 
 def test_pressure_windows_must_be_distinct_and_price_must_weaken():
@@ -88,9 +88,11 @@ def test_research_baseline_censors_gaps_and_pays_executable_bid():
     assert replay_premium_baseline(t,[dict(tape[0],at=pe.stamp(START+3*pe.MINUTE))]) is None
 
 
-def test_invalid_paper_budget_blocks_sizing(monkeypatch):
-    monkeypatch.setenv("QD_PAPER_TRADE_RISK","nan")
-    assert paper_budget()==0
+def test_legacy_dollar_setting_ignored(monkeypatch):
+    monkeypatch.setenv("QD_PAPER_TRADE_RISK","1")
+    from ranked_position import new_fill_quantity
+    selected = dict(quantity=1, ask=10., risk_per_contract=600.)
+    assert new_fill_quantity(selected, dict(bid=9.,ask=10.,ask_size=1), None, None, pe.FEE)==1
 
 
 def test_option_emergency_survives_underlying_data_outage(monkeypatch):
@@ -106,7 +108,7 @@ def test_option_emergency_survives_underlying_data_outage(monkeypatch):
     monkeypatch.setattr(pe, "read_price", lambda c: dict(bars_usable=False))
     t = position()
     pe.update_trade(t, NoUnderlying(), dict(at=NoUnderlying.now, bid=1.30, bid_size=2), False)
-    assert t["state"] == "CLOSED" and t["fills"][0]["reason"] == "FINANCIAL RISK LIMIT HIT"
+    assert t["state"] == "CLOSED" and t["fills"][0]["reason"] == pe.PREMIUM_STOP
 
 
 def test_one_contract_strong_trend_retains_runner():
@@ -144,31 +146,21 @@ def test_monte_carlo_trail_only_acts_after_swing_confirmation():
     assert result["exit_price"][0] == pytest.approx(100.1)
 
 
-def test_option_budget_includes_fees_and_daily_halt_at_exact_limit():
+def test_high_debit_and_large_prior_loss_do_not_reduce_visible_size():
     from ranked_position import new_fill_quantity
-
-    def quantity(ask):
-        selected = dict(quantity=2, ask=ask, risk_per_contract=60.)
-        quote = dict(ask=ask, bid=ask-.05, ask_size=2)
-        return new_fill_quantity(selected, quote, 150., pe.MAX_DEBIT, pe.FEE)
-
-    assert quantity(49.99) == 2
-    assert quantity(50.) == 1
-    assert quantity(99.99) == 1
-    assert quantity(100.) == 0
+    selected = dict(quantity=2, ask=150., risk_per_contract=600.)
+    quote = dict(ask=150., bid=149.95, ask_size=2)
+    assert new_fill_quantity(selected, quote, None, None, pe.FEE) == 2
     risk = pe.SessionRisk()
-    risk.debit[pe.BASELINE] = 3200.65
+    risk.debit[pe.BASELINE] = 32000.65
     risk.contracts[pe.BASELINE] = 1
-    assert risk.buying_power(pe.EARLY) == (pytest.approx(6799.35), 1)
-    halted = dict.fromkeys(pe.LOSS_KEYS, False)
-    risk.pnl[pe.BASELINE] = -4999.99
-    assert risk.remaining(pe.BASELINE, halted)[0] == pytest.approx(.01)
-    risk.pnl[pe.BASELINE] = -5000.
-    assert risk.remaining(pe.BASELINE, halted) == (0., "Daily paper loss stop")
+    risk.pnl[pe.BASELINE] = -50000.
+    assert risk.buying_power(pe.EARLY) == (None, 1)
+    assert risk.remaining(pe.BASELINE, {}) == (None, "")
 
 
-@pytest.mark.parametrize("close,reason", [(99.7, None), (99.4, "INVALIDATED"), (98.9, "STOP")])
-def test_strategy_test_exits_on_structure_despite_premium_loss(monkeypatch, close, reason):
+@pytest.mark.parametrize("close,reason", [(99.7, pe.PREMIUM_STOP), (99.4, "INVALIDATED"), (98.9, "STOP")])
+def test_earlier_underlying_invalidation_precedes_premium_exit(monkeypatch, close, reason):
     t = position()
     t.update(qty=1, remaining=1, risk_limit=None)
     t["plan"]["contract_recommendation"] = {"strategy_only": True}
@@ -180,3 +172,29 @@ def test_strategy_test_exits_on_structure_despite_premium_loss(monkeypatch, clos
     assert t["state"] == ("CLOSED" if reason else "OPEN")
     if reason:
         assert t["fills"][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("side", [1,-1])
+def test_exact_invalidation_while_premium_healthy(monkeypatch, side):
+    t = position(side)
+    now = START + timedelta(seconds=10)
+    ctx = SimpleNamespace(now=now, chart_quote={"price":t["plan"]["invalidation"],"at":now})
+    monkeypatch.setattr(pe, "read_price", lambda _:dict(bars_usable=False))
+    pe.update_trade(t,ctx,dict(at=now,bid=1.99,bid_size=2),False)
+    assert t["state"] == "CLOSED" and t["fills"][0]["reason"] == "INVALIDATED"
+
+
+def test_runner_uses_original_price_despite_profit_and_old_halt(monkeypatch):
+    t = position()
+    now = START + timedelta(seconds=40)
+    ctx = SimpleNamespace(now=now,chart_quote=None)
+    monkeypatch.setattr(pe, "read_price", lambda _:dict(bars_usable=False))
+    t.update(remaining=1, tp1_seen=True, entry_ask=2.4,
+             fills=[dict(at=pe.stamp(START),qty=1,bid=4.,pnl=158.70)])
+    for at,bid in [(START,1.0),(now,1.69)]:
+        pe.update_trade(t,ctx,dict(at=at,bid=bid,bid_size=1),True)
+        assert not t.get("exit_qty") and t["state"]=="OPEN"
+    ctx.now += timedelta(seconds=1)
+    pe.update_trade(t,ctx,dict(at=ctx.now,bid=1.68,bid_size=1),True)
+    assert t["state"]=="CLOSED" and t["fills"][-1]["reason"]==pe.PREMIUM_STOP
+    assert pe.realized(t)>0

@@ -136,20 +136,20 @@ def test_provider_history_isolation_and_quote_identity(monkeypatch):
 
 
 def test_account_risk_and_contract_capacity_across_symbols():
-    from paper_engine import SessionRisk, BASELINE, EARLY, LOSS_KEYS, DAILY_STOP
+    from paper_engine import SessionRisk, BASELINE, EARLY, LOSS_KEYS
     base=dict(state="OPEN", remaining=1,entry_ask=12.,multiplier=100,mark_at=NOW.isoformat(),
               mark_bid=12.,fills=[],plan={})
     risk=SessionRisk()
     halted=dict.fromkeys(LOSS_KEYS,False)
     risk.include(dict(base,symbol="NVDA",track=BASELINE),NOW)
-    assert risk.buying_power(EARLY)==pytest.approx((8799.35,1))
+    assert risk.buying_power(EARLY)==(None,1)
     risk.include(dict(base,symbol="AAPL",track=EARLY),NOW)
-    assert risk.buying_power(BASELINE)==pytest.approx((7598.7,0))
+    assert risk.buying_power(BASELINE)==(None,0)
     assert risk.remaining(EARLY,halted)[0]==0
     risk=SessionRisk()
     for symbol,track in (("NVDA",BASELINE),("TSLA",EARLY)):
-        risk.include(dict(symbol=symbol,track=track,state="CLOSED",fills=[dict(at=NOW.isoformat(),pnl=DAILY_STOP/2)]),NOW)
-    assert risk.remaining(BASELINE,halted)==(0.,"Daily paper loss stop")
+        risk.include(dict(symbol=symbol,track=track,state="CLOSED",fills=[dict(at=NOW.isoformat(),pnl=-5000.)]),NOW)
+    assert risk.remaining(BASELINE,halted)==(None,"")
 
 
 def test_exact_schwab_option_fills_reject_stale_delayed_and_wrong_series(monkeypatch):
