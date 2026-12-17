@@ -56,6 +56,8 @@ def panel(ctx):
         except DB_ERRORS:
             message = "Worker scan unavailable"
     scan = scan or {}
+    from rotation_view import panel as selection
+    selection(ctx, at, scan, fresh)
     view = scan.get("profile_view") or {}
     review = scan.get("gamma_review") or {}
     with st.container(border=True):

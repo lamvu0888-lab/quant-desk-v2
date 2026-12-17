@@ -93,5 +93,7 @@ panel(SimpleNamespace(ticker="SPY", preview=False, journal=ReadOnly(),
     app.run()
     assert not app.exception
     assert any("Historical scan" in text.value for text in app.caption)
-    assert len(app.dataframe[0].value)==4 and len(app.dataframe[1].value)==8
-    assert app.dataframe[0].value["Trigger"].count()==2
+    selection, profiles, gamma = (table.value for table in app.dataframe)
+    assert len(selection)==8 and set(selection["State"])=={"Historical"}
+    assert len(profiles)==4 and len(gamma)==8
+    assert profiles["Trigger"].count()==2

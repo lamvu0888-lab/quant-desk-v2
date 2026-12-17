@@ -5,6 +5,7 @@ from math import isfinite
 
 from chart_match_strategy import NAME as CHART_MATCH
 from profile_books import PROFILE_BOOKS
+from rotation import BOOKS as ROTATION_BOOKS
 
 
 ORIGINAL = "Original Strategy"
@@ -19,7 +20,7 @@ def split_positions(positions):
     primary, profiles, breakout = [], [], []
     for position in positions:
         track = position.get("track")
-        group = breakout if track == CHART_MATCH else profiles if track in PROFILE_BOOKS else primary
+        group = breakout if track == CHART_MATCH else profiles if track in (*PROFILE_BOOKS, *ROTATION_BOOKS) else primary
         group.append(position)
     return primary, profiles, breakout
 

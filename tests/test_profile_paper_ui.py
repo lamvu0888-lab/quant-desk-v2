@@ -73,7 +73,7 @@ def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger):
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py", default_timeout=20).run()
     assert not app.exception
     assert app.metric[0].value == "$7.00"
-    assert set(PROFILE_BOOKS).issubset(app.radio(key="paper_strategy_filter").options)
+    assert set(PROFILE_BOOKS).issubset(app.selectbox(key="paper_strategy_filter").options)
     day = next(b for b in app.selectbox if b.label == "Session")
     day.select(str(START.date())).run()
     data = _grid(app, "Profile strategy").set_index("Profile strategy")
@@ -84,7 +84,7 @@ def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger):
     assert data.loc["Low-volume acceleration", ["Reserved", "Skipped", "Unresolved"]].tolist() == [1, 1, 1]
     assert data.loc["Liquidity sweep reversal", "Closed P/L ($)"] == -4
     assert data["Closed P/L ($)"].isna().sum() == 2
-    app.radio(key="paper_strategy_filter").set_value("Value area reversal").run()
+    app.selectbox(key="paper_strategy_filter").set_value("Value area reversal").run()
     assert not app.exception
     assert app.metric[0].value == "$35.00" and app.metric[3].value == "2"
     assert _grid(app, "Reserved contract").iloc[0]["State"] == "PENDING"
