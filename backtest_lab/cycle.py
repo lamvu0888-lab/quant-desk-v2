@@ -6,10 +6,10 @@ from datetime import datetime, timedelta
 from market_session import ET, active_session, rth_bounds
 
 from .catalog import prompt
-from .metrics import recommendation, table
+from .metrics import recommendation, table, validated_trials
 from .replay import BASE, VERSION, level_study, replay
 from .store import UTC, digest, eastern, fetch, migrate, save, stamp
-from .vendor import SYMBOLS, Reader, sync
+from .vendor import SYMBOLS, Reader, sync, probe_routes
 
 
 def forward(j, day):
@@ -134,9 +134,9 @@ def latest(rows):
             yield x
 
 
-def report(studies, paper):
+def report(studies, paper, decision=None):
     report = {
-        "decision": recommendation([], paper),
+        "decision": decision or recommendation([], paper),
         "paper": table(paper, ["symbol", "strategy"]),
         "missed": sum(len(x["body"]["missed"]) for x in studies),
         "avoided": sum(len(x["body"]["avoided"]) for x in studies),
@@ -175,11 +175,12 @@ def report(studies, paper):
 def cycle(j, now, key, auth, stop, *, reader=None):
     import rotation
     from morning_overview import select_morning
+    from .studies import VERSION as STUDY_VERSION, supplement, evidence
     from warning_history import archived_sessions
 
     migrate(j)
     day = str(active_session(now))
-    if fetch(j, "complete", day, limit=1):
+    if fetch(j, "complete_" + STUDY_VERSION, day, limit=1):
         return
     for symbol in SYMBOLS:
         for name in rotation.BOOKS:
@@ -187,7 +188,10 @@ def cycle(j, now, key, auth, stop, *, reader=None):
             save(j, "prompt", day, symbol, spec, key=spec["id"])
     if key:
         try:
-            sync(j, day, reader or Reader(key, auth, pause=lambda delay: stop.wait(delay)))
+            client = reader or Reader(key, auth, pause=lambda delay: stop.wait(delay))
+            sync(j, day, client)
+            if not stop.is_set():
+                probe_routes(j, day, client)
         except Exception as exc:
             save(j, "failure", day, "ALL", dict(stage="vendor", error=type(exc).__name__))
     history = {s: archived_sessions(j, s, now) for s in SYMBOLS}
@@ -222,6 +226,12 @@ def cycle(j, now, key, auth, stop, *, reader=None):
             save(j, "paper", d, "ALL", forward(j, d))
     for record in latest(fetch(j, "paper", limit=60)):
         paper.extend(record["body"])
+    supplement(j, history, stop)
+    if stop.is_set():
+        return
+    vetted = validated_trials(fetch(j, "option_experiment", limit=1500), day)
+    decision = recommendation(vetted, [x for x in paper if x["day"] <= day])
+    decision["eligible_quote_trials"] = len(vetted)
     for period, start in (
         ("daily", day),
         (
@@ -231,11 +241,19 @@ def cycle(j, now, key, auth, stop, *, reader=None):
         ("month", day[:8] + "01"),
     ):
         result = report(
-            [s for s in studies if start <= s["day"] <= day], [p for p in paper if start <= p["day"] <= day]
+            [s for s in studies if start <= s["day"] <= day],
+            [p for p in paper if start <= p["day"] <= day],
+            decision,
+        )
+        result.update(
+            evidence(
+                [s for s in studies if start <= s["day"] <= day], [p for p in paper if start <= p["day"] <= day]
+            )
         )
         save(j, period, day, "ALL", result)
     if not errors and all(any(x["day"] == day and x["symbol"] == s for x in studies) for s in SYMBOLS):
         save(j, "complete", day, "ALL", {"version": VERSION})
+        save(j, "complete_" + STUDY_VERSION, day, "ALL", {"version": STUDY_VERSION})
 
 
 def background(j, key, auth, stop):

@@ -15,12 +15,13 @@ from .store import encode, fetch
 SECTIONS = ["Results", "Experiments", "Trade explorer", "Daily research", "Tradytics", "Inventory"]
 
 
-@st.cache_data(ttl=180, max_entries=4, show_spinner=False)
+@st.cache_data(ttl=60, max_entries=4, show_spinner=False)
 def load(identity, _j):
     return (
         list(latest(fetch(_j, "study", limit=90))),
         list(latest(fetch(_j, "paper", limit=30))),
         fetch(_j, "audit", limit=1),
+        list(latest(fetch(_j, "factors", limit=90))),
     )
 
 
@@ -110,7 +111,7 @@ def render(j, operator=""):
     from .store import digest
 
     try:
-        studies, ledger, audits = load(digest([str(j.path), j.dsn]), j) if j else ([], [], [])
+        studies, ledger, audits, factors = load(digest([str(j.path), j.dsn]), j) if j else ([], [], [], [])
     except Exception:
         st.info("The first archive sync has not published a readable report yet.")
         return
@@ -133,8 +134,10 @@ def render(j, operator=""):
         return
     if section == "Tradytics":
         if audit:
-            st.caption(f"Last pass · {len(audit['calls'])} requests · AI quota unverified")
-            grid(audit["calls"])
+            extra = fetch(j, "route_probe", audits[0]["day"], limit=1)
+            calls = audit["calls"] + (extra[0]["body"]["calls"] if extra else [])
+            st.caption(f"Last pass · {len(calls)} requests · AI quota unverified")
+            grid(calls)
             grid(audit["gamma"])
         manager(j, operator)
         return
@@ -143,13 +146,29 @@ def render(j, operator=""):
         return
     if section == "Daily research":
         period = st.radio("Review", ["Daily", "Week", "Month"], horizontal=True)
-        reports = fetch(j, period.lower(), limit=30)
+        reports = list(latest(fetch(j, period.lower(), limit=30)))
         if reports:
             selected = st.selectbox(
                 "Through session", range(len(reports)), format_func=lambda i: reports[i]["day"]
             )
             record = reports[selected]["body"]
-            st.subheader("NO TRADE · research only")
+            st.subheader(record["decision"]["choice"] + " · research only")
+            st.caption(
+                "Promotion blocked until verified out-of-sample quotes and independent forward results are available."
+            )
+            with st.expander("Selection evidence"):
+                st.caption(
+                    "A research candidate needs 60 verified quote trials over 20 sessions, a positive adjusted lower bound, and 30 later profitable-on-average paper observations in the same version and regime."
+                )
+                st.json(record["decision"])
+            for sentence in record.get("summary", []):
+                st.write(sentence)
+            with st.expander("Matched alternatives and unpriced outcomes"):
+                st.caption(
+                    "Paired differences in cash points versus the one-minute baseline. Intervals require at least 20 sessions and 60 samples."
+                )
+                grid(record.get("paired", []))
+                grid(record.get("unpriced", []))
             for q in record["questions"]:
                 st.write(q)
             st.caption(
@@ -202,7 +221,30 @@ def render(j, operator=""):
         st.caption(
             "Cash points only. Boundary delays reuse the same signal. The separate opening range test recomputes candle confirmation."
         )
+        from .studies import paired
+
         grid(table(paths, ["variant"], "move"))
+        with st.expander("Matched differences from baseline"):
+            st.caption(
+                "Each alternative uses the intersection of priced signals with the baseline. Missing intervals mean insufficient sessions or samples."
+            )
+            grid(paired(paths))
+        with st.expander("Indicator studies · 15-minute cash moves"):
+            st.caption(
+                "Standalone research proxies, without production eligibility filters or option stops. Only distinct windows per indicator are counted."
+            )
+            factors_here = [
+                dict(p, day=x["day"])
+                for x in factors
+                if x["symbol"] == symbol
+                for p in x["body"]["observations"]
+            ]
+            grid(table(factors_here, ["strategy", "regime"], "move"))
+        with st.expander("Dealer ladder · observed snapshots"):
+            st.caption(
+                "Frozen levels for 15 minutes after the first eligible minute. Concentration is the largest absolute strike exposure divided by the sum of absolute strike exposures."
+            )
+            grid([dict(p, day=x["day"]) for x in factors if x["symbol"] == symbol for p in x["body"]["levels"]])
         with st.expander("Opening range timing · basis points"):
             from research.kli_timing import summarize
 

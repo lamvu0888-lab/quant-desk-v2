@@ -316,3 +316,66 @@ def sync(j, day, client):
             )
     finally:
         save(j, "audit", day, "ALL", dict(report, calls=client.calls, headers=client.limits))
+
+
+def probe_routes(j, day, client):
+    """Once per installation. No undated response can enter a historical replay."""
+    if fetch(j, "route_probe", limit=1):
+        return
+    primary = fetch(j, "audit", day, limit=1)
+    if not primary:
+        return
+    audit = primary[0]["body"]
+    remaining = 24 - len(audit["calls"])
+    if (
+        remaining < 5
+        or audit["headers"].get("Remaining-Day", 0) <= 10005
+        or audit["headers"].get("Remaining", 0) <= 80
+    ):
+        return
+    if any(c["status"] in (401, 429) for c in audit["calls"]):
+        return
+    if not save(j, "probe_start", day, "ALL", {}, key="secondary.1"):
+        return
+    routes = [
+        ("options/flow", dict(date=day, limit=5)),
+        ("options/flow/net", dict(date=day, interval="5m", days=1)),
+        ("options/exposure/profile", {}),
+        ("options/exposure/changes", dict(period="1d", limit=5)),
+        ("options/exposure/history", dict(to=day, limit=5)),
+    ]
+    start = len(client.calls)
+    for route, params in routes:
+        if client.blocked:
+            break
+        payload = client.read(route, symbol="SPX", **params)
+        if client.calls[start:]:
+            row = client.calls[-1]
+            row["path"] = route
+            row["shape"] = (
+                "object" if isinstance(payload, dict) else "array" if isinstance(payload, list) else "unverified"
+            )
+            if isinstance(payload, dict):
+                row["fields"] = sorted(
+                    set(payload).intersection(
+                        {
+                            "points",
+                            "symbol",
+                            "time",
+                            "rows",
+                            "date",
+                            "levels",
+                            "total",
+                            "profile",
+                            "spot",
+                            "net_premium_usd",
+                            "gamma",
+                            "change",
+                            "changes",
+                            "history",
+                            "greek",
+                            "unit",
+                        }
+                    )
+                )
+    save(j, "route_probe", day, "ALL", dict(calls=client.calls[start:], headers=client.limits))

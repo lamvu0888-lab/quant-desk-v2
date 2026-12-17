@@ -106,7 +106,9 @@ def recommendation(native, forward):
         ]
         valid = [r for r in sample if r.get("evidence") == "Real quotes" and r.get("oos") and r.get("liquid")]
         ci = interval(valid, trials=max(1, len({r["strategy"] for r in native})))
-        if not ci or ci[0] <= 0 or len(check) < 30 or mean(r["pnl"] for r in check) <= 0:
+        last = max((r["day"] for r in valid), default="")
+        check = [r for r in check if r["day"] > last]
+        if not all(key) or not ci or ci[0] <= 0 or len(check) < 30 or mean(r["pnl"] for r in check) <= 0:
             rejected[str(key)] = "Requires positive corrected OOS lower bound and forward support"
         else:
             choices.append((ci[0], str(key)))
@@ -114,3 +116,57 @@ def recommendation(native, forward):
     return dict(
         choice=ranked[0][1] if ranked else "NO TRADE", alternatives=ranked[1:], rejected=rejected, promote=False
     )
+
+
+def validated_trials(experiments, through):
+    """Exclude unresolved primary orders and conflicting repeats from selector evidence."""
+    from .store import stamp
+
+    primary = {}
+    for rec in experiments:
+        data = rec["body"]
+        signal = data["intent"]
+        spec = (
+            rec["symbol"],
+            signal.get("strategy"),
+            signal.get("version"),
+            signal.get("regime"),
+            signal.get("signal"),
+        )
+        boundary = signal.get("frozen_through")
+        if (
+            not all(spec)
+            or not boundary
+            or not boundary < rec["day"] <= through
+            or signal.get("partition") != "oos"
+            or signal.get("parity_verified") is not True
+            or stamp(signal["signal"]).date().isoformat() != rec["day"]
+        ):
+            continue
+        selected = [
+            r
+            for r in data["results"]
+            if r.get("rank") == 1
+            and r.get("width") == 1
+            and r.get("slip") == 0
+            and r.get("rule") == "Baseline"
+            and r.get("evidence") == "Real quotes"
+        ]
+        if spec in primary or len(selected) != 1 or selected[0].get("status") != "Closed":
+            primary[spec] = None
+        else:
+            p = selected[0]
+            primary[spec] = dict(
+                symbol=rec["symbol"],
+                strategy=signal["strategy"],
+                version=signal["version"],
+                regime=signal["regime"],
+                day=rec["day"],
+                exit=p["exit"],
+                pnl=p["pnl"],
+                evidence="Real quotes",
+                oos=True,
+                liquid=True,
+            )
+    incomplete = {s[:4] for s, v in primary.items() if v is None}
+    return [v for s, v in primary.items() if s[:4] not in incomplete]
