@@ -380,3 +380,11 @@ Open **Paper Trading → Paper strategy → Chart Match Breakout** for reservati
 Initial stops include a buffer beyond the opposite side of the setup. Targets start at two and three times the underlying distance from the signal close to the stop. The plan uses a 15-minute holding window, the standard paper exit checks and a verified exit bid. The worker can skip a confirmation for price, liquidity, session, cooldown, or risk reasons. Setting `QD_CHART_MATCH_PAPER_ENTRIES=false` pauses new entries and leaves exit management running.
 
 Morning TradingView charts are a separate input to the A/B/C plan. Chart Match Breakout uses the verified regular-session broker feed. It does not require the extension or an AI request.
+
+## Backtest Lab
+
+Start with **Results**. Select SPX, SPY or QQQ, then choose one source of evidence. The forward paper ledger reports closed positions in dollars. Native replay follows the underlying in points. Profile replay estimates execution from recorded option books under its own historical policy. Switching sources changes the units and the eligible sample.
+
+Use **Experiments** for entry delays, opening range confirmation, flow, gamma, contract expirations, missed setups and morning levels. Missing observations cannot establish whether an input helped. **Trade explorer** shows the recorded entry and exit and the session cash chart. A stop can fill beyond its trigger.
+
+**Daily research** includes weekly and monthly summaries through the selected session. **Tradytics** lists suggested independent checks. Operators can copy a prompt and keep its QD identifier in the backtest. A later sync imports matched runs for review. **Inventory** distinguishes executable books from studies and older research. Nothing on this page can place a trade or promote a strategy.

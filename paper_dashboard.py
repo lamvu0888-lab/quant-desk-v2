@@ -156,7 +156,12 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     research = None
     next_research = 0.0
     next_chart_cleanup = 0.0
+    lab_future = None
+    next_lab = 0.0
     research_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-session-review") if not once and journal.dsn else None
+
+    lab_pool = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-lab")
+                if research_pool and config("QD_BACKTEST_LAB", "1").lower() not in ("0", "false", "off") else None)
 
     def fresh_permission(symbol, feature):
         return watchlist is not None and watchlist.allows(symbol, feature)
@@ -298,6 +303,14 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 next_chart_cleanup = time.monotonic() + 300
                 research_pool.submit(cleanup, journal, now)
             review_close = rth_bounds(active_session(now))[1] if research_pool else None
+            if lab_pool and review_close and time.monotonic() >= next_lab and (lab_future is None or lab_future.done()):
+                next_lab = time.monotonic() + 900
+                hour = now.astimezone(ET).hour
+                if (hour < 9 or hour >= 16) and now >= review_close + timedelta(minutes=30):
+                    def run_lab():
+                        from backtest_lab.cycle import background
+                        background(journal, key, config("TRADYTICS_AUTH_MODE", "query"), stopping)
+                    lab_future = lab_pool.submit(run_lab)
             review_window = review_close and timedelta(minutes=15) <= now - review_close <= timedelta(minutes=90)
             if (research_pool and (research is None or research.done()) and time.monotonic() >= next_research
                     and watchlist and watchlist.ready()
@@ -335,6 +348,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     finally:
         if futures_stream:
             futures_stream.close()
+        if lab_pool:
+            lab_pool.shutdown(wait=False, cancel_futures=True)
         if research_pool:
             research_pool.shutdown(wait=True, cancel_futures=True)
         if swing_pool:
