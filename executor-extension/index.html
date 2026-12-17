@@ -9,10 +9,19 @@
   <body>
     <header>
       <div><b>◩ &nbsp; QUANT DESK</b> &nbsp; / &nbsp; Executor</div>
-      <small>MOCK ONLY</small
+      <small>REAL ORDERS LOCKED</small
       ><button data-op="stop" class="danger">Emergency stop</button>
     </header>
     <main>
+      <section id="dxtrade">
+        <h2>DXtrade XT · Website observer (preview)</h2>
+        <p>Read a visible exact option contract on the actual Vanquish web trader. No order entry, clicks, or broker routing. Quote freshness is not verified.</p>
+        <button id="dx-open">Open actual DXtrade XT</button>
+        <label>Exact OCC contract<input id="dx-code" autocomplete="off" placeholder="SPY…C…"></label>
+        <button id="dx-scan">Scan displayed quote</button>
+        <p id="dx-reference"></p>
+        <p id="dx-result" role="status">No current observation. Real trading disabled.</p>
+      </section>
       <section id="pair">
         <h1>Connect to your simulator</h1>
         <p>
@@ -49,10 +58,11 @@
         <article id="live"></article>
       </div>
       <footer>
-        Quant Desk Executor 1.0 &nbsp; · &nbsp; Mock DXtrade XT lab &nbsp; ·
+        Quant Desk Executor 1.1 &nbsp; · &nbsp; Mock lab + DXtrade XT observer &nbsp; ·
         &nbsp; External routing locked
       </footer>
     </main>
+    <script src="dxtrade.js"></script>
     <script src="link.js"></script>
     <script src="ui.js"></script>
   </body>

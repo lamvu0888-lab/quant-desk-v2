@@ -1,0 +1,86 @@
+"""Browser fixture for the exact-origin, read-only DXtrade observer.
+No connection to the real service is made; the network route is intercepted.
+Run: python tests/test_dxtrade_observer.py
+"""
+import json
+from pathlib import Path
+import os
+import unittest
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1] / "executor-extension"
+SOURCE = (ROOT / "dxtrade.js").read_text()
+CODE = "SPXW261218C07000000"
+URL = "https://trade.vanquishtrader.com/"
+HEADER = "<tr><th>Symbol</th><th>Bid</th><th>Ask</th></tr>"
+def row(code=CODE, bid="1.20", ask="1.25"):
+    return f"<tr><td>{code}</td><td>{bid}</td><td>{ask}</td></tr>"
+def table(rows):
+    return "<table>" + HEADER + rows + "</table>"
+
+def scan(page, html, code=CODE, url=URL):
+    page.goto(url)
+    page.set_content(html)
+    # Track any attempted click, submission, network call or mutation by the reader.
+    page.evaluate("""() => {
+      window.actions = 0;
+      document.addEventListener('click',()=>window.actions++,true);
+      document.addEventListener('submit',()=>window.actions++,true);
+      window.original = document.body.innerHTML;
+    }""")
+    result = page.evaluate("(code) => {" + SOURCE + "\nreturn readDxtradeContract(code);}", code)
+    assert page.evaluate("window.actions") == 0
+    assert page.evaluate("document.body.innerHTML === window.original")
+    return result
+
+class ObserverTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.p = sync_playwright().start()
+        cls.browser = cls.p.chromium.launch(executable_path=os.environ.get("QD_CHROMIUM_PATH"),args=["--no-sandbox"])
+        cls.page = cls.browser.new_page()
+        cls.page.route("**/*",lambda r:r.fulfill(status=200,content_type="text/html",body="<body></body>"))
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.p.stop()
+    def test_login_wall(self):
+        self.assertEqual(scan(self.page,'<input type=password><button id=submitLogin>Log In</button>'),{"status":"login_required"})
+    def test_exact_quote(self):
+        r=scan(self.page,table(row("SPX261218C07000000")+row("SPXW 261218C07000000")))
+        self.assertEqual((r["status"],r["bid"],r["ask"],r["quoteTimeVerified"],r["code"]),("observed",1.2,1.25,False,CODE))
+    def test_supported_roots(self):
+        for code in ["SPY261218P00550000","QQQ261218C00500000","SPX261218C07000000"]:
+            with self.subTest(code=code):
+                self.assertEqual(scan(self.page,table(row(code)),code)["status"],"observed")
+    def test_fail_closed(self):
+        for html,status in [
+            (table(row()+row()),"ambiguous"),
+            (table(row(bid="2",ask="1")),"invalid_quote"),
+            (table(row(bid="—")),"invalid_quote"),
+            (table(row(ask="0")),"invalid_quote"),
+            (table(row("SPX261218C07000000")),"not_found"),
+            ("<table><tr><th>Symbol</th><th>Price</th><th>Ask</th></tr>"+row()+"</table>","not_found"),
+            ("<div hidden>"+table(row())+"</div>","not_found"),
+            (table(row("X"+CODE)),"not_found"),
+        ]:
+            with self.subTest(status=status,html=html):
+                self.assertEqual(scan(self.page,html)["status"],status)
+    def test_origin_and_contract(self):
+        self.assertEqual(scan(self.page,table(row()),url="https://evil.example/")["status"],"wrong_origin")
+        self.assertEqual(scan(self.page,table(row()),code="SPY")["status"],"invalid_contract")
+    def test_manifest_boundary(self):
+        test_manifest_boundary()
+
+def test_manifest_boundary():
+    m=json.loads((ROOT/"manifest.json").read_text())
+    assert m["optional_host_permissions"]==["https://trade.vanquishtrader.com/*"]
+    assert not m.get("host_permissions")
+    assert not m.get("content_scripts")
+    assert "connect-src ws://127.0.0.1:8769" in m["content_security_policy"]["extension_pages"]
+    assert "External automatic · locked" in (ROOT/"index.html").read_text()
+    for forbidden in [".click(", ".submit(", "dispatchEvent(", "fetch(", "XMLHttpRequest", "WebSocket(", "document.cookie", "localStorage", "sessionStorage"]:
+        assert forbidden not in SOURCE
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

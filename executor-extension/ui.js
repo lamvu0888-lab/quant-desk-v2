@@ -351,6 +351,7 @@ function draw() {
       "<p>" +
       esc(x.rationale) +
       "</p>" +
+      (ext && x.instrument_id ? btn("dx-observe", x.signal_id, "Compare on DXtrade XT") : "") +
       (x._manual &&
       !x._handled &&
       active &&
@@ -545,6 +546,14 @@ document.addEventListener("click", (ev) => {
     if (op === "view") {
       tab = id;
       layout();
+      return;
+    }
+    if (op === "dx-observe") {
+      const signal = state.seen.find((s) => s.signal_id === id);
+      if (signal && $("dx-code")) {
+        setDxtradeReference(signal);
+        $("dxtrade").scrollIntoView({block:"start"});
+      }
       return;
     }
     if (op === "pick") {
