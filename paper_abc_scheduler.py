@@ -190,10 +190,14 @@ def warm_paper_inputs(watchlist, webull, schwab, store, now):
         for days in dates:
             expiry = (session + timedelta(days=days)).isoformat()
             if webull and isinstance(spot, dict):
-                read(webull.options, symbol, expiry, spot["price"], now)
+                chain = read(webull.options, symbol, expiry, spot["price"], now)
+                if tape := getattr(watchlist, "__dict__", {}).get("paper_tape"):
+                    read(tape.discover, symbol, expiry, spot["price"], chain, now)
             if schwab:
                 for right in ("call", "put"):
-                    read(schwab.get, "option_chain", symbol=symbol, expiry=expiry, right=right)
+                    chain = read(schwab.get, "option_chain", symbol=symbol, expiry=expiry, right=right)
+                    if isinstance(spot, dict) and (tape := getattr(watchlist, "__dict__", {}).get("paper_tape")):
+                        read(tape.discover, symbol, expiry, spot["price"], chain, now)
 
 
 def _settle_paper_flow(ctx, now_fn, *, pause=time.sleep):

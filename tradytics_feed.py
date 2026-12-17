@@ -393,6 +393,16 @@ class FeedStore:
                 if not symbol or not entry.feed.error:
                     entry.next_due = 0
 
+    def expedite_paper_cash(self, symbol, ready):
+        """Advance only successful Schwab cash snapshots. Keep failures on backoff."""
+        with self._lock:
+            entry = self._entries.get(("quote", (("symbol", symbol),)))
+            if entry:
+                entry.paper_ready = ready
+                if not entry.feed.error and not entry.feed.loading and getattr(entry, "cash_done", None):
+                    entry.next_due = min(entry.next_due, entry.cash_done + 1.05)
+        self.get("quote", symbol=symbol)
+
     def get(self, name, *, paused=False, **params):
         if isinstance(self.client, TradyticsClient) and name not in ENDPOINTS:
             return Feed(error=FeedError("UNSUPPORTED", "Retired or unknown Tradytics route.", 86400))
@@ -486,3 +496,8 @@ class FeedStore:
                 if urgent and scheduled <= delay:
                     wait = _next_timeline_poll(snapshot, interval, now, wait)
                 entry.next_due = time.monotonic() + wait
+                if name == "quote" and snapshot.meta.get("source") == "Schwab":
+                    entry.cash_done = time.monotonic()
+                    if getattr(entry, "paper_ready", None):
+                        entry.paper_ready.set()
+                        entry.paper_ready = None

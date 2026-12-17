@@ -141,7 +141,10 @@ def test_denied(scenario):
     if scenario == "stale":
         q["at"] -= 3000
     if scenario == "daily":
-        a["cash"] -= 999  # Daily P&L is recomputed from actual NLV before accepting an order.
+        a["limits"] = {"daily": 1000}
+        a["cash"] -= (
+            999  # Daily P&L is recomputed from actual NLV before accepting an order.
+        )
     if scenario == "debit":
         a["limits"] = {"debit": 200}
     if scenario == "eligibility":
@@ -555,3 +558,31 @@ def test_eod():
     e.tick(end - 780)
     assert not positions(e)
     assert e.events[-1]["reason"] == "session end"
+
+
+def test_paper_protection_without_legacy_caps():
+    e, s = setup()
+    a = e.d["accounts"][A] = account(A, "Paper", 50000)
+    a["cash"] -= 1300
+    e.tick(T)
+    assert a["status"] == "ACTIVE"
+    e.book[C].update(bid=35.0, ask=35.10)
+    s = ticket(e, C, [A], 1)
+    send(e, s)
+    e.tick(T + 110)
+    assert positions(e)
+    e.book[C].update(bid=24.0, ask=24.1)
+    e.tick(T + 200)
+    e.tick(T + 400)
+    assert not positions(e)
+    assert a["status"] == "ACTIVE"
+
+
+def test_persisted_policy_migration_keeps_stricter_controls():
+    e, s = setup()
+    e.d.pop("paper_limits_version")
+    e.d["policy"].update(daily=1000, debit=3000)
+    e.d["accounts"][A]["limits"] = {"daily": 300}
+    m = MockDX(e.d)
+    assert m.d["policy"]["daily"] is None and m.d["policy"]["debit"] is None
+    assert m.limits(s, m.d["accounts"][A])["daily"] == 300

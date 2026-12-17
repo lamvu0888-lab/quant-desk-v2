@@ -67,6 +67,21 @@ def paper(rows):
                 symbol=t["symbol"],
                 day=t["session"],
                 entry=eastern(t["opened"]),
+                path=t.get("entry_path", "legacy"),
+                first_check_ms=round(
+                    (stamp(t["first_fill_check"]) - stamp(t["origin"])).total_seconds()
+                    * 1000
+                )
+                if t.get("first_fill_check")
+                else None,
+                book_check_ms=round(
+                    (
+                        stamp(t["first_book_check_at"]) - stamp(t["origin"])
+                    ).total_seconds()
+                    * 1000
+                )
+                if t.get("first_book_check_at")
+                else None,
                 exit=eastern(t["closed"]),
                 origin_ms=round(
                     1000 * (stamp(t["opened"]) - stamp(t["origin"])).total_seconds()
@@ -146,10 +161,25 @@ def daily(j, date):
         return
     rows = paper(paper_rows(j, date))
     data = study(rows)
+    try:
+        from paper_tape import archive
+
+        totals = Counter()
+        sized = Counter()
+        for q in archive(j, date):
+            symbol = "SPX" if q["contract"].startswith("SPX") else q["contract"][:-15]
+            totals[symbol] += 1
+            if all((q[k] or 0) >= 1 for k in ("bid_size", "ask_size")):
+                sized[symbol] += 1
+        data["tape"] = {
+            s: dict(observed=totals[s], sized=sized[s]) for s in ("SPX", "SPY", "QQQ")
+        }
+    except Exception:
+        data["tape"] = {}
     data.update(
         trades=rows,
         mirror={},
-        recommendation="Collect independent sized chains and matched entry and exit quotes before tuning latency, TTL or rank.",
+        recommendation="Check sized observations and gaps around each entry and exit before tuning latency, TTL or rank.",
     )
     try:
         with j.connection() as db:
@@ -231,7 +261,7 @@ def evaluate(days, profile, size):
             a["results"].append(change)
             a["by_day"][i] = a["by_day"].get(i, 0) + change
             ratchet(a)
-            if a["status"] == "BREACH" or a["today"] <= -1000:
+            if a["status"] == "BREACH":
                 return "breach", i
             if a["passed"]:
                 return "pass", i
