@@ -73,8 +73,10 @@ def test_post_reservation_fill_checks_fee_and_halt_even_for_atm(monkeypatch, tra
     monkeypatch.setenv("QD_PROFILE_PAPER_ENTRIES", "true")
     monkeypatch.setenv("QD_PAPER_TRADE_RISK", "200")
     now = START + timedelta(seconds=2)
-    if track in engine.PROFILE_BOOKS:
+    if track in engine.ATM_BOOKS:
         plan = intent(track)["plan"]
+        if track in engine.ROTATION_BOOKS:
+            plan["strategy_family"] = "Rotation"
     else:
         plan = qualified(PLAN, START, 675)
         chart = track == engine.CHART_MATCH

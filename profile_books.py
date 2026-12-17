@@ -16,7 +16,11 @@ def profile_entries_enabled():
 
 
 def valid_profile_intent(symbol, track, payload, origin):
-    """Admit only standalone, live-data, single-contract profile reservations."""
+    return track in PROFILE_BOOKS and valid_atm_intent(symbol, track, payload, origin, "Profile")
+
+
+def valid_atm_intent(symbol, track, payload, origin, family):
+    """Verify common price, quote and capacity conditions for one-contract entries."""
     from contract_recommendation import MAX_RELATIVE_SPREAD, _near_money_strike
     from cash_pair import CASH_SOURCES
     from option_quotes import EXECUTION_QUOTE_SECONDS, spread_fraction
@@ -35,9 +39,9 @@ def valid_profile_intent(symbol, track, payload, origin):
         bar, cash = map(time_or_none, (plan["entry_bar"], plan["quote_at"]))
         if (plan["source"] not in CASH_SOURCES or plan["hold"] != 15 or not bar <= cash <= ranked <= at
                 or bar != at.replace(second=0, microsecond=0) or (at-cash).total_seconds() >= EXECUTION_QUOTE_SECONDS
-                or symbol not in ("SPY", "QQQ", "SPX") or track not in PROFILE_BOOKS
+                or symbol not in ("SPY", "QQQ", "SPX")
                 or payload.get("paper_only") is not True or payload.get("paper_producer") != "standalone"
-                or plan.get("paper_producer") != "standalone" or plan["strategy_family"] != "Profile"
+                or plan.get("paper_producer") != "standalone" or plan["strategy_family"] != family
                 or plan["symbol"] != symbol or plan["setup"] != track or plan["confirmed"] is not True
                 or set(plan["monitor_features"]) != {"monitor", "paper"} or not valid_plan(plan)
                 or any(display_only(item) or item.get("simulated") for item in (payload, plan, rec, selected))

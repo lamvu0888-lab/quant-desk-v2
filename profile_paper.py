@@ -19,7 +19,7 @@ MINUTE = timedelta(minutes=1)
 KINDS = {setup: kind for kind, setup in PROFILE_KINDS.items()}
 
 
-def _synchronized(ctx, obs, now):
+def _synchronized(ctx, obs, now, *, require_volume=True):
     through = ctx.now.replace(second=0, microsecond=0)
     bounds = rth_bounds(ctx.session)
     quote = ctx.chart_quote or {}
@@ -33,6 +33,8 @@ def _synchronized(ctx, obs, now):
             or quote.get("source") != ctx.price_provider or time_or_none(quote.get("at")) != cash
             or not positive(obs.get("spot")) or positive(quote.get("price")) != obs["spot"]):
         return False
+    if not require_volume:
+        return True
     if ctx.ticker == "SPX":
         return (listed_contract(obs.get("instrument")) and numeric(obs.get("basis")) is not None
                 and time_or_none(obs.get("basis_at")) == through-2*MINUTE)

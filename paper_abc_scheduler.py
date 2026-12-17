@@ -526,6 +526,14 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                             print(f"Gamma review unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                         if "paper" in grant.features and still_allowed():
                             try:
+                                from rotation_paper import record as record_rotation
+                                if record_rotation(review_journal, ctx, read, payload, now_fn, still_allowed):
+                                    if entry_ready is not None:
+                                        entry_ready.set()
+                            except Exception as exc:
+                                payload["rotation"] = {"reason": "Strategy scan unavailable"}
+                                print(f"Rotation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                            try:
                                 from market_warnings import record as record_warning
                                 warning = record_warning(ctx, read, plan, payload.get("_profile_shadow"), now_fn)
                                 if warning:

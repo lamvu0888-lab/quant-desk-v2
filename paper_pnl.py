@@ -1,4 +1,5 @@
 """Read-only paper options performance, independent of the selected strategy."""
+
 from dataclasses import dataclass, field
 from datetime import date
 from html import escape
@@ -18,6 +19,8 @@ class Totals:
     marked: int = 0
     missing: int = 0
     exits: int = 0
+    closed: int = 0
+    wins: int = 0
     invalid: int = 0
 
     @property
@@ -50,6 +53,9 @@ class Performance:
                     result.missing += 1
                 else:
                     result.marked += round(value * 100)
+        if not outstanding and exits and all(time_or_none(t) and numeric(n) is not None for t, n in exits):
+            book.closed += 1
+            book.wins += int(sum(round(numeric(n) * 100) for _, n in exits) > 0)
         for timestamp, amount in exits:
             at, value = time_or_none(timestamp), numeric(amount)
             if at is None or value is None:
@@ -92,32 +98,46 @@ def performance(trades, now, swing=None):
         fills = [(f.get("at"), f.get("pnl")) for f in trade["fills"]]
         if trade["state"] == "CLOSED" and not fills:
             fills.append((None, None))
-        result.record(trade.get("track") or BASELINE, trade.get("opened"), fills,
-                      trade["state"] != "CLOSED", unrealized(trade, now))
+        result.record(
+            trade.get("track") or BASELINE,
+            trade.get("opened"),
+            fills,
+            trade["state"] != "CLOSED",
+            unrealized(trade, now),
+        )
     if swing is not None:
         for mode in ("Swing", "LEAPS"):
             for variant in VARIANTS:
                 result.books[f"{mode} · {variant}"] = Totals()
         for position in swing:
-            if (position.get("instrument") != "option" or not position.get("option_code")
-                    or not position.get("option_opened") or not position.get("option_entry")
-                    or position["state"] not in ("CLOSED", "OPEN", "UNRESOLVED")):
+            if (
+                position.get("instrument") != "option"
+                or not position.get("option_code")
+                or not position.get("option_opened")
+                or not position.get("option_entry")
+                or position["state"] not in ("CLOSED", "OPEN", "UNRESOLVED")
+            ):
                 continue
             closed = position["state"] == "CLOSED"
             fills = [(position.get("option_closed"), position.get("option_pnl"))] if closed else []
             mark = position.get("risk_mark") or {}
             at = time_or_none(mark.get("at"))
             fresh = at and 0 <= (now - at).total_seconds() <= QUOTE_AGE
-            result.record(f"{position['mode']} · {position['variant']}", position["option_opened"],
-                          fills, not closed, mark.get("pnl") if fresh else None)
+            result.record(
+                f"{position['mode']} · {position['variant']}",
+                position["option_opened"],
+                fills,
+                not closed,
+                mark.get("pnl") if fresh else None,
+            )
     return result
 
 
 _STYLE = """
 <style>
-.qd-pl {font-variant-numeric:tabular-nums;color:#edf3ff;background:#111c2b;
+.qd-pl {font-variant-numeric:tabular-nums;color:#edf3ff;background:linear-gradient(110deg,#142438,#101a29);
         border:1px solid #334459;border-radius:12px;overflow:auto}
-.qd-pl .numbers {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:14px}
+.qd-pl .numbers {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:18px}
 .qd-pl .numbers div {color:#b9c9db;font-size:14px}
 .qd-pl .numbers b {display:block;font-size:clamp(20px,2vw,28px);line-height:1.4}
 .qd-pl b {white-space:nowrap;color:#edf3ff}
@@ -148,39 +168,100 @@ def _usd(cents):
 
 def _table(headers, rows):
     head = "".join(f'<th scope="col">{h}</th>' for h in headers)
-    return f'<table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table>'
+    return f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table>"
 
 
-def show_performance(trades, now, swing=None):
-    import streamlit as st
+def panels(trades, now, swing=None, ticker="All"):
+    from rotation import BOOKS
 
     report = performance(trades, now, swing)
     combined = report.combined
-    st.subheader("Paper P/L · All strategies")
-    metrics = [("Total P/L", combined.total), ("Today · realized", combined.today),
-               ("All-time realized", combined.realized), ("Open P/L", combined.open_pnl)]
-    cards = "".join(f'<div>{label}{_usd(value)}</div>' for label, value in metrics)
-    history = _table(("Date (ET)", "Daily P/L", "Running P/L", "Exits"), (
-        f'<tr><th scope="row">{day:%m/%d/%y}</th><td>{_usd(net)}</td>'
-        f'<td>{_usd(running)}</td><td>{exits}</td></tr>'
-        for day, net, running, exits in report.history()
-    ))
-    # A tick in the open P/L should not replace the scrollable history.
-    st.html(f'{_STYLE}<div class="qd-pl"><div class="numbers">{cards}</div></div>')
-    st.html(f'<div class="qd-pl"><div class="history" tabindex="0" '
-            f'aria-label="Daily realized paper P/L">{history}</div></div>')
-    if combined.missing:
-        st.caption(f"Open and total P/L unavailable. Positions without a fresh bid or still unresolved · {combined.missing}")
-    if combined.invalid:
-        st.warning(f"Partial results. {combined.invalid} exits lack a valid time or net amount. Total P/L unavailable.")
-    scope = "Intraday, Swing & LEAPS options" if swing is not None else "Intraday options only"
-    st.caption(f"{scope} · Total includes open P/L. Daily and running P/L use net exits by New York date. "
-               "Strategies can overlap.")
-    with st.expander("P/L by strategy"):
-        rows = _table(("Strategy", "Total P/L", "Today realized", "Realized", "Open P/L"), (
+    metrics = [
+        ("Total P/L", combined.total),
+        ("Today · realized", combined.today),
+        ("All-time realized", combined.realized),
+        ("Open P/L", combined.open_pnl),
+    ]
+    cards = "".join(f"<div>{label}{_usd(value)}</div>" for label, value in metrics)
+    history = _table(
+        ("Date (ET)", "Daily P/L", "Running P/L", "Exits"),
+        (
+            f'<tr><th scope="row">{day:%m/%d/%y}</th><td>{_usd(net)}</td>'
+            f"<td>{_usd(running)}</td><td>{exits}</td></tr>"
+            for day, net, running, exits in report.history()
+        ),
+    )
+
+    def line(name, result):
+        rate = f"{result.wins / result.closed:.0%}" if result.closed else "—"
+        return (
             f'<tr><th scope="row">{escape("ABC paper" if name == SHADOW else name)}</th>'
-            f'<td>{_usd(book.total)}</td><td>{_usd(book.today)}</td>'
-            f'<td>{_usd(book.realized)}</td><td>{_usd(book.open_pnl)}</td></tr>'
-            for name, book in report.books.items()
-        ))
-        st.html(f'<div class="qd-pl">{rows}</div>')
+            f"<td>{_usd(result.total)}</td><td>{_usd(result.today)}</td><td>{result.closed}</td>"
+            f"<td>{rate}</td><td>{_usd(result.realized)}</td><td>{_usd(result.open_pnl)}</td></tr>"
+        )
+
+    headers = ("Strategy", "Net P/L", "Today realized", "Closed", "Win rate", "Realized", "Open P/L")
+    books = report.books
+    subset = trades
+    if ticker != "All":
+        subset = [t for t in trades if t["symbol"] == ticker]
+        multi = None if swing is None else [t for t in swing if t.get("symbol") == ticker]
+        books = performance(subset, now, multi).books
+    chosen = [
+        dict(t, track="Auto") for t in subset if t.get("track") in BOOKS and t["plan"].get("auto_pick") is True
+    ]
+    auto = performance(chosen, now).books.get("Auto", Totals())
+    selection = _table(headers, [line("Automatic picks", auto)] + [line(n, books[n]) for n in BOOKS])
+    others = _table(headers, [line(n, b) for n, b in books.items() if n not in BOOKS])
+    active = [t for t in trades if t["state"] in ("OPEN", "PENDING", "UNRESOLVED")]
+    positions = (
+        _table(
+            ("Ticker", "Strategy", "State", "Contract", "Open P/L"),
+            (
+                f'<tr><th scope="row">{escape(t["symbol"])}</th><td>{escape(t.get("track") or BASELINE)}</td>'
+                f"<td>{escape(t['state'])}</td><td>{escape(t.get('contract') or '—')}</td>"
+                f"<td>{_usd(round(mark * 100) if (mark := unrealized(t, now)) is not None else None)}</td></tr>"
+                for t in reversed(active)
+            ),
+        )
+        if active
+        else ""
+    )
+    notice = []
+    if combined.missing:
+        notice.append(f"Open and total P/L unavailable · {combined.missing} unresolved or missing fresh bids")
+    if combined.invalid:
+        notice.append(f"Partial results · {combined.invalid} exits missing a time or net amount")
+    return dict(
+        cards=f'{_STYLE}<div class="qd-pl"><div class="numbers">{cards}</div></div>',
+        days=f'<div class="qd-pl"><div class="history" tabindex="0" aria-label="Daily realized paper P/L">{history}</div></div>',
+        strategy=f'<div class="qd-pl">{selection}</div>',
+        other=f'<div class="qd-pl">{others}</div>',
+        positions=f'<div class="qd-pl">{positions}</div>' if positions else "",
+        notice=" · ".join(notice),
+    )
+
+
+def choices_table(scans, now):
+    from rotation import SYMBOLS
+    from datetime import timedelta
+    from market_session import session_state
+
+    def row(symbol):
+        info = scans.get(symbol) or {}
+        at = time_or_none(info.get("through"))
+        ready = at and at <= now < at + timedelta(minutes=1)
+        pick = info.get("pick") if ready else None
+        item = (info.get("rows") or {}).get(pick) or {}
+        status = item.get("status", "Waiting") if session_state(now)["status"] == "OPEN" else "Closed"
+        side = {1: "CALL", -1: "PUT"}.get(item.get("side"), "")
+        return (
+            f'<tr><th scope="row">{symbol}</th><td>{escape(pick or "—")} {side}</td>'
+            f"<td>{escape(status)}</td><td>{escape(info.get('regime', '—')) if ready else '—'}</td></tr>"
+        )
+
+    return (
+        '<div class="qd-pl">'
+        + _table(("Ticker", "Latest pick", "Market / signal", "Regime"), map(row, SYMBOLS))
+        + "</div>"
+    )

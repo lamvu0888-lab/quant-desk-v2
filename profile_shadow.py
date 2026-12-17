@@ -107,7 +107,7 @@ def observe(ctx, read, plan, gate, *, clock):
                   bar={k: positive(rows[-1][k]) for k in ("open", "high", "low", "close")})
     record.update({k: study[k] for k in ("signals", "reason", "regime", "trend", "structure_3m")})
     record.update({k: data[k] for k in ("instrument", "basis", "basis_at", "coverage", "available", "migration")})
-    record.update(volume_source=data.get("source"), fallback=data.get("fallback"))
+    record.update(rotation_volume=data.get("rotation_volume"), volume_source=data.get("source"), fallback=data.get("fallback"))
     for key in ("prior", "developing"):
         if data[key]:
             record[key] = {k: v for k, v in data[key].items() if k != "bins"}

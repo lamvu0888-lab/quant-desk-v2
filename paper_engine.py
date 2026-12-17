@@ -24,6 +24,7 @@ from market_session import ET, rth_bounds, session_state
 from option_quotes import fresh_option_rows, spread_fraction
 from paper_entry_audit import remember_book, save_entry_events
 from paper_limits import DAILY_STOP, FEE, MAX_DEBIT
+from rotation import BOOKS as ROTATION_BOOKS, KINDS as ROTATION_KINDS, enabled as rotation_enabled
 from profile_books import PROFILE_BOOKS, PROFILE_KINDS, profile_entries_enabled, valid_profile_intent
 from ranked_position import approved_series, new_fill_quantity, open_risk, reprice
 from structural_risk import BUDGETS, discretionary, paper_budget, pivots
@@ -39,14 +40,15 @@ ENTRY_WINDOW = 90
 KLI = "Key Level Intelligence"
 ACTIVE_BOOKS = (BASELINE, EARLY, KLI)
 # Profiles use the same execution checks, each with a separate paper account.
-INDEPENDENT_BOOKS = (*PROFILE_BOOKS, CHART_MATCH)
+ATM_BOOKS = (*PROFILE_BOOKS, *ROTATION_BOOKS)
+INDEPENDENT_BOOKS = (*ATM_BOOKS, CHART_MATCH)
 EXECUTION_BOOKS = (*ACTIVE_BOOKS, *INDEPENDENT_BOOKS)
-STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS,
+STRATEGY_KINDS = {"early_paper_entry": EARLY, "kli_paper_entry": KLI, **PROFILE_KINDS, **ROTATION_KINDS,
                   "chart_match_entry": CHART_MATCH}
 ENTRY = {"ENTER LONG": 1, "ENTER SHORT": -1}
 LOSS_KEYS = {CHART_MATCH: "chart_match_loss_stop", KLI: "kli_loss_stop", POLICY: "adaptive_exit_loss_stop", BASELINE: "loss_stop", SHADOW: "gemini_loss_stop", EARLY: "early_loss_stop"}
 EXPERIMENTS = {f"Research {parent} USD {b}": (parent,b) for parent in (BASELINE,EARLY,SHADOW) for b in BUDGETS}
-LOSS_KEYS.update({name: "halt:" + name for name in (*PROFILE_BOOKS, *EXPERIMENTS)})
+LOSS_KEYS.update({name: "halt:" + name for name in (*ATM_BOOKS, *EXPERIMENTS)})
 HEARTBEAT_MAX_AGE = 60
 
 
@@ -225,6 +227,9 @@ class PaperLedger:
                 continue
             day = time_or_none(origin).astimezone(ET).date().isoformat()
             invalid = track in PROFILE_BOOKS and not valid_profile_intent(symbol, track, payload, origin)
+            if track in ROTATION_BOOKS:
+                from rotation_paper import valid_intent
+                invalid = not valid_intent(symbol, track, payload, origin)
             if track == CHART_MATCH:
                 from chart_match_paper import valid_chart_intent
                 invalid = not valid_chart_intent(symbol, track, payload, origin)
@@ -366,7 +371,9 @@ def start_budget_trials(book, db, trade, risk, halted, now):
 def valid_plan(plan):
     direction = ENTRY.get(plan.get("status"))
     prices = [positive(plan.get(k)) for k in ("stop", "entry", "tp1", "tp2")]
-    if plan.get("strategy_family") == "Profile" and plan.get("setup") in PROFILE_BOOKS and plan.get("tp2") is None:
+    if (plan.get("tp2") is None and (
+            plan.get("strategy_family") == "Profile" and plan.get("setup") in PROFILE_BOOKS or
+            plan.get("strategy_family") == "Rotation" and plan.get("setup") in ROTATION_BOOKS)):
         prices.pop()  # An optional second reference level is never an exit objective here.
     return bool(direction and direction == plan.get("direction") and not display_plan(plan)
                 and (numeric(plan.get("score")) or 0) >= MIN_ENTRY_SCORE
@@ -550,6 +557,7 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return skip(trade, "Synthetic data excluded from paper execution")
     strategy_only = strategy_only_trade(trade)
     profile = trade.get("track") in PROFILE_BOOKS
+    rotation = trade.get("track") in ROTATION_BOOKS
     chart = trade.get("track") == CHART_MATCH
     comparison = standalone_comparison(trade)
     strict_book = requires_verified_book(trade)
@@ -565,7 +573,9 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
             or chart and (plan.get("setup") != CHART_MATCH or strategy_only or not chart_entries_enabled()
                           or (plan.get("contract_recommendation") or {}).get("capacity_track") != CHART_MATCH)
             or profile != (plan.get("strategy_family") == "Profile")
-            or profile and (plan.get("setup") != trade["track"] or not strategy_only
+            or rotation != (plan.get("strategy_family") == "Rotation")
+            or rotation and not rotation_enabled()
+            or (profile or rotation) and (plan.get("setup") != trade["track"] or not strategy_only
                             or plan["contract_recommendation"].get("mode") != "paper_atm")):
         return skip(trade, "Invalid Trade Plan or unsupported option root")
     if halted:
@@ -726,7 +736,7 @@ def queue_exit(trade, at, reason):
     qty = 1 if reason == "TP1" else trade["remaining"]
     if reason == "TP1":
         trade["tp1_seen"] = True
-        if (trade.get("track") not in PROFILE_BOOKS and trade.get("qty")==1 and trade["plan"].get("structural_risk")
+        if (trade.get("track") not in ATM_BOOKS and trade.get("qty")==1 and trade["plan"].get("structural_risk")
                 and trade["plan"].get("regime")=="Expanding"):
             trade.update(reason="TP1 reached with one contract in expansion; tracking TP2", exit_status="HOLD")
             return
@@ -744,7 +754,7 @@ def price_exit(trade, ctx):
     if full_exit_pending(trade):
         return
     direction = plan["direction"]
-    tp2 = None if trade.get("track") in PROFILE_BOOKS else plan["tp2"]
+    tp2 = None if trade.get("track") in ATM_BOOKS else plan["tp2"]
     cursor, deadline = (time_or_none(trade[k]) for k in ("next_bar", "deadline"))
     tightened_at = time_or_none(trade.get("runner_stop_from"))
     def protective_stop(observed):
@@ -1011,7 +1021,8 @@ class PaperWorker:
             return self.permission_check is not None and all(
                 self.permission_check(trade["symbol"], f) for f in ("monitor", "paper", "ai"))
         if trade.get("track") in INDEPENDENT_BOOKS:
-            enabled = chart_entries_enabled if trade["track"] == CHART_MATCH else profile_entries_enabled
+            enabled = (chart_entries_enabled if trade["track"] == CHART_MATCH else
+                       rotation_enabled if trade["track"] in ROTATION_BOOKS else profile_entries_enabled)
             return (enabled() and self.permission_check is not None
                     and all(self.permission_check(trade["symbol"], f) for f in ("monitor", "paper")))
         if self.permission_check is None:
@@ -1126,6 +1137,8 @@ class PaperWorker:
                 if (trade["plan"].get("standalone_abc") and
                         (not book.comparison_advisor or not (trade["plan"].get("gemini") or {}).get("plan_id"))):
                     skip(trade, "Standalone ABC comparison disabled or scenario ID missing")
+                elif track in ROTATION_BOOKS and not rotation_enabled():
+                    skip(trade, "New rotation paper entries are paused")
                 elif track in PROFILE_BOOKS and not profile_entries_enabled():
                     skip(trade, "New profile paper entries are paused")
                 elif track == CHART_MATCH and not chart_entries_enabled():
@@ -1134,7 +1147,7 @@ class PaperWorker:
                     skip(trade, "Paper trading disabled for ticker")
                 elif (track, trade["symbol"]) in independent_open:
                     skip(trade, "Another position is open for this chart match and ticker" if track == CHART_MATCH
-                         else "Another position is open for this profile setup and ticker")
+                         else "Another position is open for this independent setup and ticker")
                 elif not self.permits_entry(trade):
                     trade["reason"] = "Waiting for fresh watchlist permission for this ticker"
                     if now-time_or_none(trade["origin"]) >= timedelta(seconds=ENTRY_WINDOW):

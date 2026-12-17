@@ -24,6 +24,7 @@ from market_session import ET, active_session, rth_bounds, session_state
 from paper_engine import ACTIVE_BOOKS, DAILY_STOP, HEARTBEAT_MAX_AGE, LOSS_KEYS, MAX_DEBIT, PaperLedger, PaperWorker, clock, option_pnl, realized, stamp, unrealized
 from paper_review import day_report
 from profile_books import PROFILE_BOOKS
+from rotation import BOOKS as ROTATION_BOOKS
 from chart_match_strategy import NAME as CHART_MATCH
 from research_journal import Journal
 from settings import Settings
@@ -409,13 +410,32 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
 
     if selected_symbol is None:
         st.set_page_config(page_title="Quant Desk · Paper Trading", layout="wide")
-        st.title("Quant Desk · Paper Trading")
-        is_demo = st.toggle("Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger.")
+        st.html("""<style>
+        .st-key-qd_live_paper [data-testid="stMetric"] {padding:10px 14px;border:1px solid #314158;border-radius:12px;background:#111c2b}
+        .st-key-qd_live_paper [data-testid="stMetricValue"] {font-size:1.4rem}
+        .st-key-qd_live_paper [data-testid="stTabs"] [role="tablist"] {gap:1.3rem}
+        .qd-head {font-size:clamp(24px,3vw,34px);font-weight:700;letter-spacing:-.03em}
+        .qd-brand {font-size:12px;color:#7de2bb;letter-spacing:.14em;font-weight:650}
+        .qd-pl table th:first-child {position:sticky;left:0;background:#142236;min-width:116px}
+        .qd-pl table thead th {z-index:2}
+        </style><div class="qd-brand">QUANT DESK &nbsp; / &nbsp; SIMULATION</div>
+        <div class="qd-head" role="heading" aria-level="1">Paper Trading</div>""")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            paused = not st.toggle(
+                "Live updates",
+                value=not paused,
+                help="Update numbers every five seconds. Pause to hold this view.",
+            )
+            is_demo = st.toggle(
+                "Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger."
+            )
+            st.button("Refresh reports", help="Reload the ledger, research and saved reports.")
     else:
         st.subheader(f"{selected_symbol} Paper Trading")
         is_demo = preview
     st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
     from live_updates import install
+
     install()
 
     def read_connection():
@@ -427,41 +447,57 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         # Read-only dashboard access. The worker initializes and writes the tables.
         if dsn:
             import psycopg
-            return psycopg.connect(dsn, connect_timeout=4, options="-c statement_timeout=4500 -c default_transaction_read_only=on")
+
+            return psycopg.connect(
+                dsn, connect_timeout=4, options="-c statement_timeout=4500 -c default_transaction_read_only=on"
+            )
         return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
     from swing_leaps_view import paper_view
+
     try:
         swing_ui = st.secrets.get("QD_SWING_PRIVATE_UI") or config("QD_SWING_PRIVATE_UI")
     except FileNotFoundError:
         swing_ui = config("QD_SWING_PRIVATE_UI")
     include_swing = str(swing_ui).lower() in ("1", "yes", "true")
-    if is_demo or include_swing:
-        paper_view(read_connection, selected_symbol, preview=is_demo)
 
     def read_reviews(day):
         db = read_connection()
         try:
             param = "?" if isinstance(db, sqlite3.Connection) else "%s"
-            return db.execute("SELECT id,state,model,result,issue FROM qd_gemini_job WHERE kind='review' "
-                              f"AND session={param} ORDER BY created DESC,id", (day,)).fetchall()
+            return db.execute(
+                "SELECT id,state,model,result,issue FROM qd_gemini_job WHERE kind='review' "
+                f"AND session={param} ORDER BY created DESC,id",
+                (day,),
+            ).fetchall()
         finally:
             db.close()
 
     def comparison_signals():
         db = read_connection()
         try:
-            rows = db.execute("SELECT id,symbol,origin,kind,payload FROM qd25_observation "
-                              "WHERE kind IN ('candidate','early_paper_entry') ORDER BY origin,id")
+            rows = db.execute(
+                "SELECT id,symbol,origin,kind,payload FROM qd25_observation "
+                "WHERE kind IN ('candidate','early_paper_entry') ORDER BY origin,id"
+            )
             signals = []
             for ident, symbol, origin, kind, raw in rows:
                 p = json.loads(raw)
                 if kind == "candidate":
-                    if p.get("decision_status") not in ("ENTER LONG", "ENTER SHORT") or not p.get("entry_alert_id"):
+                    if p.get("decision_status") not in ("ENTER LONG", "ENTER SHORT") or not p.get(
+                        "entry_alert_id"
+                    ):
                         continue
                     ident = p["entry_alert_id"]
-                signals.append({"id": ident, "symbol": symbol, "origin": origin, "plan": p["plan"],
-                                "mode": EARLY if kind == "early_paper_entry" else STANDARD})
+                signals.append(
+                    {
+                        "id": ident,
+                        "symbol": symbol,
+                        "origin": origin,
+                        "plan": p["plan"],
+                        "mode": EARLY if kind == "early_paper_entry" else STANDARD,
+                    }
+                )
             return signals
         finally:
             db.close()
@@ -470,7 +506,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         now = clock()
         db = read_connection()
         try:
-            rows = [json.loads(raw) for raw, in db.execute("SELECT body FROM qd_paper_trade ORDER BY origin,id")]
+            rows = [
+                json.loads(raw) for (raw,) in db.execute("SELECT body FROM qd_paper_trade ORDER BY origin,id")
+            ]
             reports, meta = [], {}
             for name, raw in db.execute("SELECT key,body FROM qd_paper_meta ORDER BY key DESC"):
                 if name.startswith("review:"):
@@ -482,73 +520,196 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             swing = None
             if selected_symbol is None and include_swing:
                 try:
-                    swing = [json.loads(raw) for raw, in db.execute("SELECT payload FROM qd_swing_paper")]
+                    swing = [json.loads(raw) for (raw,) in db.execute("SELECT payload FROM qd_swing_paper")]
                 except (ValueError, sqlite3.Error, psycopg.Error):
                     # The optional ledger can be unavailable during worker setup.
                     pass
-            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted, swing
+            scans = {}
+            if selected_symbol is None:
+                try:
+                    cursor = db.execute(
+                        "SELECT symbol,payload FROM qd25_observation WHERE id IN "
+                        "('paper_scan_health:SPX','paper_scan_health:SPY','paper_scan_health:QQQ')"
+                    )
+                    scans = {sym: json.loads(value).get("rotation") for sym, value in cursor}
+                except (ValueError, sqlite3.Error, psycopg.Error):
+                    pass
+            return rows, reports, now, time_or_none(meta.get("heartbeat")), halted, swing, scans
         finally:
             db.close()
 
-    st.caption(f"Intraday paper limits · ${MAX_DEBIT:,.0f} open debit including entry fees · "
-               f"Up to two open contracts · ${abs(DAILY_STOP):,.0f} daily loss halt")
-    st.caption("Original, Early and KLI share these limits. Each profile strategy, Chart Match and "
-               "the A/B/C comparison have separate balances. Single-contract setups still use one lot.")
+    interval = None if paused or is_demo else 5
 
-    @st.fragment(run_every=None if paused else 5)
     def view():
-        swing = None
+        from paper_engine import KLI, INDEPENDENT_BOOKS
+        from paper_pnl import panels
+
+        show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
         if is_demo:
-            trades, reports, now, heartbeat, _ = demo()
-            halted = set()
             st.info("Demo data · example fills and P/L")
+            trades, reports, now, heartbeat, _ = demo()
+            halted, swing, scans = set(), None, {}
         else:
             try:
-                trades, reports, now, heartbeat, halted, swing = live_data()
+                trades, reports, now, heartbeat, halted, swing, scans = live_data()
             except Exception:
                 st.warning("Waiting for the paper worker and shared journal. Check the setup guide.")
                 return
-            if not heartbeat or (now - heartbeat).total_seconds() > HEARTBEAT_MAX_AGE:
-                st.warning("The paper worker has not reported in the last minute.")
-        if halted.intersection(ACTIVE_BOOKS):
-            st.warning("The daily loss halt is active for the shared Original, Early and KLI account.")
-        shadow_halted = SHADOW in halted
         if selected_symbol:
             trades = [t for t in trades if t["symbol"] == selected_symbol]
-        if selected_symbol is None:
-            from paper_pnl import show_performance
-            if include_swing and not is_demo and swing is None:
-                st.warning("Swing & LEAPS could not be loaded. Totals below cover intraday options only.")
-            show_performance(trades, now, swing)
-            st.subheader("Strategy detail")
-        # Keep the existing timing, ABC and exit comparisons on their original populations.
-        comparison_trades = [t for t in trades if t.get("track") not in (*PROFILE_BOOKS, CHART_MATCH)]
+        comparison_trades = [t for t in trades if t.get("track") not in INDEPENDENT_BOOKS]
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
-        show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
-        from paper_engine import KLI
-        choices = [BASELINE, EARLY, KLI, *PROFILE_BOOKS, CHART_MATCH] if show_profiles else [BASELINE, KLI]
-        selected_book = st.radio("Paper strategy", choices, horizontal=True, key="paper_strategy_filter")
-        trades = [t for t in trades if t.get("track", BASELINE) == selected_book]
-        opened = [t for t in trades if t["state"] == "OPEN"]
-        marks = [value for t in opened if (value := unrealized(t, now)) is not None]
-        closed = [t for t in trades if t["state"] == "CLOSED"]
-        if selected_book in (*PROFILE_BOOKS, CHART_MATCH) and selected_book in halted:
-            st.warning(f"The daily loss halt is active for {selected_book}.")
-        if selected_book == CHART_MATCH:
-            st.caption(f"Chart Match Breakout · Independent simulation · Up to two contracts and ${MAX_DEBIT:,.0f} "
-                       f"open debit including fees · ${abs(DAILY_STOP):,.0f} daily loss halt · No real orders")
-        if selected_book in (*PROFILE_BOOKS, CHART_MATCH):
-            st.caption(f"Independent paper book · all sessions · {sum(bool(t.get('entry_audit')) for t in trades)} reservations · "
-                       f"{sum(t['state'] == 'PENDING' for t in trades)} pending · "
-                       f"{sum(t['state'] == 'SKIPPED' for t in trades)} skipped · "
-                       f"{sum(t['state'] == 'UNRESOLVED' for t in trades)} unresolved")
-        a, b, c, d = st.columns(4)
-        a.metric("Realized P/L", f"${sum(map(realized, trades)):,.2f}")
-        b.metric("Unrealized P/L", f"${sum(marks):,.2f}" if marks or not opened else "—",
-                 f"{len(marks)}/{len(opened)} fresh bids")
-        c.metric("Open positions", len(opened))
-        d.metric("Closed trades", len(closed),
-                 f"{sum(realized(t) > 0 for t in closed) / len(closed):.0%} win rate" if closed else None)
+        shadow_halted = SHADOW in halted
+        if selected_symbol is None:
+            status = st.empty()
+            cards = st.empty()
+            notice = st.empty()
+            overview, compare, details, research = st.tabs(["Overview", "Strategies", "Trades", "Research"])
+            with overview:
+                st.subheader("Daily P/L")
+                days_panel = st.empty()
+                scope_slot = st.empty()
+                st.subheader("Active intraday trades")
+                positions_panel = st.empty()
+            with compare:
+                st.subheader("Automatic selection")
+                if not is_demo:
+                    latest_picks = st.empty()
+                comparison_symbol = (
+                    st.segmented_control(
+                        "Compare by ticker",
+                        ["All", "SPX", "SPY", "QQQ"],
+                        default="All",
+                        label_visibility="collapsed",
+                    )
+                    or "All"
+                )
+                st.caption(
+                    "The first row tracks the selector’s picks from the eight simulations below. "
+                    "These trades count once in total P/L. Win rates use closed trades only."
+                )
+                selection = st.empty()
+                st.subheader("Other strategies")
+                others = st.empty()
+        else:
+            details, research = st.container(), st.container()
+            status = details.empty()
+        with details:
+            choices = (
+                [BASELINE, EARLY, KLI, *PROFILE_BOOKS, CHART_MATCH, *ROTATION_BOOKS, SHADOW, "Automatic picks"]
+                if show_profiles
+                else [BASELINE, KLI]
+            )
+            if show_profiles and selected_symbol is None:
+                selected_book = st.selectbox(
+                    "Paper strategy",
+                    choices,
+                    key="paper_strategy_filter",
+                    format_func=lambda n: "ABC paper" if n == SHADOW else n,
+                )
+            else:
+                selected_book = st.radio(
+                    "Paper strategy", choices, horizontal=True, key="paper_strategy_filter"
+                )
+            slots = [column.empty() for column in st.columns(4)]
+            health = st.empty()
+            positions, history = st.tabs(["Open positions", "Trade history"])
+        with research:
+            st.caption("Saved reports · Refresh reports to load new research.")
+            learning, gemini, advanced = st.tabs(["Daily learning", "ABC comparison", "Experiments"])
+        snapshot = [trades, reports, now, heartbeat, halted, swing, scans]
+
+        def matches(t):
+            if selected_book == "Automatic picks":
+                return t.get("track") in ROTATION_BOOKS and t["plan"].get("auto_pick") is True
+            return t.get("track", BASELINE) == selected_book
+
+        first = True
+
+        @st.fragment(run_every=interval)
+        def live():
+            # Re-emit only the fixed data slots. Navigation, filters and research
+            # are outside this fragment, so a polling tick never recreates them.
+            nonlocal first
+            warnings = []
+            if not first and not is_demo:
+                try:
+                    snapshot[:] = live_data()
+                except Exception:
+                    warnings.append("Disconnected · showing the last successful snapshot")
+                    snapshot[2] = clock()
+            first = False
+            rows, _, stamp, beat, stops, multi, scans = snapshot
+            if selected_symbol:
+                rows = [t for t in rows if t["symbol"] == selected_symbol]
+            if not beat or (stamp - beat).total_seconds() > HEARTBEAT_MAX_AGE:
+                warnings.append("The paper worker has not reported in the last minute.")
+            if stops.intersection(ACTIVE_BOOKS):
+                warnings.append("The daily loss halt is active for the shared Original, Early and KLI account.")
+            if selected_symbol is None:
+                if include_swing and not is_demo and multi is None:
+                    warnings.append("Swing & LEAPS could not be loaded. Totals cover intraday options only.")
+                scope = "Intraday, Swing & LEAPS options" if multi is not None else "Intraday options only"
+                scope_slot.caption(
+                    f"{scope} · Daily and running P/L use realized fills by New York date. "
+                    "Total includes open P/L. Independent simulations may overlap."
+                )
+                if not is_demo:
+                    from paper_pnl import choices_table
+
+                    latest_picks.html(choices_table(scans, stamp))
+                data = panels(rows, stamp, multi, comparison_symbol)
+                for key, slot in (
+                    ("cards", cards),
+                    ("days", days_panel),
+                    ("strategy", selection),
+                    ("other", others),
+                ):
+                    slot.html(data[key])
+                if data["notice"]:
+                    notice.warning(data["notice"])
+                else:
+                    notice.empty()
+                if data["positions"]:
+                    positions_panel.html(data["positions"])
+                else:
+                    positions_panel.caption("No open or pending intraday positions.")
+            if warnings:
+                status.warning(" ".join(warnings))
+            else:
+                status.empty()
+            group = [t for t in rows if matches(t)]
+            opened = [t for t in group if t["state"] == "OPEN"]
+            marks = [m for t in opened if (m := unrealized(t, stamp)) is not None]
+            closed = [t for t in group if t["state"] == "CLOSED"]
+            slots[0].metric("Realized P/L", f"${sum(map(realized, group)):,.2f}")
+            slots[1].metric(
+                "Unrealized P/L",
+                f"${sum(marks):,.2f}" if len(marks) == len(opened) else "—",
+                f"{len(marks)}/{len(opened)} fresh bids" if opened else None,
+            )
+            slots[2].metric("Open positions", len(opened))
+            slots[3].metric(
+                "Closed trades",
+                len(closed),
+                f"{sum(realized(t) > 0 for t in closed) / len(closed):.0%} win rate" if closed else None,
+            )
+            if selected_book in stops:
+                health.warning(f"The daily loss halt is active for {selected_book}.")
+            elif selected_book in INDEPENDENT_BOOKS:
+                health.caption(
+                    f"Independent simulation · {sum(t['state'] == 'PENDING' for t in group)} pending · "
+                    f"{sum(t['state'] == 'SKIPPED' for t in group)} skipped · {sum(t['state'] == 'UNRESOLVED' for t in group)} unresolved"
+                )
+            else:
+                health.empty()
+
+        live()
+
+        def selected():
+            return [
+                t for t in snapshot[0] if matches(t) and (not selected_symbol or t["symbol"] == selected_symbol)
+            ]
 
         display_time = eastern_timestamp
 
@@ -572,9 +733,13 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     if checked and reserved and checked >= reserved:
                         return round((checked - reserved).total_seconds(), 3)
                 frame["First fill check (s after reservation)"] = [check_delay(t) for t in rows]
+            if any(t.get("track") in ROTATION_BOOKS for t in rows):
+                frame.insert(1,"Automatic pick",[bool(t["plan"].get("auto_pick")) for t in rows])
+                if selected_book == "Automatic picks":
+                    frame.insert(1,"Selected strategy",[t["track"] for t in rows])
             if compare:
                 frame.insert(0, "Paper strategy", ["ABC paper" if t.get("track") == "Gemini paper" else t.get("track", BASELINE) for t in rows])
-            elif not frame.empty and selected_book in (*PROFILE_BOOKS, CHART_MATCH):
+            elif not frame.empty and selected_book in INDEPENDENT_BOOKS:
                 # Preserve the proposed contract even for a pending or rejected entry.
                 selected = [(t["plan"].get("contract_recommendation") or {}).get("selected") or {} for t in rows]
                 frame.rename(columns={"Alert ET": "Reserved ET", "Contract": "Filled contract"}, inplace=True)
@@ -594,9 +759,13 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 st.dataframe(frame, hide_index=True, width="stretch")
             return frame
 
-        positions, history, learning, gemini = st.tabs(["Open positions", "Trade history", "Daily learning", "ABC paper comparison"])
-        with positions:
-            if selected_book in (*PROFILE_BOOKS, CHART_MATCH) and (pending := [t for t in trades if t["state"] == "PENDING"]):
+        @st.fragment(run_every=interval)
+        def open_table():
+            nonlocal now
+            now = snapshot[2]
+            trades = selected()
+            opened = [t for t in trades if t["state"]=="OPEN"]
+            if selected_book in INDEPENDENT_BOOKS and (pending := [t for t in trades if t["state"] == "PENDING"]):
                 st.write("Pending reservations")
                 table(pending)
                 st.write("Open positions")
@@ -607,174 +776,181 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     from contract_plan_view import position_panel
                     for trade in managed:
                         position_panel(trade, now)
+        with positions:
+            open_table()
         with history:
             if st.toggle("Show paper ledger", key="show_paper_ledger",
                          help="Show saved simulated trades and exit fills. Hiding this does not change any records."):
-                results = list(reversed(trades))
-                if selected_symbol is None:
-                    ticker = st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in trades}))
-                    results = [t for t in results if ticker in ("All", t["symbol"])]
-                table_data = table(results)
-                if not table_data.empty:
-                    st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
-                exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"], **fill}
-                         for t in results for fill in t["fills"]]
-                if exits:
-                    frame = pd.DataFrame(exits)
-                    frame["_instant"] = pd.to_datetime(frame["at"].map(time_or_none), utc=True)
-                    frame.sort_values("_instant", inplace=True, kind="stable")
-                    frame["Cumulative P/L"] = frame["pnl"].cumsum()
-                    frame["Fill time (ET)"] = frame["at"].map(display_time)
-                    chart = frame[["_instant", "Cumulative P/L"]].copy()
-                    chart["Fill time (ET)"] = chart.pop("_instant").dt.tz_convert(ET).dt.tz_localize(None)
-                    shown = frame.drop(columns=["_instant", "at"])
-                    import plotly.graph_objects as go
-                    curve = go.Figure(go.Scatter(x=chart["Fill time (ET)"].tolist(), y=chart["Cumulative P/L"].tolist(),
-                        hovertemplate="%{x|%b %d %I:%M:%S %p} ET<br>%{y:$.2f}<extra></extra>"))
-                    curve.update_layout(xaxis_title="Fill time (ET)", yaxis_title="Cumulative P/L")
-                    from stable_plot import render_plot
-                    from terminal_style import style_chart
-                    render_plot(style_chart(curve,450),"paper_pnl_history",
-                                scope=(str(active_session(now)),selected_symbol or ticker,selected_book,is_demo),
-                                alt="Cumulative paper trading profit and loss")
-                    st.dataframe(shown, hide_index=True, width="stretch")
-                    st.download_button("Download exit fills", shown.to_csv(index=False), "paper-exits.csv")
+                ticker = selected_symbol or st.selectbox("Ticker", ["All"] + sorted({t["symbol"] for t in selected()}))
+
+                @st.fragment(run_every=interval)
+                def ledger():
+                    nonlocal now
+                    now = snapshot[2]
+                    results = [t for t in reversed(selected()) if ticker in ("All",t["symbol"])]
+                    table_data = table(results)
+                    if not table_data.empty:
+                        st.download_button("Download trade history", table_data.to_csv(index=False), "paper-trades.csv")
+                    exits = [{"Ticker": t["symbol"], "Contract": t["contract"], "Alert ID": t["id"], **fill}
+                             for t in results for fill in t["fills"]]
+                    if exits:
+                        frame = pd.DataFrame(exits)
+                        frame["_instant"] = pd.to_datetime(frame["at"].map(time_or_none), utc=True)
+                        frame.sort_values("_instant", inplace=True, kind="stable")
+                        frame["Cumulative P/L"] = frame["pnl"].cumsum()
+                        frame["Fill time (ET)"] = frame["at"].map(display_time)
+                        chart = frame[["_instant", "Cumulative P/L"]].copy()
+                        chart["Fill time (ET)"] = chart.pop("_instant").dt.tz_convert(ET).dt.tz_localize(None)
+                        shown = frame.drop(columns=["_instant", "at"])
+                        import plotly.graph_objects as go
+                        curve = go.Figure(go.Scatter(x=chart["Fill time (ET)"].tolist(), y=chart["Cumulative P/L"].tolist(),
+                            hovertemplate="%{x|%b %d %I:%M:%S %p} ET<br>%{y:$.2f}<extra></extra>"))
+                        curve.update_layout(xaxis_title="Fill time (ET)", yaxis_title="Cumulative P/L")
+                        from stable_plot import render_plot
+                        from terminal_style import style_chart
+                        render_plot(style_chart(curve,450),"paper_pnl_history",
+                                    scope=(str(active_session(now)),selected_symbol or ticker,selected_book,is_demo),
+                                    alt="Cumulative paper trading profit and loss")
+                        st.dataframe(shown, hide_index=True, width="stretch")
+                        st.download_button("Download exit fills", shown.to_csv(index=False), "paper-exits.csv")
+                ledger()
         with gemini:
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             else:
                 paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), shadow_halted, scoped=bool(selected_symbol))
-        if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
-            group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
-            slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
-            try:
-                signals = [row for row in comparison_signals() if not selected_symbol or row["symbol"] == selected_symbol]
-            except Exception:
-                st.warning("Comparison journal unavailable.")
-            else:
-                st.caption("Signals count unique worker-qualified opportunities. A fill requires an executable ask. "
-                           "Closed returns use exit bids, both commissions and the selected extra slippage. "
-                           "A stop before any TP1 fill is the false-positive measure. MAE/MFE use observed executable bids. "
-                           "Small or unmatched samples cannot establish a timing advantage.")
-                st.dataframe(summarize(signals, comparison_trades, group, slip), hide_index=True)
-                pairs = paired_entries(signals, comparison_trades)
-                st.caption(f"{len(pairs)} matched signals. Pairs share session, ticker, provider, expiry, side, setup "
-                           "and trigger within ten minutes. Positive values favor Early. Premium comparisons require the same contract.")
-                if pairs:
-                    st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
-                                   **{k:v for k,v in row.items() if k!="Standard UTC"}}
-                                  for row in pairs], hide_index=True)
-        if not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
-            from contextlib import closing
-            try:
-                with closing(read_connection()) as db:
-                    trials = [json.loads(row[0]) for row in db.execute(
-                        "SELECT body FROM qd_hold_trial ORDER BY parent_id,minutes")]
-            except (sqlite3.Error, OSError, psycopg.Error):
-                st.info("Holding-period journal unavailable.")
-            else:
-                pairs = {}
-                for trial in trials:
-                    if not selected_symbol or trial["symbol"] == selected_symbol:
-                        pairs.setdefault(trial["id"], {})[trial["hold_minutes"]] = trial
-                comparison = []
-                for arms in pairs.values():
-                    first = next(iter(arms.values()))
-                    row = {"Entry (ET)": display_time(first["opened"]), "Ticker": first["symbol"],
-                           "Strategy": first["track"], "Contract": first["contract"]}
-                    for minutes in (15, 20, 30):
-                        arm = arms.get(minutes)
-                        result = "Missing" if not arm else arm["state"]
-                        if arm and (arm["coverage_gap"] or arm["shortened"]):
-                            result = "Incomplete coverage or shortened window"
-                        elif arm and arm["state"] == "CLOSED":
-                            result = realized(arm)
-                        row[f"{minutes} min"] = result
-                    comparison.append(row)
-                if comparison:
-                    st.caption("Matched entry asks and quantities. Net dollars include exit bids and commissions.")
-                    st.dataframe(comparison, hide_index=True)
+        with advanced:
+            if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
+                group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
+                slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
+                try:
+                    signals = [row for row in comparison_signals() if not selected_symbol or row["symbol"] == selected_symbol]
+                except Exception:
+                    st.warning("Comparison journal unavailable.")
                 else:
-                    st.info("Waiting for the first eligible breakout paper fill.")
-        if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
-            from contextlib import closing
-            from exit_performance import replay_premium_baseline, summarize as exit_summary
-            group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime","entry score","confirmation","stop method","contract selection"])
-            slip = st.number_input("Exit research slippage per side, dollars per option share",
-                                   min_value=0.,value=.01,step=.01)
-            try:
-                with closing(read_connection()) as db:
-                    experiments = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_budget_trial")]
-            except Exception:
-                experiments = []
-                st.caption("Budget-trial journal unavailable.")
-            if selected_symbol:
-                experiments = [t for t in experiments if t["symbol"] == selected_symbol]
-            st.dataframe(exit_summary(comparison_trades+experiments, group, slip),hide_index=True)
-            with st.expander("Matched fixed-stop research replay"):
-                from collections import defaultdict
-                tapes = defaultdict(list)
+                    st.caption("Signals count unique worker-qualified opportunities. A fill requires an executable ask. "
+                               "Closed returns use exit bids, both commissions and the selected extra slippage. "
+                               "A stop before any TP1 fill is the false-positive measure. MAE/MFE use observed executable bids. "
+                               "Small or unmatched samples cannot establish a timing advantage.")
+                    st.dataframe(summarize(signals, comparison_trades, group, slip), hide_index=True)
+                    pairs = paired_entries(signals, comparison_trades)
+                    st.caption(f"{len(pairs)} matched signals. Pairs share session, ticker, provider, expiry, side, setup "
+                               "and trigger within ten minutes. Positive values favor Early. Premium comparisons require the same contract.")
+                    if pairs:
+                        st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
+                                       **{k:v for k,v in row.items() if k!="Standard UTC"}}
+                                      for row in pairs], hide_index=True)
+            if not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
+                from contextlib import closing
                 try:
                     with closing(read_connection()) as db:
-                        for ident, raw in db.execute("SELECT trade_id,body FROM qd_exit_observation ORDER BY trade_id,observed"):
-                            tapes[ident].append(json.loads(raw))
+                        trials = [json.loads(row[0]) for row in db.execute(
+                            "SELECT body FROM qd_hold_trial ORDER BY parent_id,minutes")]
+                except (sqlite3.Error, OSError, psycopg.Error):
+                    st.info("Holding-period journal unavailable.")
+                else:
+                    pairs = {}
+                    for trial in trials:
+                        if not selected_symbol or trial["symbol"] == selected_symbol:
+                            pairs.setdefault(trial["id"], {})[trial["hold_minutes"]] = trial
+                    comparison = []
+                    for arms in pairs.values():
+                        first = next(iter(arms.values()))
+                        row = {"Entry (ET)": display_time(first["opened"]), "Ticker": first["symbol"],
+                               "Strategy": first["track"], "Contract": first["contract"]}
+                        for minutes in (15, 20, 30):
+                            arm = arms.get(minutes)
+                            result = "Missing" if not arm else arm["state"]
+                            if arm and (arm["coverage_gap"] or arm["shortened"]):
+                                result = "Incomplete coverage or shortened window"
+                            elif arm and arm["state"] == "CLOSED":
+                                result = realized(arm)
+                            row[f"{minutes} min"] = result
+                        comparison.append(row)
+                    if comparison:
+                        st.caption("Matched entry asks and quantities. Net dollars include exit bids and commissions.")
+                        st.dataframe(comparison, hide_index=True)
+                    else:
+                        st.info("Waiting for the first eligible breakout paper fill.")
+            if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
+                from contextlib import closing
+                from exit_performance import replay_premium_baseline, summarize as exit_summary
+                group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime","entry score","confirmation","stop method","contract selection"])
+                slip = st.number_input("Exit research slippage per side, dollars per option share",
+                                       min_value=0.,value=.01,step=.01)
+                try:
+                    with closing(read_connection()) as db:
+                        experiments = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_budget_trial")]
                 except Exception:
-                    st.caption("Waiting for recorded bid and underlying observations.")
-                matched = []
-                stopped = recovered = 0
-                for t in comparison_trades:
-                    if t.get("state") != "CLOSED" or t["id"] not in tapes:
-                        continue
-                    tape = tapes[t["id"]]
-                    replay = replay_premium_baseline(t,tape)
-                    if replay:
-                        matched.extend([t,replay])
-                    if t.get("exit_status")=="STRUCTURAL STOP HIT":
-                        later = [p for p in tape if time_or_none(t["closed"]) < time_or_none(p["spot_at"]) <= time_or_none(t["deadline"])]
-                        if later:
-                            stopped += 1
-                            recovered += any(t["plan"]["direction"]*(p["spot"]-t["plan"]["tp1"])>=0 for p in later)
-                st.caption(f"{len(matched)//2} completed pairs · {recovered}/{stopped} observed stopped positions later reached TP1. "
-                           "Replay uses the same entry, original underlying stop, targets and deadline plus the historical premium rule. "
-                           "Observed quotes only; intervals longer than 90 seconds censor the comparison.")
-                if matched:
-                    st.dataframe(exit_summary(matched,group,slip),hide_index=True)
-            st.caption("Budget books compare identical admitted series. Historical paper results cover a different period. "
-                       "Stop before TP1 is a proxy. A premature exit requires later target observations. "
-                       "Drawdown uses realized fills. Peak potential uses observed bids.")
-            try:
-                with closing(read_connection()) as db:
-                    pairs = [(json.loads(a), json.loads(b)) for a, b in db.execute(
-                        "SELECT p.body,t.body FROM qd_exit_trial t JOIN qd_paper_trade p ON p.id=t.id "
-                        "ORDER BY t.origin DESC,t.id")]
-            except Exception:
-                st.info("Adaptive comparison unavailable. Check the paper worker version and journal connection.")
-            else:
+                    experiments = []
+                    st.caption("Budget-trial journal unavailable.")
                 if selected_symbol:
-                    pairs = [(a, b) for a, b in pairs if a["symbol"] == selected_symbol]
-                closed_pairs = [(a, b) for a, b in pairs if a["state"] == b["state"] == "CLOSED"]
-                skipped = sum(b["state"] == "SKIPPED" for _, b in pairs)
-                sessions = len({a["session"] for a, _ in closed_pairs})
-                st.caption(f"{len(pairs)} Standard fills evaluated · {len(closed_pairs)} completed pairs over "
-                           f"{sessions} sessions · {skipped} adaptive skips · "
-                           f"{len(pairs)-skipped-len(closed_pairs)} pending or unresolved. "
-                           "Both simulations use the same entry ask and quantity. Exits use observed bids and "
-                           "modeled fees. The paired mean excludes skips and incomplete outcomes.")
-                if closed_pairs:
-                    mean = sum(realized(b) - realized(a) for a, b in closed_pairs) / len(closed_pairs)
-                    st.metric("Mean adaptive minus Standard per completed pair", f"${mean:,.2f}")
-                if pairs:
-                    st.caption("Per-opportunity figures count a skipped adaptive entry as $0 once its "
-                               "Standard trade closes. Open and unresolved outcomes are excluded.")
-                    st.dataframe(performance_by_profile(pairs, realized), hide_index=True)
-                    st.dataframe([{"Ticker": a["symbol"], "Entry ET": display_time(a["opened"]),
-                                   "Profile": b["plan"]["adaptive_exit"]["profile"], "Standard": a["state"],
-                                   "Adaptive": b["state"], "Adaptive detail": b["reason"],
-                                   "Standard net $": realized(a) if a["state"] == "CLOSED" else None,
-                                   "Adaptive net $": realized(b) if b["state"] == "CLOSED" else None,
-                                   "Adaptive TP1": b["plan"].get("tp1") if b["state"] != "SKIPPED" else None,
-                                   "Adaptive TP2": b["plan"].get("tp2") if b["state"] != "SKIPPED" else None}
-                                  for a, b in pairs], hide_index=True)
+                    experiments = [t for t in experiments if t["symbol"] == selected_symbol]
+                st.dataframe(exit_summary(comparison_trades+experiments, group, slip),hide_index=True)
+                with st.expander("Matched fixed-stop research replay"):
+                    from collections import defaultdict
+                    tapes = defaultdict(list)
+                    try:
+                        with closing(read_connection()) as db:
+                            for ident, raw in db.execute("SELECT trade_id,body FROM qd_exit_observation ORDER BY trade_id,observed"):
+                                tapes[ident].append(json.loads(raw))
+                    except Exception:
+                        st.caption("Waiting for recorded bid and underlying observations.")
+                    matched = []
+                    stopped = recovered = 0
+                    for t in comparison_trades:
+                        if t.get("state") != "CLOSED" or t["id"] not in tapes:
+                            continue
+                        tape = tapes[t["id"]]
+                        replay = replay_premium_baseline(t,tape)
+                        if replay:
+                            matched.extend([t,replay])
+                        if t.get("exit_status")=="STRUCTURAL STOP HIT":
+                            later = [p for p in tape if time_or_none(t["closed"]) < time_or_none(p["spot_at"]) <= time_or_none(t["deadline"])]
+                            if later:
+                                stopped += 1
+                                recovered += any(t["plan"]["direction"]*(p["spot"]-t["plan"]["tp1"])>=0 for p in later)
+                    st.caption(f"{len(matched)//2} completed pairs · {recovered}/{stopped} observed stopped positions later reached TP1. "
+                               "Replay uses the same entry, original underlying stop, targets and deadline plus the historical premium rule. "
+                               "Observed quotes only; intervals longer than 90 seconds censor the comparison.")
+                    if matched:
+                        st.dataframe(exit_summary(matched,group,slip),hide_index=True)
+                st.caption("Budget books compare identical admitted series. Historical paper results cover a different period. "
+                           "Stop before TP1 is a proxy. A premature exit requires later target observations. "
+                           "Drawdown uses realized fills. Peak potential uses observed bids.")
+                try:
+                    with closing(read_connection()) as db:
+                        pairs = [(json.loads(a), json.loads(b)) for a, b in db.execute(
+                            "SELECT p.body,t.body FROM qd_exit_trial t JOIN qd_paper_trade p ON p.id=t.id "
+                            "ORDER BY t.origin DESC,t.id")]
+                except Exception:
+                    st.info("Adaptive comparison unavailable. Check the paper worker version and journal connection.")
+                else:
+                    if selected_symbol:
+                        pairs = [(a, b) for a, b in pairs if a["symbol"] == selected_symbol]
+                    closed_pairs = [(a, b) for a, b in pairs if a["state"] == b["state"] == "CLOSED"]
+                    skipped = sum(b["state"] == "SKIPPED" for _, b in pairs)
+                    sessions = len({a["session"] for a, _ in closed_pairs})
+                    st.caption(f"{len(pairs)} Standard fills evaluated · {len(closed_pairs)} completed pairs over "
+                               f"{sessions} sessions · {skipped} adaptive skips · "
+                               f"{len(pairs)-skipped-len(closed_pairs)} pending or unresolved. "
+                               "Both simulations use the same entry ask and quantity. Exits use observed bids and "
+                               "modeled fees. The paired mean excludes skips and incomplete outcomes.")
+                    if closed_pairs:
+                        mean = sum(realized(b) - realized(a) for a, b in closed_pairs) / len(closed_pairs)
+                        st.metric("Mean adaptive minus Standard per completed pair", f"${mean:,.2f}")
+                    if pairs:
+                        st.caption("Per-opportunity figures count a skipped adaptive entry as $0 once its "
+                                   "Standard trade closes. Open and unresolved outcomes are excluded.")
+                        st.dataframe(performance_by_profile(pairs, realized), hide_index=True)
+                        st.dataframe([{"Ticker": a["symbol"], "Entry ET": display_time(a["opened"]),
+                                       "Profile": b["plan"]["adaptive_exit"]["profile"], "Standard": a["state"],
+                                       "Adaptive": b["state"], "Adaptive detail": b["reason"],
+                                       "Standard net $": realized(a) if a["state"] == "CLOSED" else None,
+                                       "Adaptive net $": realized(b) if b["state"] == "CLOSED" else None,
+                                       "Adaptive TP1": b["plan"].get("tp1") if b["state"] != "SKIPPED" else None,
+                                       "Adaptive TP2": b["plan"].get("tp2") if b["state"] != "SKIPPED" else None}
+                                      for a, b in pairs], hide_index=True)
         with learning:
             days = {report["day"] for report in reports}
             if not is_demo:
@@ -845,25 +1021,33 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.dataframe(review["model"], hide_index=True, width="stretch")
             st.caption("Recommendations are advisory. Small samples and unfilled alerts limit what the model can learn.")
 
-    if selected_symbol is None and not is_demo:
-        with st.expander("Paper worker status", on_change="rerun", key="standalone_worker_status") as diagnostics:
-            if diagnostics.open:
-                from paper_scan_health import DB_ERRORS, render_status
-                from paper_worker_report import report
-
-                symbol = st.radio("Worker ticker", ("SPX", "SPY", "QQQ"), horizontal=True)
-                st.button("Refresh worker evidence", key="refresh_standalone_evidence")
-                try:
-                    evidence = report(read_connection, (symbol,), clock())
-                except DB_ERRORS:
-                    st.caption("The saved worker evidence could not be read.")
-                else:
-                    render_status(evidence["tickers"][symbol])
-                    st.download_button("Download worker evidence", json.dumps(evidence, indent=2),
-                                       file_name=f"paper-worker-{symbol}.json", mime="application/json",
-                                       on_click="ignore")
     with st.container(key="qd_live_paper"):
         view()
+    with st.expander("Risk limits and system status"):
+        st.caption(f"Intraday paper limits · ${MAX_DEBIT:,.0f} open debit including entry fees · "
+                   f"Up to two open contracts · ${abs(DAILY_STOP):,.0f} daily loss halt")
+        st.caption("Original, Early and KLI share these limits. Each independent strategy and "
+                   "the A/B/C comparison have separate balances. Single-contract setups still use one lot.")
+
+        if selected_symbol is None and not is_demo:
+            with st.expander("Paper worker status", on_change="rerun", key="standalone_worker_status") as diagnostics:
+                if diagnostics.open:
+                    from paper_scan_health import DB_ERRORS, render_status
+                    from paper_worker_report import report
+
+                    symbol = st.radio("Worker ticker", ("SPX", "SPY", "QQQ"), horizontal=True)
+                    st.button("Refresh worker evidence", key="refresh_standalone_evidence")
+                    try:
+                        evidence = report(read_connection, (symbol,), clock())
+                    except DB_ERRORS:
+                        st.caption("The saved worker evidence could not be read.")
+                    else:
+                        render_status(evidence["tickers"][symbol])
+                        st.download_button("Download worker evidence", json.dumps(evidence, indent=2),
+                                           file_name=f"paper-worker-{symbol}.json", mime="application/json",
+                                           on_click="ignore")
+    if is_demo or include_swing:
+        paper_view(read_connection, selected_symbol, preview=is_demo)
 
 
 if __name__ == "__main__":

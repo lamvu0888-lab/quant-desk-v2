@@ -225,7 +225,9 @@ def _build(cash, session, asof, symbol, *, futures_bars=None, contract=None,
         coverage = f"{count} consecutive {kind} minutes from {opened.astimezone(ET):%H:%M} ET"
         for profile in (current, developing):
             profile.update(method=ESTIMATE if source == BARS else "Sampled quote estimate", start=opened.isoformat())
-    return dict(available=bool(current or developing or prior), instrument=instrument, basis=basis,
+    from rotation import volume_context
+    volume = volume_context(_full(bars, opened, end), basis, opened == bounds[0])
+    return dict(available=bool(current or developing or prior), instrument=instrument, basis=basis, rotation_volume=volume,
                 basis_at=basis_at.isoformat(), through=end.isoformat(), current=current,
                 prior=prior, developing=developing, migration=migration, coverage=coverage,
                 source=source, preview=preview, session=str(session))
