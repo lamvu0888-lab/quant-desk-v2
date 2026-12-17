@@ -4,11 +4,7 @@
   "version": "1.0.0",
   "description": "Local mock execution and diagnostics for Quant Desk. No broker access.",
   "minimum_chrome_version": "116",
-  "permissions": [
-    "sidePanel",
-    "storage",
-    "alarms"
-  ],
+  "permissions": ["sidePanel", "storage", "alarms"],
   "background": {
     "service_worker": "worker.js"
   },
