@@ -192,3 +192,87 @@ render(Journal(path={str(j.path)!r},dsn=""))
     for section in SECTIONS:
         app.segmented_control[0].set_value(section).run()
         assert not app.exception
+
+
+def test_paired_missing():
+    from backtest_lab.studies import paired
+
+    common = dict(symbol="SPY", strategy="S", day=SESSION, signal="09:50")
+    rows = [
+        dict(common, variant=r.BASE, move=1),
+        dict(common, variant="later", move=2),
+        dict(common, variant="later", move=17, signal="10:30"),
+    ]
+    assert paired(rows)[0]["paired"] == 1 and paired(rows)[0]["mean_difference"] == 1
+
+
+def test_factors_no_leak():
+    from backtest_lab.studies import directional, ladder_study
+
+    bars = history()["payload"]["bars"]
+    before = list(directional(bars[:110]))
+    bars[110].update(high=200, close=180)
+    assert list(directional(bars))[: len(before)] == before
+    g = dict(
+        time=(OPEN + 5 * MIN).isoformat(),
+        requested=(OPEN + 6 * MIN).isoformat(),
+        symbol="SPY",
+        levels={"call_wall": 100.5},
+        rows=[dict(net=-7), dict(net=3)],
+        total=-4,
+    )
+    rows = ladder_study("SPY", SESSION, bars, [("all", g)])
+    assert rows[0]["touched"] and rows[0]["concentration"] == 0.7
+    assert not ladder_study("SPY", SESSION, bars, [("all", dict(g, time=(OPEN + 7 * MIN).isoformat()))])
+
+
+def test_selector_separates_holdout_and_revisions():
+    row = dict(
+        symbol="SPY",
+        day=SESSION,
+        body=dict(
+            intent=dict(
+                signal=OPEN.isoformat(),
+                strategy="S",
+                version="A",
+                regime="Range",
+                partition="oos",
+                parity_verified=True,
+                frozen_through="2026-11-20",
+            ),
+            results=[
+                dict(
+                    rank=1,
+                    width=1,
+                    slip=0,
+                    rule="Baseline",
+                    evidence="Real quotes",
+                    status="Closed",
+                    exit=NOW.isoformat(),
+                    pnl=2,
+                )
+            ],
+        ),
+    )
+    assert metrics.validated_trials([row], SESSION)[0]["pnl"] == 2
+    assert not metrics.validated_trials([row, row], SESSION)
+    row["body"]["intent"]["partition"] = "holdout"
+    assert not metrics.validated_trials([row], SESSION)
+
+
+@pytest.mark.parametrize("day,total", [(SESSION, 21), ("2026-12-16", 24)])
+def test_secondary_routes_share_reserve(j, day, total):
+    def get(url, **kw):
+        return SimpleNamespace(
+            status_code=200,
+            headers={"X-RateLimit-Remaining-Day": "45000", "X-RateLimit-Remaining": "290"},
+            json=lambda: dict(data=[]),
+        )
+
+    client = v.Reader("hidden", "bearer", get, lambda _: None)
+    v.sync(j, day, client)
+    v.probe_routes(j, day, client)
+    v.probe_routes(j, day, client)
+    assert len(client.calls) == total
+    assert len(store.fetch(j, "route_probe")[0]["body"]["calls"]) == 5
+    assert not store.fetch(j, "gamma_all")
