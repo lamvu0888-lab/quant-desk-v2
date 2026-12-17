@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Quant Desk Executor",
+  "version": "1.0.0",
+  "description": "Local mock execution and diagnostics for Quant Desk. No broker access.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "Open Quant Desk Executor"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8769"
+  }
+}

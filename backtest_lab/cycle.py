@@ -257,6 +257,13 @@ def cycle(j, now, key, auth, stop, *, reader=None):
 
 
 def background(j, key, auth, stop):
+    import os
+    if os.getenv("QD_EXECUTOR", "1") == "1" and not stop.is_set():
+        try:
+            from execution_lab.research import daily
+            daily(j, str(active_session(datetime.now(UTC))))
+        except Exception as exc:
+            print(f"Execution evidence unavailable ({type(exc).__name__}).", flush=True)
     try:
         cycle(j, datetime.now(UTC), key, auth, stop)
     except Exception as exc:

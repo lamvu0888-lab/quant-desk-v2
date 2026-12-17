@@ -152,6 +152,10 @@ def render(j, operator=""):
                 "Through session", range(len(reports)), format_func=lambda i: reports[i]["day"]
             )
             record = reports[selected]["body"]
+            import os
+            if period == "Daily" and os.getenv("QD_EXECUTOR", "1") == "1":
+                from execution_lab.view import daily_card
+                daily_card(j, reports[selected]["day"])
             st.subheader(record["decision"]["choice"] + " · research only")
             st.caption(
                 "Promotion blocked until verified out-of-sample quotes and independent forward results are available."
