@@ -188,6 +188,12 @@ class WebullFeedStore:
                     entry.due = max(entry.started + delay, now + .1)
                 else:
                     entry.due = now + delay
+                if kind == "quote":
+                    entry.successful = isinstance(snapshot, Snapshot)
+                    entry.completed = now
+                    if getattr(entry, "paper_ready", None):
+                        entry.paper_ready.set()
+                        entry.paper_ready = None
 
     @property
     def quote_poll_seconds(self):
@@ -223,6 +229,14 @@ class WebullFeedStore:
         last = time_or_none(snapshot.data.get("last_bar_utc"))
         next_close = last + 2 * MINUTE if last else now
         return max(BAR_RETRY_SECONDS, (next_close - now).total_seconds() + 1.5)
+
+    def expedite_paper_cash(self, symbols, ready):
+        with self._lock:
+            for (ticker, _), entry in self._entries["quote"].items():
+                if ticker in symbols:
+                    entry.paper_ready = ready
+                    if getattr(entry, "successful", False) and not entry.feed.loading:
+                        entry.due = min(entry.due, max(entry.started + 2, entry.completed + .1))
 
     def prices(self, symbols, *, paused=False):
         """Return cached observations immediately and batch due symbols by category."""

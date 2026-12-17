@@ -43,6 +43,7 @@ def initial():
         mode="Observer",
         paused=[],
         policy=DEFAULTS.copy(),
+        paper_limits_version=2,
         strategies={},
         orders={},
         seen={},
@@ -57,6 +58,13 @@ def initial():
 class MockDX:
     def __init__(self, state=None):
         self.d = state or initial()
+        # Upgrade the factory pair once. Retain tighter explicit overrides,
+        # strategy settings, account restrictions and all prior positions.
+        if self.d.get("paper_limits_version", 1) < 2:
+            limits = self.d["policy"]
+            if limits.get("daily") == 1000 and limits.get("debit") == 3000:
+                limits.update(daily=None, debit=None)
+            self.d["paper_limits_version"] = 2
         self.book = {}
         self.events = []
         self.t = 0
@@ -318,20 +326,27 @@ class MockDX:
         )
         cost = qty * (limit * 100 + 2 * l["fee"])
         check(
-            cost <= s["risk_budget"] and cost + booked <= a["cash"],
+            (s["risk_budget"] is None or cost <= s["risk_budget"])
+            and cost + booked <= a["cash"],
             "buying power or risk budget",
         )
         check(
-            cost + booked + sum(p["qty"] * p["entry"] * 100 for p in positions)
+            l["debit"] is None
+            or cost + booked + sum(p["qty"] * p["entry"] * 100 for p in positions)
             <= l["debit"],
             "debit",
+        )
+        room = (
+            a["room"]
+            if l["daily"] is None
+            else min(a["room"], l["daily"] + min(0, a["today"]))
         )
         # Reserve complete loss of the long premium, including outstanding orders.
         check(
             cost
             + booked
             + sum(p["qty"] * (p["mark"] * 100 + l["fee"]) for p in positions)
-            < min(a["room"], l["daily"] + min(0, a["today"])),
+            < room,
             "loss tolerance",
         )
         return allowed
@@ -586,7 +601,7 @@ class MockDX:
                 a["opening"] = a["equity"]
             self.metrics(a)
             daily = stricter(self.d["policy"], a["limits"])["daily"]
-            if a["room"] <= 0 or a["today"] <= -daily:
+            if a["room"] <= 0 or (daily is not None and a["today"] <= -daily):
                 if not a.get("breached"):
                     a["breached"] = True
                     self.stop(name, "loss limit")

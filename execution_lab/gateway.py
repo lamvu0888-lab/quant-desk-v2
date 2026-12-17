@@ -199,7 +199,10 @@ class Host:
         self.key = key
         self.paper = paper
         self.log = Log(j or journal(), "mirror" if paper else "sandbox")
-        self.e = MockDX(self.log.read())
+        saved = self.log.read()
+        self.e = MockDX(saved)
+        if paper and saved is None:
+            self.e.d["accounts"]["MOCK-001"] = account("MOCK-001", "Paper", 50000)
         self.history = self.log.tail()
         self.inputs = asyncio.Queue(256)
         self.link = None

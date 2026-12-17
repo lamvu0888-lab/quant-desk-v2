@@ -668,15 +668,28 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
         return True
 
     schwab = getattr(ctx, "schwab_store", None)
-    if trade.get("entry_audit") and try_alternate and webull is not None and isinstance(schwab, FeedStore):
+    tape = getattr(ctx, "__dict__", {}).get("paper_tape") if try_alternate else None
+    trade.setdefault("first_book_check_at", stamp(get_now()))
+    row = None
+    if tape:
+        for candidate in tape.books(spec.code, get_now()):
+            if candidate["symbol"] == symbol and entry_quote_fits(candidate):
+                row = candidate
+                break
+    from_tape = row is not None
+    if row is None and trade.get("entry_audit") and try_alternate and webull is not None and isinstance(schwab, FeedStore):
         # Start the alternate first. FeedStore coalesces pending reads and respects
         # cooldowns. The ordinary check below still validates both books, Webull first.
         try:
             schwab.get("paper_option_quotes", symbol=spec.code)
         except DataError:
             pass
-    row = executable_quotes(webull, schwab, [spec.code], get_now,
-                            accept=entry_quote_fits if try_alternate else None).get(spec.code)
+    if row is None:
+        # During prefetch the worker can still process other entries and exits.
+        # Keep the original exact-book fallback if the sampler is unavailable.
+        waiting = tape and (get_now()-time_or_none(trade["first_book_check_at"])).total_seconds() < 1.25
+        row = executable_quotes(None if waiting else webull, schwab, [spec.code], get_now,
+                                accept=entry_quote_fits if try_alternate else None).get(spec.code)
     filled_at = get_now()
     if plan.get("opening_fallback") and not opening_fallback_window(filled_at, bounds):
         return skip(trade, "Opening broker-confirmation entry window elapsed during lookup")
@@ -697,6 +710,8 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
                  contract=spec.code, expiry=expiry, strike=spec.strike, spot=spot, spread=spread,
                  multiplier=spec.multiplier, cost=round((row["ask"]*spec.multiplier+FEE)*qty, 2), entry_ask=row["ask"], opened=stamp(filled_at),
                  entry_quote_at=stamp(row["at"]), entry_quote_source=row.get("source", "Webull"),
+                 entry_path="prefetched" if from_tape else "lookup",
+                 entry_latency_ms=round((filled_at-alert).total_seconds()*1000),
                  entry_quote_received_at=stamp(row["received_at"]) if row.get("received_at") else None,
                  entry_bid=row["bid"], entry_bid_size=row.get("bid_size"), entry_ask_size=row.get("ask_size"),
                  next_bar=stamp(ceil_minute(filled_at)),
@@ -1005,16 +1020,38 @@ class PaperWorker:
                   now <= time_or_none(t["deadline"])+timedelta(minutes=2)]
         observed = open_rows + follow
         current_holds = [t for t in holds if t["session"] == str(day)]
+        tape = getattr(self, "tape", None)
+        pending = []
+        if tape and session_state(now)["status"] == "OPEN":
+            pending = [t for t in active if t["state"] == "PENDING" and t["symbol"] in profile_allowed
+                       and self.permits_entry(t) and tape.allowed(t["symbol"])]
+            try:
+                tape.reserve(pending, observed + current_holds, now)
+                if self.webull and pending:
+                    self.webull.expedite_paper_cash({t["symbol"] for t in pending if t["plan"].get("source") == "Webull"}, tape.ready)
+                if self.schwab:
+                    for sym in {t["symbol"] for t in pending if t["plan"].get("source") == "Schwab"}:
+                        self.schwab.expedite_paper_cash(sym, tape.ready)
+            except Exception as exc:
+                print(f"Paper prefetch unavailable ({type(exc).__name__})", flush=True)
+                tape = None
         symbols = sorted({t["symbol"] for t in active+follow+current_holds if t["plan"].get("source") == "Webull"})
         try:
             snapshots = self.webull.prices(symbols) if self.webull and symbols else {}
         except DataError:
             snapshots = {}
-        try:
-            quotes = (executable_quotes(self.webull, self.schwab, sorted({row["contract"] for row in observed + current_holds}), self.get_now)
-                      if (observed or current_holds) and session_state(now)["status"] == "OPEN" else {})
-        except DataError:
-            quotes = {}
+        quotes = {}
+        if (observed or current_holds) and session_state(now)["status"] == "OPEN":
+            codes = {row["contract"] for row in observed + current_holds}
+            if tape:
+                for code in codes:
+                    if books := tape.books(code, self.get_now()):
+                        quotes[code] = max(books, key=lambda q:q["at"])
+            if missing := sorted(codes - quotes.keys()):
+                try:
+                    quotes.update(executable_quotes(self.webull, self.schwab, missing, self.get_now))
+                except DataError:
+                    pass
 
         # Existing books can mark an unsized bid. Independent books need verified size,
         # so check the other venue without replacing any shared account quote.
@@ -1111,11 +1148,14 @@ class PaperWorker:
                     else:
                         debit, contracts = risk.buying_power(track)
                         ctx = desk(trade)
-                        if trade.get("entry_audit"):
-                            trade.setdefault("first_fill_check", stamp(ctx.now))
+                        if tape and trade in pending:
+                            ctx.paper_tape = tape
+                        trade.setdefault("first_fill_check", stamp(self.get_now()))
                         attempt_entry(trade, ctx, self.webull, False, self.get_now, remaining_risk=available,
                                       available_debit=debit, available_contracts=contracts)
-                        if trade.get("entry_audit") and trade["state"] == "PENDING" and not trade.get("first_book_recorded"):
+                        if tape and trade in pending and trade["state"] == "PENDING" and approved_series(trade, self.get_now())[0]:
+                            retry_entry = True
+                        elif trade.get("entry_audit") and trade["state"] == "PENDING" and not trade.get("first_book_recorded"):
                             # Quotes refresh asynchronously. Recheck until the first
                             # post-reservation book only, never past rank expiry.
                             if not trade.get("_entry_observations") and approved_series(trade, self.get_now())[0]:

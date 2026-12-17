@@ -13,14 +13,15 @@ RULES = {
     "Advanced Options": (0.05, 0.10, "close", "day", 0.30, 4, 0, 199),
     "Rapid Express": (0.03, 0.09, "intraday", "none", 1, 0, 0, 79),
     "Rapid Elite": (0.03, 0.09, "close", "day", 0.50, 0, 0, 99),
+    "Paper": (1.0, 0.0, "static", "none", 1, 0, 0, None),
     "Custom static": (0.05, 0.1, "static", "none", 1, 0, 0, None),
 }
 SIZES = (10000, 25000, 50000, 75000, 100000, 150000)
 DEFAULTS = dict(
     score=60,
     contracts=2,
-    debit=3000,
-    daily=1000,
+    debit=None,
+    daily=None,
     spread=0.35,
     slip=0.10,
     pct=3,
@@ -159,7 +160,8 @@ def ratchet(a, close=False):
         and max(sample, default=0) < net * a["share"] - 1e-8
     )
     valid = (
-        a["consistent"]
+        a["plan"] != "Paper"
+        and a["consistent"]
         and len(a["results"]) >= a["trades"]
         and len(a["by_day"]) >= a["days"]
         and not a["positions"]
@@ -282,6 +284,11 @@ def validate(s):
         "permissions",
     )
     check(type(s.get("quantity")) is int and 0 < s["quantity"] <= 100, "quantity")
+    check(
+        "risk_budget" in s
+        and (s["risk_budget"] is None or number(s["risk_budget"], 0.001)),
+        "invalid risk_budget",
+    )
     check(isinstance(s.get("exit"), dict), "management")
     check(
         number(s["exit"].get("hold_ms", 900000), 1, 86400000)
@@ -296,7 +303,6 @@ def validate(s):
         "underlying_price",
         "stop",
         "target",
-        "risk_budget",
     ):
         check(number(s.get(k), 0.001), "invalid " + k)
     check(
@@ -315,13 +321,15 @@ def policy(custom):
     check(type(custom) is dict and set(custom) <= set(DEFAULTS), "setting")
     p = {**DEFAULTS, **custom}
     for k, v in p.items():
+        if k in ("debit", "daily") and v is None:
+            continue
         check(number(v, 0, 300000), "bad limit")
     check(
         p["score"] >= 60
         and p["score"] <= 100
         and p["contracts"] in (1, 2)
-        and p["debit"] <= 3000
-        and p["daily"] <= 1000
+        and (p["debit"] is None or p["debit"] <= 3000)
+        and (p["daily"] is None or p["daily"] <= 1000)
         and p["liquidity"] >= 1
         and p["fee"] >= 0.65
         and p["ttl"] <= 300000
@@ -335,6 +343,8 @@ def stricter(*rules):
     result = {}
     for rule in rules:
         for k, v in rule.items():
+            if k in ("debit", "daily") and v is None:
+                continue
             f = (
                 max
                 if k in ("score", "liquidity", "rr", "extra", "fee", "delay")

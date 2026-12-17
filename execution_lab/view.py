@@ -29,6 +29,8 @@ def daily_card(j, date):
         with st.expander("Execution research · " + date):
             row = rows[0]["body"]
             st.write(row["recommendation"])
+            if row.get("tape"):
+                grid([dict(symbol=k, **v) for k, v in row["tape"].items()])
             grid([x for x in row["scenarios"] if x["strategy"] == "All"])
             st.caption(
                 "Slippage in dollars per share per side. No inferred option fills."
@@ -60,6 +62,7 @@ def render(j, operator="", local=False):
                     trades=v[6],
                 )
                 for k, v in RULES.items()
+                if k != "Paper"
             ]
         )
         st.info(
@@ -72,6 +75,43 @@ def render(j, operator="", local=False):
         )
         return
     if section == "Execution costs":
+        try:
+            with j.connection() as db:
+                health = json.loads(
+                    db.execute(
+                        "SELECT body FROM qd_paper_tape_health WHERE id=1"
+                    ).fetchone()[0]
+                )
+        except Exception:
+            health = None
+        if health:
+            with st.expander("Option bid and ask recorder"):
+                from terminal_data import eastern_timestamp, time_or_none
+
+                stale = time.time() - time_or_none(health["at"]).timestamp() > 90
+                st.caption(
+                    ("Heartbeat overdue" if stale else health["status"])
+                    + " · "
+                    + eastern_timestamp(health["at"])
+                )
+                grid(
+                    [
+                        {
+                            "Ticker": s,
+                            "Authorized": s in health["permitted"],
+                            "Updates this session since restart": health[
+                                "observations"
+                            ].get(s, 0),
+                            "Last receipt ET": eastern_timestamp(
+                                health["last"].get(s), missing="—"
+                            ),
+                        }
+                        for s in ("SPX", "SPY", "QQQ")
+                    ]
+                )
+                st.caption(
+                    f"Sampled quotes · {health['errors']} read or write errors · {health['dropped']} dropped since restart"
+                )
         try:
             history = fetch(j, "execution_v1", limit=60)
             prior = fetch(j, "paper", limit=60)

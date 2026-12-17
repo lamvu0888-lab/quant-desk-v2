@@ -167,6 +167,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         return watchlist is not None and watchlist.allows(symbol, feature)
 
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
+    tape = None
     futures_stream = None
     if (not once and getattr(getattr(schwab,"client",None),"supports_futures_proxy",False) is True
             and config("QD_SCHWAB_FUTURES_STREAM","true").lower() in ("1","true","yes")):
@@ -206,6 +207,13 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                           "tradytics": "Tradytics"}.get(config("MONITOR_PRICE_SOURCE", "Auto").strip().lower(), "Auto")
             scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="paper-abc-schedule")
             print("Paper session review and permission-gated KLI paper scanning enabled.", flush=True)
+        if scan_pool and config("QD_PAPER_TAPE", "true").lower() not in ("0", "off", "false"):
+            from paper_tape import PaperTape
+            tape = PaperTape(journal, watchlist, schwab, webull, entry_ready)
+            worker.tape = tape
+            watchlist.paper_tape = tape
+            tape.start()
+            print("Paper quote recorder started (regular hours, watchlist gated).", flush=True)
         if not once and scheduler_requested:
             if not advisor or not journal.dsn:
                 print("Paper A/B/C scheduler requires an enabled advisor and shared PostgreSQL journal.", flush=True)
@@ -346,6 +354,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 return
             _wait_for_poll(stopping, entry_ready, retry_entry, next_warm)
     finally:
+        if tape:
+            tape.close()
         if futures_stream:
             futures_stream.close()
         if lab_pool:

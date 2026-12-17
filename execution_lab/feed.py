@@ -124,7 +124,7 @@ def ticket(
         stop=x - side * width,
         target=x + side * width * 2,
         rationale="Synthetic scenario",
-        risk_budget=3000,
+        risk_budget=None,
         permissions=["MOCK_LONG"],
         exit={"hold_ms": 900000},
     )
