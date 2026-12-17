@@ -237,7 +237,7 @@ def test_worker_and_paper_journal_route(tmp_path, monkeypatch, side, ranked):
         pinned = recorded[0]["plan"]["contract_recommendation"]["selected"]
         assert p["option_quote"]["contract"] == pinned["contract"]
         assert pinned["label"] in message and pinned["expiry"] != expiry
-        assert p["contract_recommendation"]["daily_capacity_verified"] and "daily loss capacity at scan" in message
+        assert p["contract_recommendation"]["daily_capacity_verified"] and "30% premium stop" in message
 
 
 def schwab_workspace():

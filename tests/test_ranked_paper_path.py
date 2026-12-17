@@ -55,7 +55,7 @@ def test_only_ranked_occ_series_fills_at_current_ask_and_stays_pinned(monkeypatc
     monkeypatch.setattr(paper_engine,"snapshot_quotes",fresh)
     attempt_entry(order,desk(now),None,False,lambda:now,remaining_risk=100)
     assert checked == [[CODE]]
-    assert order["contract"]==CODE and order["qty"]==1 and order["expiry"]=="2026-11-16"
+    assert order["contract"]==CODE and order["qty"]==2 and order["expiry"]=="2026-11-16"
     assert order["entry_ask"] == 2.4 and order["state"]=="OPEN"
     monkeypatch.setattr(paper_engine,"read_price",lambda ctx:{"bars_usable":False,"candles":[]})
     ctx=desk(now+timedelta(seconds=3))
@@ -90,7 +90,10 @@ def test_post_alert_quote_and_daily_capacity_required(monkeypatch,fault):
     monkeypatch.setattr(paper_engine,"snapshot_quotes",lambda *a:quotes)
     order=trade()
     attempt_entry(order,desk(now),None,False,lambda:now,remaining_risk=0. if fault=="no remaining risk" else 400.)
-    assert order["state"]=="PENDING" and not order.get("contract")
+    if fault=="no remaining risk":
+        assert order["state"]=="OPEN" and order["contract"]==CODE
+    else:
+        assert order["state"]=="PENDING" and not order.get("contract")
 
 
 def test_selected_quote_shared_across_ui_delivery_and_ledger_snapshot(monkeypatch):
@@ -187,7 +190,7 @@ for trade in pinned_positions(ctx):
 
 
 def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path):
-    from paper_engine import BASELINE, DAILY_STOP, EARLY, SHADOW, PaperLedger, dump, ranking_capacity
+    from paper_engine import BASELINE, EARLY, SHADOW, PaperLedger, dump, ranking_capacity
     from research_journal import Journal
 
     journal = Journal(tmp_path / "positions.db", dsn="")
@@ -202,21 +205,19 @@ def test_read_only_rank_capacity_matches_closed_and_open_book_exposure(tmp_path)
     with journal.connection() as db:
         book.set_meta(db, "heartbeat", START.isoformat())
         save(db, {"id":"base-closed","track":BASELINE,"state":"CLOSED","fills":[{"at":START.isoformat(),"pnl":-80.}]})
-        save(db, {"id":"shadow-closed","track":SHADOW,"state":"CLOSED","fills":[{"at":START.isoformat(),"pnl":DAILY_STOP}]})
+        save(db, {"id":"shadow-closed","track":SHADOW,"state":"CLOSED","fills":[{"at":START.isoformat(),"pnl":-50000.}]})
         save(db, {"id":"early-closed","track":EARLY,"state":"CLOSED","fills":[{"at":START.isoformat(),"pnl":-100.}]})
         save(db, {"id":"base-open","track":BASELINE,"state":"OPEN","fills":[],"entry_ask":5.,
                   "remaining":1,"mark_at":START.isoformat(),"mark_bid":4.75,"plan":{}})
-    # A legacy open trade without a stressed valuation reserves the remaining debit.
-    expected = 5000 - 80 - 26.30 - 476.30
-    assert ranking_capacity(journal, START, BASELINE)[0] == pytest.approx(expected - 100)
-    assert ranking_capacity(journal, START, SHADOW)[0] == 0.
-    assert ranking_capacity(journal, START, EARLY)[0] == pytest.approx(expected - 100)
+    assert ranking_capacity(journal, START, BASELINE) == (None, "", (None, 1))
+    assert ranking_capacity(journal, START, SHADOW) == (None, "", (None, 2))
+    assert ranking_capacity(journal, START, EARLY) == (None, "", (None, 1))
     assert ranking_capacity(journal, START + timedelta(seconds=31), BASELINE)[0] is None
     assert ranking_capacity(journal, START + timedelta(seconds=61), BASELINE)[0] is None
     with journal.connection() as db:
         book.set_meta(db, "loss_stop", str(START.date()))
-    assert ranking_capacity(journal, START, BASELINE) == (0., "Daily paper loss stop", (0., 0))
-    assert ranking_capacity(journal, START, EARLY) == (0., "Daily paper loss stop", (0., 0))
+    assert ranking_capacity(journal, START, BASELINE) == (None, "", (None, 1))
+    assert ranking_capacity(journal, START, EARLY) == (None, "", (None, 1))
 
 
 def test_capacity_propagates_to_sizing_and_withholds_unverified_alerts(monkeypatch):
@@ -239,7 +240,7 @@ def test_capacity_propagates_to_sizing_and_withholds_unverified_alerts(monkeypat
     assert received == expected
     actual, zero, unknown = [p["contract_recommendation"] for p in decisions]
     assert decisions[0]["status"] == PLAN["status"] and actual["selected"]["quantity"] == 1
-    assert actual["daily_capacity_verified"] and actual["daily_capacity"] == 100.
+    assert actual["daily_capacity_verified"] and actual["daily_capacity"] is None
     assert zero["selected"] is None and zero["status"] == "unavailable" and decisions[1]["status"] == "GET READY"
     assert unknown["selected"] and unknown["status"] == "developing" and decisions[2]["status"] == "GET READY"
     assert unknown["daily_capacity_verified"] is False and "provisional" in unknown["reason"]
@@ -255,8 +256,8 @@ def test_alternate_rechecks_contract_time_depth_and_stressed_risk(monkeypatch, a
     checked = []
 
     def primary(_webull, codes, _clock):
-        # A wider executable spread raises the modeled stop loss above $75.01.
-        return snap(now, bid=2.22)
+        # A wide primary spread must still route to the alternate.
+        return snap(now, bid=1.62)
 
     class Alternate:
         def get(self, endpoint, *, symbol):

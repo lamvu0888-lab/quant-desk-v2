@@ -291,12 +291,10 @@ def scenario_panel(ctx, plan=None, read=None, *, live=False):
                              "scenarios":answer}))
 
 
-def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted, *, scoped=False):
+def paper_comparison(trades, table, read_reviews, realized, today, *, scoped=False):
     days = sorted({t["session"] for t in trades} | {str(today)}, reverse=True)
     day = st.selectbox("Comparison session (ET)", days)
     day_rows = [t for t in trades if t["session"] == day]
-    if shadow_halted and day == str(today):
-        st.warning("ABC paper book reached its daily loss stop.")
     summary = []
     for label in (BASELINE, SHADOW):
         cohort = [t for t in day_rows if t.get("track", BASELINE) == label]
@@ -307,7 +305,7 @@ def paper_comparison(trades, table, read_reviews, realized, today, shadow_halted
                         "Net closed P/L ($)": round(sum(map(realized, closed)), 2) if closed else None,
                         "Win rate (%)": round(100 * sum(realized(t) > 0 for t in closed) / len(closed), 1) if closed else None})
     st.dataframe(summary, hide_index=True, width="stretch")
-    st.caption("Each book has its own daily loss stop. Counts and net closed P/L use the entry session.")
+    st.caption("Counts and net closed P/L use the entry session.")
     if day_rows:
         st.write("Entry timing, fills and skips")
         table(list(reversed(day_rows)), compare=True)

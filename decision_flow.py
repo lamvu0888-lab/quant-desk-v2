@@ -460,13 +460,14 @@ def finalize_contract(ctx, plan, read, *, mode=None, track=None):
         mode = "paper_atm"
     ranking = recommend(ctx, plan, read, mode=mode, remaining_loss=capacity, buying_power=buying_power,
                         **({"trace": trace} if trace is not None else {}))
-    ranking.update(daily_capacity_verified=capacity is not None, daily_capacity=capacity,
+    verified = not issue and buying_power is not None and capacity != 0
+    ranking.update(daily_capacity_verified=verified, daily_capacity=None,
                    capacity_track=track, capacity_issue=issue, capacity_checked_at=capacity_checked.isoformat())
     if capacity == 0 and ranking.get("status") in ("qualified", "developing"):
         ranking.update(status="unavailable", selected=None, reason=issue)
-    elif ranking.get("status") == "qualified" and capacity is None:
+    elif ranking.get("status") == "qualified" and not verified:
         ranking.update(status="developing", reason=f"{issue}. Position size is provisional.")
-    elif capacity == 0 and issue and ranking.get("reason") == "No verified remaining daily paper loss capacity.":
+    elif capacity == 0 and issue:
         ranking["reason"] = issue
     if trace is not None:
         trace.finish(ranking)

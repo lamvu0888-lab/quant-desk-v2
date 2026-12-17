@@ -49,7 +49,7 @@ def new_fill_quantity(row, quote, remaining_risk, budget, fee):
     per_stop = positive(row.get("risk_per_contract"))
     if not per_stop:
         return 0
-    qty = min(amount, floor(budget / (ask * row.get("multiplier",100) + fee)), floor(max(0., remaining_risk) / per_stop))
+    qty = amount
     visible = quote.get("ask_size")
     return min(qty, floor(visible) if visible is not None else 1)
 

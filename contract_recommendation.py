@@ -14,7 +14,8 @@ from contract_calibration import calibrate_quote
 from data_utils import DataError
 from market_session import ET, rth_bounds
 from option_quotes import EXECUTION_QUOTE_SECONDS as QUOTE_SECONDS, quote_status, spread_fraction
-from structural_risk import BUDGETS, MULTIPLE_SIZE_LIMITS, PRICE_REASONS, SIZE_REASONS, paper_budget
+from structural_risk import PRICE_REASONS, SIZE_REASONS
+from paper_limits import FEE, stop_bid as premium_stop_bid
 from terminal_data import first_listed_dte, listed_dtes, numeric, positive, time_or_none, valid_date
 from trade_probability import fitting_sample, simulate_paths
 from v3_options import YEAR, contract_spec, greeks, value
@@ -78,7 +79,7 @@ def _terminal_market(paths, spot, side, target, stop):
     return first+1, end_spot, float(reached.mean())
 
 
-def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, emergency_per_contract):
+def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, premium_stop):
     """Price common 1-minute paths on a compact spot/time grid; every contract sees the same paths."""
     paths, stop_idx, end_spot, years, spot, target, stop = args
     closes = paths["close"]
@@ -108,7 +109,7 @@ def _path_marks(spec, args, iv, rate, dividend, half_spread, ask, fee, emergency
         bid = np.maximum(0., np.interp(obs, anchors, curve)-half_spread)
         net = (bid-ask)*spec.multiplier-2*fee
         mae = np.where(active, np.minimum(mae,net), mae)
-        exit_now = active & (structural | (net <= -emergency_per_contract))
+        exit_now = active & (structural | (bid <= premium_stop))
         out[exit_now] = net[exit_now]
         exit_spot[exit_now] = obs[exit_now]
         exit_minute[exit_now] = minute
@@ -132,7 +133,7 @@ def _suitability(delta, plan, hold):
 
 def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     spot, target, stop, hold = (base[key] for key in ("spot","target","stop","hold"))
-    fee, rate, dividend, budget, remaining_loss = settings
+    fee, rate, dividend = settings[:3]
     bid, ask = row["bid"], row["ask"]
     iv = calibration.iv
     half = (ask-bid)/2
@@ -148,21 +149,12 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
     target2_bid = max(0., float(value(spec, plan.get("tp2") or target, remaining, iv, rate, dividend)) - half)
     size = numeric(row.get("ask_size"))
     size_cap = 1 if size is None else max(0,floor(size))
-    # All books reserve account capacity. The single-contract strategies
-    # keep their structural stops without the extra per-position dollar cap.
-    standalone = base.get("strategy_only")
-    trade_budget = None if standalone else paper_budget()
-    quantity_caps = dict(ask_size=size_cap, debit_budget=floor(budget/debit),
-                         remaining_daily_risk=floor(remaining_loss/benchmark_loss))
-    cap = min(1 if standalone else 2, base["available_contracts"], *quantity_caps.values())
-    if trade_budget is not None:
-        quantity_caps["per_trade_risk"] = floor(trade_budget/benchmark_loss)
-    qty = min(cap, *quantity_caps.values())
+    qty = min(1 if base.get("strategy_only") else 2, base["available_contracts"], size_cap)
     if qty < 1:
-        blocked = [key for key, limit in quantity_caps.items() if limit < 1]
-        reason = SIZE_REASONS[blocked[0]] if len(blocked) == 1 else MULTIPLE_SIZE_LIMITS
-        limits = dict(ask_size=size, debit_budget=budget, remaining_daily_risk=remaining_loss,
-                      per_trade_risk=trade_budget)
+        blocked = ["ask_size"]
+        reason = SIZE_REASONS["ask_size"]
+        quantity_caps = dict(ask_size=size_cap)
+        limits = dict(ask_size=size)
         rejection = dict(blocked_by=blocked, quantity_caps=quantity_caps, limits=limits,
                          debit_per_contract=debit, modeled_risk_per_contract=benchmark_loss)
         return dict(eligible=False, quantity=0, reason=reason, risk_per_contract=benchmark_loss,
@@ -183,7 +175,7 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
                     target2_premium=target2_bid, stop_premium=float(stop_bid), stressed_stop_premium=stressed_stop)
     paths, end_idx, end_spot, p_target = shared
     net, mae, exit_spot, exit_minute = _path_marks(spec, (paths,end_idx,end_spot,years,spot,target,stop),
-                           iv,rate,dividend,half,ask,fee,trade_budget/qty)
+                           iv,rate,dividend,half,ask,fee,premium_stop_bid(ask))
     avg = float(np.mean(net))
     # Monte Carlo numerical precision only. It excludes uncertainty in historical fit, execution and IV.
     mc_se = float(np.std(net, ddof=1) / np.sqrt(len(net)))
@@ -232,7 +224,7 @@ def _estimate(spec, row, base, shared, ctx, plan, settings, calibration):
                 target_premium=float(target_bid), target2_premium=float(target2_bid), stop_premium=float(stop_bid),
                 stressed_stop_premium=stressed_stop, risk_per_contract=benchmark_loss,
                 target2_net=round(((target2_bid-ask)*spec.multiplier-2*fee)*qty,2),
-                paper_sizes={str(b):min(cap,floor(b/benchmark_loss)) for b in BUDGETS},
+                premium_stop_bid=premium_stop_bid(ask),
                 target_net=round(target_net*qty,2), stop_net=round(stop_net*qty,2),
                 expected_per_contract=round(avg,4),expected_net=round(avg*qty,4), expected_return=avg/debit,
                 fee_per_side=fee, rate=rate, dividend=dividend, model_fair=float(value(spec,spot,years,iv,rate,dividend)),
@@ -376,16 +368,15 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
     An unavailable result never chooses a substitute. The paper worker must
     independently verify its account state and actual post-alert ask/size.
     """
-    from paper_engine import DAILY_STOP, FEE, MAX_DEBIT
     from settings import Settings
-    debit, slots = buying_power if buying_power is not None else (MAX_DEBIT, 2)
-    debit_limit = min(MAX_DEBIT, debit)
+    slots = buying_power[1] if buying_power is not None else 2
+    verified = buying_power is not None or remaining_loss is not None
     started = time.monotonic()
     mode = mode or configured_mode()
     result = dict(version=VERSION,origin=ctx.now.isoformat(),expires_at=ctx.now.isoformat(),symbol=ctx.ticker,
                   status="unavailable",reason="",simulated=bool(ctx.preview),mode=mode,selected=None,
-                  alternatives=[],candidates=[],diagnostics={}, daily_capacity_verified=remaining_loss is not None,
-                  available_debit=debit_limit, available_contracts=min(slots, 2))
+                  alternatives=[],candidates=[],diagnostics={}, daily_capacity_verified=verified,
+                  available_debit=None, available_contracts=min(slots, 2))
     if not ctx.preview and (display_plan(plan) or simulated_context(ctx,read)):
         result["simulated"] = True
         return _unavailable(result,"Synthetic decision context excluded.")
@@ -420,13 +411,8 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
                   arrival=arrival.isoformat(),setup=plan.get("setup"),regime=plan.get("regime"),candidates=[])
     if near_money:
         result["strategy_only"] = True
-    if remaining_loss is None:
-        capacity = abs(DAILY_STOP)
-    else:
-        capacity = numeric(remaining_loss)
-        if capacity is None or capacity<=0:
-            return _unavailable(result,"No verified remaining daily paper loss capacity.")
-        capacity = min(abs(DAILY_STOP),capacity)
+    if slots <= 0:
+        return _unavailable(result,"Open positions consume the two-contract limit")
     listing = contract_expirations(ctx)
     dtes = _dtes(listing,ctx)
     if not dtes:
@@ -464,7 +450,7 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
         and {"paper", "monitor"}.issubset(getattr(ctx, "monitor_features", ()) or ())
     )
     watch_rank = near_money and plan.get("status") == "GET READY"
-    compare_rejected_quotes = standalone_paper and (status == "qualified" or watch_rank) and remaining_loss is not None
+    compare_rejected_quotes = standalone_paper and (status == "qualified" or watch_rank) and verified
     quote_lifetime = timedelta(seconds=min(ctx.option_max_age, QUOTE_SECONDS))
     if trace is not None:
         trace.result["option_lifetime_seconds"] = quote_lifetime.total_seconds()
@@ -564,22 +550,22 @@ def recommend(ctx, plan, read, mode=None, *, remaining_loss=None, buying_power=N
                     continue
                 width = spread_fraction(raw)
                 debit = item["ask"] * spec.multiplier + FEE
-                wide, over_budget = width > MAX_RELATIVE_SPREAD, debit > debit_limit
-                if wide or over_budget:
-                    item["reason"] = "Spread or single-contract debit exceeds the paper limit."
+                wide = width > MAX_RELATIVE_SPREAD
+                if wide:
+                    item["reason"] = "Spread exceeds the paper limit."
                     if standalone_paper:
-                        item.update(reason=PRICE_REASONS[wide, over_budget], fee_per_side=FEE,
+                        item.update(reason=PRICE_REASONS[True, False], fee_per_side=FEE,
                                     price_check=dict(spread=width, spread_limit=MAX_RELATIVE_SPREAD,
-                                                     debit_per_contract=debit, debit_budget=debit_limit))
+                                                     debit_per_contract=debit, debit_budget=None))
                     continue
                 try:
                     calibrated=calibrate_quote(spec,raw,spot,at,ctx.now,carry,div,max_quote_age=QUOTE_SECONDS)
                     if not calibrated.iv or not calibrated.midpoint_iv:
                         item["reason"]="No valid midpoint IV from synchronized option and underlying observations."
                         continue
-                    estimate = _estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div,debit_limit,capacity),calibrated)
+                    estimate = _estimate(spec,item,result,shared,ctx,plan,(FEE,carry,div),calibrated)
                     if "size_rejection" in estimate and not standalone_paper:
-                        item["reason"] = "Ask size, buying budget or remaining modeled loss capacity cannot cover one contract."
+                        item["reason"] = "Ask size cannot cover one contract."
                         continue
                     item.update(estimate)
                     if "size_rejection" in estimate:

@@ -71,10 +71,10 @@ def discord_text(signal):
                 f"Modeled target/stop premium {amount(chosen['target_premium'])}/{amount(chosen['stop_premium'])} · "
                 f"{recommendation['hold']}m · {chosen['quantity']} paper contract(s), debit up to ${chosen['cost']:,.2f}"
             )
-            if recommendation.get("daily_capacity") is not None:
-                confirmation += f" · modeled daily loss capacity at scan ${recommendation['daily_capacity']:,.2f}"
-            elif recommendation.get("daily_capacity_verified") is False:
+            if recommendation.get("daily_capacity_verified") is False:
                 confirmation += " · paper buying size unverified"
+            else:
+                confirmation += " · invalidation or 30% premium stop"
         if structure := f("structural_risk"):
             confirmation += f"\n{structure['reason']} · ATR buffer {amount(structure['buffer'])}"
             if chosen and chosen.get("modeled_loss") is not None:

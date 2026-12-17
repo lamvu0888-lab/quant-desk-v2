@@ -98,9 +98,9 @@ def test_capacity_uses_independent_ledger_clock_but_rejects_genuine_stale_heartb
     book.start(NOW)
     with journal.connection() as db:
         book.set_meta(db, "heartbeat", stamp(NOW + timedelta(seconds=3)))
-    assert ranking_capacity(journal, NOW, BASELINE)[0] is None
-    assert ranking_capacity(journal, lambda: NOW + timedelta(seconds=4), BASELINE)[0] > 0
-    assert ranking_capacity(journal, lambda: NOW + timedelta(minutes=3), BASELINE)[0] is None
+    assert ranking_capacity(journal, NOW, BASELINE)[1] == "Waiting for a current paper worker heartbeat"
+    assert ranking_capacity(journal, lambda: NOW + timedelta(seconds=4), BASELINE) == (None, "", (None, 2))
+    assert ranking_capacity(journal, lambda: NOW + timedelta(minutes=3), BASELINE)[1] == "Waiting for a current paper worker heartbeat"
 
 
 def test_footprint_status_verifies_independent_contract_receipt_and_denial():

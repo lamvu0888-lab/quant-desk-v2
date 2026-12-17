@@ -7,7 +7,7 @@ from entry_score import MIN_ENTRY_SCORE
 from market_session import rth_bounds
 from movement_detector import ENTRY_COOLDOWN
 from option_quotes import EXECUTION_QUOTE_SECONDS, spread_fraction
-from structural_risk import buffered, paper_budget
+from structural_risk import buffered
 from terminal_data import numeric, positive, time_or_none
 from v3_provenance import display_only, display_plan, simulated_context
 
@@ -35,7 +35,6 @@ def valid_chart_intent(symbol, track, payload, origin):
     """Check frozen evidence, actual ranked book and costs before ledger admission."""
     from contract_recommendation import MAX_RELATIVE_SPREAD
     from paper_engine import valid_plan
-    from paper_limits import DAILY_STOP, FEE, MAX_DEBIT
     from ranked_position import approved_series
     from target_room_ai import FLOOR
     try:
@@ -74,7 +73,7 @@ def valid_chart_intent(symbol, track, payload, origin):
                 or numeric(row["delay_minutes"]) != 0 or not positive(row["expected_net"])
                 or numeric(row["risk_reward"]) < FLOOR or spread_fraction(row) > MAX_RELATIVE_SPREAD
                 or not all(size and size.is_integer() for size in map(positive,(row["bid_size"],row["ask_size"])))
-                or not positive(row["risk_per_contract"]) or not positive(rec["daily_capacity"])):
+                or not positive(row["risk_per_contract"])):
             return False
         for price in (plan["entry"],plan["price"]):
             if (side*(price-plan["trigger"]) <= 0
@@ -82,9 +81,7 @@ def valid_chart_intent(symbol, track, payload, origin):
                 return False
         spec, issue = approved_series(dict(plan=plan, symbol=symbol, origin=origin), at)
         qty = row["quantity"]
-        return bool(not issue and type(qty) is int and 1 <= qty <= min(2,row["ask_size"])
-                    and (row["ask"]*spec.multiplier+FEE)*qty <= MAX_DEBIT
-                    and qty*row["risk_per_contract"] <= min(paper_budget(),abs(DAILY_STOP),rec["daily_capacity"]))
+        return bool(not issue and type(qty) is int and 1 <= qty <= min(2,row["ask_size"]))
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError):
         return False
 
@@ -171,7 +168,7 @@ def _observe(journal, ctx, read, payload, clock, still_allowed):
         return finish("setup rejected","Breakout price, score, structural risk or target room unavailable")
     if not still_allowed() or not fresh(clock()):
         return finish("data not ready","Chart Match observation expired")
-    # Use the ordinary dollar-risk ranker. The ATM ranker uses a different per-trade sizing rule.
+    # Use the risk-adjusted ranker. The ATM ranker selects a single contract.
     worker.paper_atm_selection = False
     # Use the same verified history as the chart, even during the first 120 minutes.
     # prepare() has already deduplicated sessions, symbols and completed minutes.
@@ -191,7 +188,7 @@ def _observe(journal, ctx, read, payload, clock, still_allowed):
         if not still_allowed() or not strategy.entries_enabled():
             return finish("not scanned","Chart Match paper permission expired")
         if not fresh(now) or not valid_chart_intent(ctx.ticker,NAME,intent,now):
-            return finish("option ranking rejected","Chart Match quote, capacity, size or debit check failed")
+            return finish("option ranking rejected","Chart Match quote, eligibility or size check failed")
         if (not journal._claim_entry_window(db,ctx.ticker,KIND,now,ENTRY_COOLDOWN)
                 or not journal._insert(db,ident,ctx.ticker,KIND,str(ctx.session),now,intent)):
             return finish("setup rejected","Duplicate breakout or setup cooldown")

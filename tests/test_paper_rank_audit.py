@@ -259,7 +259,7 @@ def test_premium_hold_records_developing_contract_without_reserving(tmp_path, mo
     assert event["payload"]["rank_attempt_id"] == record["id"]
     trace = record["payload"]["attempts"][BASELINE]
     assert trace["entry_status"] == "GET READY" and trace["status"] == "developing"
-    assert trace["capacity_verified"] and trace["capacity"] == 5000.
+    assert trace["capacity_verified"] and trace["capacity"] is None
     book, = trace["evaluated"]
     assert book["eligible"] and book["quantity"] == 1 and book["risk_per_contract"] > .5
 
@@ -278,12 +278,12 @@ def test_multiple_zero_caps_are_preserved_on_the_same_book(inputs, monkeypatch):
     result = ranking.recommend(ctx, PLAN, {}, remaining_loss=.5)
     assert result["selected"] is None
     size_rejects = [row for row in result["candidates"] if row.get("size_rejection")]
-    assert size_rejects and all(row["reason"] == ranking.MULTIPLE_SIZE_LIMITS for row in size_rejects)
-    assert len(size_rejects) == result["diagnostics"]["rejected"][ranking.MULTIPLE_SIZE_LIMITS]
+    assert size_rejects and all(row["reason"] == ranking.SIZE_REASONS["ask_size"] for row in size_rejects)
+    assert len(size_rejects) == result["diagnostics"]["rejected"][ranking.SIZE_REASONS["ask_size"]]
     for row in size_rejects:
         rejection = row["size_rejection"]
-        assert rejection["blocked_by"] == ["ask_size", "remaining_daily_risk", "per_trade_risk"]
-        assert rejection["quantity_caps"]["debit_budget"] >= 1
+        assert rejection["blocked_by"] == ["ask_size"]
+        assert rejection["quantity_caps"] == {"ask_size": 0}
 
 
 def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, monkeypatch):
@@ -300,14 +300,15 @@ def test_price_prescreen_distinguishes_spread_and_debit_before_modeling(inputs, 
     monkeypatch.setattr(ranking, "contract_chain", expensive_or_wide)
     result = ranking.recommend(ctx, PLAN, {}, remaining_loss=1000)
     assert result["selected"] is None
-    assert set(result["diagnostics"]["rejected"]) == {
-        "Quoted spread exceeds the paper ranking limit.", "Single-contract debit exceeds the paper buying budget.",
-        "Both quoted spread and single-contract debit exceed the paper limits."}
-    assert all("risk_per_contract" not in row for row in result["candidates"])
+    assert "Quoted spread exceeds the paper ranking limit." in result["diagnostics"]["rejected"]
+    assert all("budget" not in reason for reason in result["diagnostics"]["rejected"])
     for row in result["candidates"]:
+        if row["ask"] == 100.:
+            assert "price_check" not in row
+            continue
         checked = row["price_check"]
         assert checked["debit_per_contract"] == pytest.approx(row["ask"] * 100 + .65)
-        assert checked["spread_limit"] == .20 and checked["debit_budget"] == 10_000
+        assert checked["spread_limit"] == .20 and checked["debit_budget"] is None
 
 
 @pytest.mark.parametrize("track,key", [(BASELINE, "original"), (KLI, "kli"), (EARLY, "early")])

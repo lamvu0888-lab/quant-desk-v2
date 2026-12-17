@@ -17,13 +17,13 @@ Open a symbol in the header, choose a favorite, or select a scanner or stock mon
 
 Under **Feed controls**, open **Discord ticker monitoring**. Enter the watchlist and the permitted symbols for market monitoring, Discord, AI, paper trading, historical collection and machine learning. Market monitoring is the master switch for a background symbol. Historical collection supplies training data. Enter a symbol in its individual permission fields and save to enable those jobs. The existing watchlist capacity is 12 background symbols. On-demand analysis has no 12-symbol universe restriction.
 
-Existing shared watchlists retain their settings. Without a configured list the default is SPY, SPX and QQQ. The account simulator checks pending paper fills serially under the existing worker lock. Standard and Early entries share remaining daily capacity and open contract/debit capacity across symbols. Closing contracts releases their open debit reservation. A fresh mark is required on existing open positions before a ranked entry. Independent research comparison books keep separate balances. Existing open positions continue to receive exit management after a symbol is removed from new entries.
+Existing shared watchlists retain their settings. Without a configured list the default is SPY, SPX and QQQ. The account simulator checks pending paper fills serially under the existing worker lock. Standard, Early and KLI share two simultaneous contract slots. A fresh mark is required on existing open positions before a ranked entry. Independent research comparison books keep separate balances. Existing open positions continue to receive exit management after a symbol is removed from new entries.
 
 Open **Paper Trading** in Quant Desk to see the selected ticker’s positions, fills, comparisons and learning reports. The separately hosted Paper Trading app retains its account view. Selecting a symbol in either the cloud watchlist or the personal favorites list opens its workspace. Only saving worker permissions changes the background jobs.
 
 The end-of-day report evaluates both directions for each pair of tickers enabled for historical collection. A pair needs overlapping, time-aligned observations before its lead/lag estimate can be interpreted.
 
-The minimum evidence score is 60. The active paper book caps open debit at $10,000, open quantity at two contracts and daily loss at $5,000. Its structural and emergency exits use the existing adaptive-exit policy. Gaps and thin markets can produce losses beyond a modeled exit. Per-symbol research uses chronological samples. Additional tickers require recorded data before their thresholds or models can be validated.
+The minimum evidence score is 60. The paper simulator uses setup invalidation and a 30% premium stop. Gaps and thin markets can produce losses beyond a modeled exit. Per-symbol research uses chronological samples. Additional tickers require recorded data before their thresholds or models can be validated.
 
 ## Verification
 

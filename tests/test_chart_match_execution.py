@@ -128,8 +128,8 @@ def test_confirm_rank_buy_and_sell_even_if_later_paused(tmp_path,monkeypatch,sym
     assert row["plan"]["direction"]==side
     assert row["contract"][-9]==("C" if side>0 else "P")
     assert row["entry_ask"] == row["plan"]["contract_recommendation"]["selected"]["ask"]
-    assert row["plan"]["score"]>=60 and 1<=row["qty"]<=2 and 0<row["cost"]<=engine.MAX_DEBIT
-    assert 0<row["estimated_risk"]<=row["risk_limit"]<=abs(engine.DAILY_STOP)
+    assert row["plan"]["score"]>=60 and 1<=row["qty"]<=2 and 0<row["cost"]
+    assert 0<row["estimated_risk"] and row["premium_stop_bid"] == engine.stop_bid(row["entry_ask"])
     assert row["plan"]["chart_match"]["status"]=="CONFIRMED"
     assert worker_status(journal,symbol,worker.get_now())["families"]["chart_match"]["phase"]=="filled"
     monkeypatch.setenv("QD_CHART_MATCH_PAPER_ENTRIES","false")
@@ -146,7 +146,9 @@ def test_confirm_rank_buy_and_sell_even_if_later_paused(tmp_path,monkeypatch,sym
 @pytest.mark.parametrize("fault",["wide_quote","unsized","stale_fill","paused","history","halt","stale_watchlist","stale_cash","cost"])
 def test_invalid_evidence_cannot_fill(tmp_path,monkeypatch,fault):
     rows, _, journal, _, _ = run(tmp_path,monkeypatch,fault=fault)
-    if fault in ("wide_quote","unsized","stale_fill"):
+    if fault == "halt":
+        assert rows and rows[0]["state"] == "OPEN"
+    elif fault in ("wide_quote","unsized","stale_fill"):
         assert len(rows)==1 and rows[0]["state"]=="SKIPPED"
     else:
         assert not rows and not journal.records("SPY","chart_match_entry")
@@ -158,8 +160,8 @@ def test_invalid_evidence_cannot_fill(tmp_path,monkeypatch,fault):
 
 def test_separate_debit_and_contract_limits():
     risk = engine.SessionRisk()
-    assert risk.buying_power(strategy.NAME)==(10_000,2)
+    assert risk.buying_power(strategy.NAME)==(None,2)
     risk.debit[strategy.NAME]=2500
     risk.contracts[strategy.NAME]=1
-    assert risk.buying_power(strategy.NAME)==(7500,1)
-    assert risk.buying_power(engine.BASELINE)==(engine.MAX_DEBIT,2)
+    assert risk.buying_power(strategy.NAME)==(None,1)
+    assert risk.buying_power(engine.BASELINE)==(None,2)

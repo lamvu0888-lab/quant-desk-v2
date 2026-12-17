@@ -110,8 +110,8 @@ def test_standalone_published_plan_reranks_fills_and_exits_locally(market):
     rec = plan["contract_recommendation"]
     assert plan["standalone_abc"] and plan["paper_producer"] == "standalone"
     assert rec["capacity_track"] == pe.SHADOW and rec["mode"] == "risk_adjusted"
-    assert rec["daily_capacity_verified"] and rec["daily_capacity"] == 5000
-    assert rec["available_debit"] == 10000 and rec["available_contracts"] == 2
+    assert rec["daily_capacity_verified"] and rec["daily_capacity"] is None
+    assert rec["available_debit"] is None and rec["available_contracts"] == 2
     assert rec["selected"]["contract"] == plan["option_quote"]["contract"]
     assert m.plan["option_quote"]["status"] == "Stale quote"  # unmodified baseline
     audit, = m.journal.records("SPY", "paper_rank_attempt")
@@ -128,8 +128,8 @@ def test_standalone_published_plan_reranks_fills_and_exits_locally(market):
     trade, = m.rows()
     assert trade["state"] == "OPEN" and trade["track"] == pe.SHADOW
     assert trade["entry_audit"] and trade["qty"] == 2 and trade["contract"] == rec["selected"]["contract"]
-    assert trade["estimated_risk"] <= 200
-    assert pe.ranking_capacity(m.journal, m.now, pe.BASELINE)[2] == (10000,2)
+    assert trade["premium_stop_bid"] == pe.stop_bid(trade["entry_ask"])
+    assert pe.ranking_capacity(m.journal, m.now, pe.BASELINE)[2] == (None,2)
     assert pe.ranking_capacity(m.journal, m.now, pe.SHADOW)[2][1] == 0
     assert {e["payload"]["stage"] for e in m.journal.records("SPY", "paper_entry_event")} == {
         "reserved", "first_book", "qualified_book", "opened"}
@@ -158,7 +158,7 @@ def test_standalone_published_plan_reranks_fills_and_exits_locally(market):
 
 
 @pytest.mark.parametrize("case,expected", [("off","disabled"), ("revoked","not authorized"), ("one_bar", "waiting"),
-                                           ("stale","waiting"), ("halted","waiting"), ("exception","evaluation error")])
+                                           ("stale","waiting"), ("halted","candidate queued"), ("exception","evaluation error")])
 def test_standalone_never_queues_without_authorization_or_qualified_fresh_rank(market, case, expected):
     m = market
     if case == "off":
@@ -177,6 +177,9 @@ def test_standalone_never_queues_without_authorization_or_qualified_fresh_rank(m
     if case == "exception":
         m.scenarios.record = Mock(side_effect=RuntimeError("private details"))
     assert m.scan() == expected
+    if case == "halted":
+        assert m.ready.is_set() and m.journal.records("SPY", "gemini_entry")
+        return
     if case == "one_bar":
         assert "two completed 5m price bars" in " ".join(m.journal.records("SPY", "gemini_scan")[0]["payload"]["reasons"])
     assert not m.ready.is_set() and not m.journal.records("SPY", "gemini_entry")

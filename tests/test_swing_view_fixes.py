@@ -179,7 +179,7 @@ def test_prior_broader_watchlist_stays_read_only_without_reconstructed_coverage(
     assert not app.button and not app.radio
 
 
-def test_combined_debit_and_active_et_loss_halt_are_visible(journal):
+def test_historical_halts_do_not_appear_as_active(journal):
     for when, variant in [("2026-12-13","Baseline"),("2026-12-11","News filtered")]:
         journal.insert(f"stop:{when}", "DESK", engine.HALT, when, datetime.fromisoformat(when+"T15:00:00+00:00"),
                        {"variant":variant})
@@ -187,5 +187,5 @@ def test_combined_debit_and_active_et_loss_halt_are_visible(journal):
         + f"paper_view(lambda: sqlite3.connect({str(journal.path)!r}))").run()
     assert not app.exception
     text = messages(app)
-    assert "$20,000" in text and "$5,000" in text
-    assert "Daily loss halt active for Baseline" in text and "News filtered" not in text
+    assert "30% premium stop" in text and "$5,000" not in text
+    assert "Daily loss halt active for Baseline" not in text and "News filtered" not in text

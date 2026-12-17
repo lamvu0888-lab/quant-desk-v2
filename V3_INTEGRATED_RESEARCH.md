@@ -13,7 +13,7 @@ An aligned plan supplies the direction, price target, invalidation and holding p
 
 | Worker objective | When it can select |
 | --- | --- |
-| risk_adjusted | Highest composite opportunity under the original budget and evidence gates. Starting weights for expected net, target before stop, downside, liquidity, sensitivity, carry and IV risk are 25%, 20%, 15%, 15%, 10%, 10% and 5%. |
+| risk_adjusted | Highest composite opportunity under the evidence gates. Starting weights for expected net, target before stop, downside, liquidity, sensitivity, carry and IV risk are 25%, 20%, 15%, 15%, 10%, 10% and 5%. |
 | net_profit | Highest modeled net dollars for the allowed quantity. |
 | net_return | Highest modeled return after costs. |
 | conservative | Positive base and stressed expectancy after modeled IV contraction, a wider spread and an added exit concession. |
@@ -21,7 +21,7 @@ An aligned plan supplies the direction, price target, invalidation and holding p
 
 A current two-sided quote, synchronized spot, tradeable series and reported zero delay are prerequisites for ranking with live inputs. The default long entry uses the ask. Exit estimates charge for the spread and fees. The active paper book supplies remaining loss capacity after closed P&L and reserved stop exposure. A missing heartbeat or unpriced open position leaves the displayed quantity provisional and holds ranked entry confirmation. A later paper fill requires a fresh post-alert Webull quote for the same OCC series at or below the approved ask. A Schwab-ranked contract may therefore produce a legitimate skipped paper fill. An unavailable displayed ask size limits a modeled purchase to one contract. Open positions retain their original series. The position panel flags historical bids and withholds updated valuation when the required observations are stale.
 
-The working source enforces a maximum debit of $10,000, two contracts, a buffered structural stop, a paper dollar-risk budget, a $5,000 daily loss stop and the separate $300 SPX spread risk cap. Stops act on available quotes. Realized losses can exceed a modeled stop when quotes gap. Existing Render services, Streamlit entry points and order-routing configuration do not require changes for this package.
+The intraday paper engine uses two simultaneous contract slots, setup invalidation and a 30% premium stop. The manual SPX spread calculator is separate. Stops act on available quotes. Realized losses can exceed a modeled stop when quotes gap. Existing Render services, Streamlit entry points and order-routing configuration do not require changes for this package.
 
 ## How selection quality is measured
 

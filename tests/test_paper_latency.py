@@ -110,7 +110,7 @@ def test_cold_alternate_finishes_during_primary_request_and_still_checks_ask(mon
             assert order["entry_quote_source"] == "Schwab"
 
 
-def test_all_loss_halts_read_together_and_refreshed_on_next_call(market):
+def test_legacy_loss_halts_ignored_without_queries(market):
     ledger = market.worker.ledger
     with ledger.journal.connection() as db:
         for key in engine.LOSS_KEYS.values():
@@ -118,8 +118,7 @@ def test_all_loss_halts_read_together_and_refreshed_on_next_call(market):
         statements = []
         db.set_trace_callback(statements.append)
         halted = ledger.loss_halts(db, START.date())
-        assert len(statements) == 1
-        assert all(halted[track] for track in engine.LOSS_KEYS)
-        assert all(halted[track] for track in engine.PROFILE_BOOKS)
+        assert not statements
+        assert not any(halted.values())
         ledger.set_meta(db, engine.LOSS_KEYS[engine.BASELINE], "older day")
         assert not ledger.loss_halts(db, START.date())[engine.BASELINE]

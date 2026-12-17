@@ -1,7 +1,6 @@
 """Point-in-time paper risk policy. ATR and time coefficients are research settings."""
 from datetime import timedelta
 from math import ceil, floor
-import os
 
 from terminal_data import positive, time_or_none
 
@@ -18,11 +17,6 @@ PRICE_REASONS = {
     (False, True): SIZE_REASONS["debit_budget"],
     (True, True): "Both quoted spread and single-contract debit exceed the paper limits.",
 }
-
-
-def paper_budget():
-    # Upper arm of the requested paper experiment. Invalid explicit values block fills.
-    return positive(os.getenv("QD_PAPER_TRADE_RISK", "200")) or 0.
 
 
 def buffered(reference, side, atr, regime, accelerating=False):

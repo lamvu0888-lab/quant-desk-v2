@@ -101,8 +101,7 @@ def test_ranker_uses_kli_geometry_and_native_model_paths(monkeypatch):
     rec=plan["contract_recommendation"]
     assert rec["diagnostics"]["paths"]>0 and rec["candidates"]
     assert rec["target"]==plan["tp1"] and rec["stop"]==plan["stop"]
-    assert paper_engine.MAX_DEBIT == 10_000
-    assert all(r.get("cost",0)<=paper_engine.MAX_DEBIT for r in rec["candidates"])
+    assert rec["available_debit"] is None
     assert plan["status"]==("ENTER LONG" if rec["selected"] else "GET READY")
 
 

@@ -206,7 +206,7 @@ def research_rank(rows,spot,target,arrival,now,rate,dividend,budget,cost,symbol)
     for row in rows:
         try: spec=contract_spec(row,symbol)
         except (ValueError,TypeError): continue
-        if not now < arrival <= min(spec.last_trade,spec.expires) or row["ask"]*spec.multiplier+cost>budget:
+        if not now < arrival <= min(spec.last_trade,spec.expires) or (budget is not None and row["ask"]*spec.multiplier+cost>budget):
             continue
         from iv_decision import iv_value
         iv=iv_value(row.get("iv"))

@@ -36,7 +36,7 @@ def test_profiles_and_boundary(side):
     assert propose({**p, "hold": 5}, 2., [])["rr2"] == 2.5
 
 
-def test_trial_rechecks_risk_at_fill_and_respects_daily_stop(tmp_path):
+def test_trial_rechecks_reward_risk_and_ignores_old_halt(tmp_path):
     now = datetime(2026, 11, 23, 17, 5, tzinfo=timezone.utc)
     journal = Journal(tmp_path / "paper.sqlite3", dsn="")
     book = PaperLedger(journal)
@@ -49,7 +49,7 @@ def test_trial_rechecks_risk_at_fill_and_respects_daily_stop(tmp_path):
         t = begin_exit_trial(book, db, trade, False, now)
         assert t["state"] == "SKIPPED" and "minimum" in t["reason"]
         t = begin_exit_trial(book, db, {**trade, "id": "halted", "spot": 100.}, True, now)
-        assert t["reason"] == "Daily paper loss stop"
+        assert t["state"] == "OPEN"
         assert len(book.rows(db, trials=True)) == 2
         assert book.rows(db) == []
         assert begin_exit_trial(book, db, dict(trade, track=POLICY), False, now) is None
@@ -105,5 +105,5 @@ def test_adaptive_exit_copy_cannot_exceed_its_own_book(tmp_path, debit, contract
     risk.debit[POLICY], risk.contracts[POLICY], risk.pnl[POLICY] = debit, contracts, loss
     with journal.connection() as db:
         result = begin_exit_trial(book, db, trade, False, now, risk=risk)
-        assert result["state"] == "SKIPPED"
+        assert result["state"] == ("SKIPPED" if contracts==2 else "OPEN")
         assert trade["state"] == "OPEN"

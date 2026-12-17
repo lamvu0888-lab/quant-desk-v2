@@ -90,7 +90,7 @@ def test_profile_books_fill_independently_then_exit_when_paused(market, monkeypa
         assert row["entry_ask"] == 2.40 and row["entry_quote_source"] == "Webull"
     with market.journal.connection() as db:
         risk = pe.ledger_risk(book, db, market.now)
-        assert risk.buying_power(pe.BASELINE) == (pe.MAX_DEBIT, 2)
+        assert risk.buying_power(pe.BASELINE) == (None, 2)
         assert all(risk.contracts[track] == 1 for track in PROFILE_BOOKS)
         assert not book.rows(db, trials=True) and not book.rows(db, budgets=True)
     assert {r["payload"]["stage"] for r in market.journal.records("SPY", "paper_entry_event")

@@ -253,8 +253,8 @@ def test_full_plan_entry_exit_review_and_next_plan(tmp_path, monkeypatch):
     monitor.close()
 
 
-@pytest.mark.parametrize("daily_pnl, expected_halt", [(-1000, False), (-4999.99, False), (-5000, True)])
-def test_paper_books_have_separate_loss_stops_and_reviews_include_original(tmp_path, monkeypatch, daily_pnl, expected_halt):
+@pytest.mark.parametrize("daily_pnl, expected_halt", [(-1000, False), (-4999.99, False), (-5000, False), (-50000, False)])
+def test_paper_books_have_no_loss_halts_and_reviews_include_original(tmp_path, monkeypatch, daily_pnl, expected_halt):
     _, _, now = inputs()
     j = Journal(tmp_path/"desk.sqlite", dsn="")
     q = AdvisorQueue(j)
