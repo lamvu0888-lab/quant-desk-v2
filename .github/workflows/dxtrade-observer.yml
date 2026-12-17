@@ -1,0 +1,26 @@
+name: DXtrade read-only observer checks
+on:
+  pull_request:
+    paths: ['executor-extension/**', 'tests/*dxtrade*', '.github/workflows/dxtrade-observer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: node --test tests/dxtrade_observer.test.cjs
+      - run: npm --version && node --check executor-extension/ui.js
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/test_dxtrade_observer.py
