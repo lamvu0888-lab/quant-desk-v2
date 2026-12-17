@@ -26,10 +26,15 @@ def remember_book(trade, contract, row, earliest, gate):
                 received_at=receipt.isoformat() if receipt else None,
                 spread_fraction=spread_fraction(row), gate=gate,
                 **{k: numeric(row.get(k)) for k in ("bid", "ask", "bid_size", "ask_size")})
+    # Passing quote checks cannot extend the frozen ranking's approval window.
+    until = time_or_none((trade.get("plan", {}).get("contract_recommendation") or {}).get("expires_at"))
+    if until:
+        book["rank_expires_at"] = until.isoformat()
+        book["rank_valid_at_receipt"] = bool(receipt and row["at"] <= receipt < until)
     pending = trade.setdefault("_entry_observations", {})
     if not trade.get("first_book_recorded"):
         pending.setdefault("first_book", book)
-    if gate == "passed" and not trade.get("qualified_book_recorded"):
+    if gate == "passed" and book.get("rank_valid_at_receipt", True) and not trade.get("qualified_book_recorded"):
         pending.setdefault("qualified_book", book)
 
 
@@ -61,3 +66,4 @@ def save_entry_events(journal, db, trade, at, *, reserved=False):
         if reason.removeprefix("Fill window elapsed · ") not in FILL_REASONS:
             reason = "Unclassified paper rejection"
         insert("skipped", reason=reason)
+
