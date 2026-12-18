@@ -335,7 +335,11 @@ def main():
                 config_value(local, "MONITOR_JOURNAL_PATH"), config_value(local, "MONITOR_JOURNAL_DSN"))
             if page == "Futures Trading Lab":
                 from futures_lab.view import render
-                render(journal)
+                # Refresh only this panel. Keep the elected worker as the sole writer.
+                @st.fragment(run_every=15 if journal else None)
+                def futures_panel():
+                    render(journal)
+                futures_panel()
             elif page == "Prop Firm Lab":
                 from futures_lab.evaluation import panel
                 panel(journal)
