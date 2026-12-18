@@ -82,3 +82,63 @@ def test_demo_shows_combined_pnl_above_an_independent_strategy_filter(monkeypatc
     app.radio(key="paper_strategy_filter").set_value("Key Level Intelligence").run()
     assert not app.exception and app.metric[0].value == "$0.00"
     assert panel == "".join(e.proto.body for e in app.get("html"))
+
+
+def _leaps_view(age=240, state="OPEN", bid=174.9, **changes):
+    from paper_pnl import panels
+
+    swing = dict(instrument="option", option_code="META280616C00700000", symbol="META",
+                 option_entry=176.2, option_opened=NOW-timedelta(minutes=20), variant="Baseline",
+                 state=state, mode="LEAPS", risk_mark=dict(at=NOW-timedelta(seconds=age), bid=bid, pnl=-131.30))
+    swing.update(changes)
+    trades = [dict(state="CLOSED", symbol="SPY", fills=[dict(at=NOW, pnl=145.70)])]
+    return panels(trades, NOW, [swing])
+
+
+def test_delayed_leaps_bid_separates_intraday_and_estimated_combined_metrics():
+    view = _leaps_view()
+    cards = view["cards"]
+    assert "Estimated total" in cards and "+$14.40" in cards
+    assert "Estimated open" in cards and "−$131.30" in cards
+    assert "Intraday total" in cards and "+$145.70" in cards
+    assert "META" in cards and "LEAPS" in cards and "12:56:00 ET" in cards
+    assert not view["notice"]
+    assert "+$145.70" in view["days"] and "+$14.40" not in view["days"]
+    fresh = _leaps_view(age=QUOTE_AGE)
+    assert "Estimated" not in fresh["cards"] and "+$14.40" in fresh["cards"]
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(state="UNRESOLVED"), dict(age=-1), dict(age=601), dict(bid=0),
+    dict(risk_mark={}), dict(option_opened=NOW), dict(age=5, state="UNRESOLVED"),
+])
+def test_unknown_leaps_marks_do_not_produce_an_estimate(kwargs):
+    view = _leaps_view(**kwargs)
+    assert "Estimated" not in view["cards"] and "+$14.40" not in view["cards"]
+    assert "Intraday total" in view["cards"] and "+$145.70" in view["cards"]
+    assert "META" in view["notice"]
+
+
+def test_delayed_leaps_bid_cannot_mask_an_unpriced_intraday_position():
+    from paper_pnl import panels
+
+    swing = dict(instrument="option", option_code="TEST", symbol="META", option_entry=2,
+                 option_opened=EARLY_EXIT, variant="Baseline", state="OPEN", mode="LEAPS",
+                 risk_mark=dict(at=NOW-timedelta(minutes=2), bid=1, pnl=-101.3))
+    trades = [dict(state="UNRESOLVED", symbol="SPY", fills=[])]
+    view = panels(trades, NOW, [swing])
+    assert "Estimated" not in view["cards"]
+    assert "SPY" in view["notice"]
+
+
+def test_do_not_estimate_with_a_different_contract_or_an_invalid_exit():
+    bad = _leaps_view(risk_mark=dict(at=NOW-timedelta(minutes=3), bid=174.9,
+                                     pnl=-131.30, contract="OTHER"))
+    assert "Estimated" not in bad["cards"] and "META" in bad["notice"]
+    from paper_pnl import panels
+
+    delayed = dict(instrument="option", option_code="TEST", symbol="META", option_entry=2,
+                   option_opened=EARLY_EXIT, variant="Baseline", state="OPEN", mode="LEAPS",
+                   risk_mark=dict(at=NOW-timedelta(minutes=2), bid=1, pnl=-101.3))
+    broken = panels([dict(state="CLOSED", fills=[])], NOW, [delayed])
+    assert "Estimated" not in broken["cards"] and "Partial results" in broken["notice"]

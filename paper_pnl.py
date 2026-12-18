@@ -10,6 +10,9 @@ from paper_engine import EXECUTION_BOOKS, QUOTE_AGE, unrealized
 from swing_leaps import VARIANTS
 from terminal_data import numeric, time_or_none
 
+# Display only. Allow two five-minute Swing/LEAPS polling cycles.
+ESTIMATE_MAX_AGE = 600
+
 
 @dataclass
 class Totals:
@@ -39,6 +42,9 @@ class Performance:
     books: dict = field(default_factory=dict)
     daily: dict = field(default_factory=dict)
     first: date | None = None
+    intraday_total: int | None = None
+    unpriced: list[str] = field(default_factory=list)
+    delayed: list[tuple[str, int]] = field(default_factory=list)
 
     def record(self, name, opened, exits, outstanding, mark):
         book = self.books.setdefault(name, Totals())
@@ -98,13 +104,17 @@ def performance(trades, now, swing=None):
         fills = [(f.get("at"), f.get("pnl")) for f in trade["fills"]]
         if trade["state"] == "CLOSED" and not fills:
             fills.append((None, None))
+        value = unrealized(trade, now)
+        if trade["state"] != "CLOSED" and numeric(value) is None:
+            result.unpriced.append(f"{trade.get('symbol', 'Unknown')} intraday")
         result.record(
             trade.get("track") or BASELINE,
             trade.get("opened"),
             fills,
             trade["state"] != "CLOSED",
-            unrealized(trade, now),
+            value,
         )
+    result.intraday_total = result.combined.total
     if swing is not None:
         for mode in ("Swing", "LEAPS"):
             for variant in VARIANTS:
@@ -122,13 +132,32 @@ def performance(trades, now, swing=None):
             fills = [(position.get("option_closed"), position.get("option_pnl"))] if closed else []
             mark = position.get("risk_mark") or {}
             at = time_or_none(mark.get("at"))
-            fresh = at and 0 <= (now - at).total_seconds() <= QUOTE_AGE
+            age = (now - at).total_seconds() if at else None
+            opened = time_or_none(position["option_opened"])
+            pnl = numeric(mark.get("pnl"))
+            bid = numeric(mark.get("bid")) or 0
+            valid = (
+                position["state"] == "OPEN" and opened and at and opened <= at <= now
+                and pnl is not None and ("bid" not in mark or bid > 0)
+                and mark.get("contract", position["option_code"]) == position["option_code"]
+            )
+            fresh = valid and age <= QUOTE_AGE
+            if not closed and not fresh:
+                label = f"{position.get('symbol') or position['option_code']} {position['mode']}"
+                if valid and bid > 0 and age <= ESTIMATE_MAX_AGE and at.astimezone(ET).date() == result.today:
+                    detail = (
+                        f"{label} · {position['option_code']} · last bid ${bid:,.2f} "
+                        f"at {at.astimezone(ET):%H:%M:%S} ET"
+                    )
+                    result.delayed.append((detail, round(pnl * 100)))
+                else:
+                    result.unpriced.append(label)
             result.record(
                 f"{position['mode']} · {position['variant']}",
                 position["option_opened"],
                 fills,
                 not closed,
-                mark.get("pnl") if fresh else None,
+                pnl if fresh else None,
             )
     return result
 
@@ -137,7 +166,9 @@ _STYLE = """
 <style>
 .qd-pl {font-variant-numeric:tabular-nums;color:#edf3ff;background:linear-gradient(110deg,#142438,#101a29);
         border:1px solid #334459;border-radius:12px;overflow:auto}
-.qd-pl .numbers {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:18px}
+.qd-pl .numbers {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:14px;padding:18px}
+.qd-pl .marks {padding:10px 18px;border-top:1px solid #334459;color:#c2d3e5;font-size:14px;overflow-wrap:anywhere}
+.qd-pl .marks .delayed {color:#ffda83}
 .qd-pl .numbers div {color:#b9c9db;font-size:14px}
 .qd-pl .numbers b {display:block;font-size:clamp(20px,2vw,28px);line-height:1.4}
 .qd-pl b {white-space:nowrap;color:#edf3ff}
@@ -176,13 +207,25 @@ def panels(trades, now, swing=None, ticker="All"):
 
     report = performance(trades, now, swing)
     combined = report.combined
+    # Keep estimates out of the ledger, strategy statistics and live totals.
+    estimate = bool(report.delayed) and len(report.delayed) == combined.missing and not combined.invalid
+    open_value, total = combined.open_pnl, combined.total
+    if estimate:
+        open_value = combined.marked + sum(cents for _, cents in report.delayed)
+        total = combined.realized + open_value
     metrics = [
-        ("Total P/L", combined.total),
+        ("Estimated total P/L" if estimate else "Total P/L", total),
         ("Today · realized", combined.today),
         ("All-time realized", combined.realized),
-        ("Open P/L", combined.open_pnl),
+        ("Estimated open P/L" if estimate else "Open P/L", open_value),
     ]
     cards = "".join(f"<div>{label}{_usd(value)}</div>" for label, value in metrics)
+    details = ""
+    if combined.missing and swing is not None:
+        details = f'<div class="marks">Intraday total · all time {_usd(report.intraday_total)}'
+        for label, cents in report.delayed:
+            details += f'<div class="delayed">{escape(label)} · {_usd(cents)}</div>'
+        details += "</div>"
     history = _table(
         ("Date (ET)", "Daily P/L", "Running P/L", "Exits"),
         (
@@ -228,12 +271,12 @@ def panels(trades, now, swing=None, ticker="All"):
         else ""
     )
     notice = []
-    if combined.missing:
-        notice.append(f"Open and total P/L unavailable · {combined.missing} unresolved or missing fresh bids")
+    if report.unpriced:
+        notice.append("Awaiting verified bids or resolution for " + ", ".join(report.unpriced))
     if combined.invalid:
         notice.append(f"Partial results · {combined.invalid} exits missing a time or net amount")
     return dict(
-        cards=f'{_STYLE}<div class="qd-pl"><div class="numbers">{cards}</div></div>',
+        cards=f'{_STYLE}<div class="qd-pl"><div class="numbers">{cards}</div>{details}</div>',
         days=f'<div class="qd-pl"><div class="history" tabindex="0" aria-label="Daily realized paper P/L">{history}</div></div>',
         strategy=f'<div class="qd-pl">{selection}</div>',
         other=f'<div class="qd-pl">{others}</div>',
