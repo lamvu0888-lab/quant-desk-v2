@@ -96,6 +96,10 @@ class RankAttempt:
         self.started = at
         self.timer = perf_counter()
         self.result["started_at"] = at.isoformat()
+        # This wall-clock interval includes work before ranking (for example chain
+        # acquisition). Keep it distinct from monotonic rank-only elapsed_ms.
+        wait = (at - self.as_of).total_seconds()
+        self.result["pre_rank_wait_ms"] = round(1000 * wait, 3) if wait >= 0 else None
 
     def finish(self, rank):
         # Derive elapsed time from a local clock. Never consult the worker's risk or
@@ -105,6 +109,8 @@ class RankAttempt:
         selected = rank.get("selected") or {}
         self.result.update(status=rank["status"], finished_at=_stamp(completed),
                            elapsed_ms=round(1000 * elapsed, 3),
+                           decision_to_finish_ms=(round(1000 * ((self.started - self.as_of).total_seconds() + elapsed), 3)
+                                                  if self.started >= self.as_of else None),
                            best_rejected_reward_risk=numeric((rank.get("diagnostics") or {}).get("best_rejected_reward_risk")),
                            gate=rank.get("reason") if rank["status"] != "qualified" else None,
                            rank_version=rank.get("version"), rank_mode=rank.get("mode"), cash_spot=numeric(rank.get("spot")),
