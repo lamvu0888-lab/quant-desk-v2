@@ -45,18 +45,23 @@ def render(j):
         st.error("Paper positions need reconciliation. No exit price assumed.")
     if day==dates[0] and phase(now)!="Closed" and (now-time_of(record["origin"])).total_seconds()>90:
         st.warning("Worker snapshot is stale. Check the feed and worker.")
+    from .performance import cards, performance
+    result=performance(root,s,now)
+    st.html(cards(result,cumulative=False))
+    st.caption("Session totals across independent strategy books. Trades may overlap. Estimated closing fees included.")
+    if result.unrealized is None:
+        st.warning("Session total awaits a verified mark or position reconciliation.")
     a,b,c,d=st.columns(4)
     a.metric("Signals",sum(s["evaluations"].values()))
     b.metric("Pending",len(s["pending"]))
-    c.metric("Open",len(s["positions"]))
+    c.metric("Bars",len(s["bars"]))
     d.metric("Closed",sum(map(len,s["trades"].values())))
     if s.get("continuous_minutes",22)<22:
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif s.get("anchor_complete") is False:
         st.caption("Partial history · Session-dependent strategies paused.")
-    active=[row for row in report(s) if row["Signals"] or row["Closed"] or row["Strategy"] in s["positions"]]
+    active=[row for row in report(s,result.marks) if row["Signals"] or row["Closed"] or row["Strategy"] in s["positions"]]
     if active:
-        st.caption("Each strategy has its own paper balance. Results are independent.")
         st.dataframe(active,hide_index=True,width="stretch")
     elif s["bars"] and s.get("continuous_minutes",22)>=22:
         st.caption("No qualifying signals recorded.")
@@ -76,7 +81,7 @@ def render(j):
             st.line_chart(frame.set_index("time")[["close"]])
             st.dataframe([movement(s["bars"])],hide_index=True)
     with st.expander("All strategies, fills and rejections"):
-        st.dataframe(report(s),hide_index=True,width="stretch")
+        st.dataframe(report(s,result.marks),hide_index=True,width="stretch")
         if s["rejections"]:
             st.dataframe([{"Reason":k,"Count":v} for k,v in s["rejections"].items()],hide_index=True)
         fills=[dict(strategy=n,**{k:eastern(v) if k in ("time","filled_at","exit_at","seen_at") else v for k,v in t.items()})

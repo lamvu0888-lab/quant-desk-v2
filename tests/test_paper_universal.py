@@ -75,3 +75,47 @@ def test_tradovate_reader():
                 assert page.content()==before and not r.get("authorized")
                 assert r["status"]==(state if host.endswith(".com") else "wrong origin")
         browser.close()
+
+
+def test_tradovate_diagnostics_permissions_and_races():
+    """Execute the shipped side-panel binding with synthetic tabs. No broker traffic."""
+    from playwright.sync_api import sync_playwright
+    src=Path("executor-extension/tradovate.js").read_text()
+    with sync_playwright() as p:
+        browser=p.chromium.launch(executable_path=os.environ.get("QD_CHROMIUM_PATH"),args=["--no-sandbox"])
+        page=browser.new_page()
+        page.route("**/*",lambda route:route.fulfill(status=200,content_type="text/html",body="""
+          <button id="tv-open"></button><button id="tv-read"></button><p id="tv-observation"></p>
+          <div>Simulation MESH27</div><button>Buy</button><button>Sell</button>
+          <div>Account DEMO-PRIVATE-001</div><label>Quantity</label><button>Working</button>
+        """))
+        page.goto("https://trader.tradovate.com/")
+        run="""async scenario=>{
+          const active={id:1,active:true,url:location.href};
+          let calls=0,queries=0,clicks=0;
+          document.onclick=()=>clicks++;
+          const chrome={
+            permissions:{request:async ({origins})=>origins.length===1 &&
+              origins[0]==="https://trader.tradovate.com/*" && scenario!=="denied"},
+            tabs:{onUpdated:{addListener(){}},onRemoved:{addListener(){}},
+              query:async()=>{queries++;
+                if(scenario==="duplicate")return [active,{...active,id:2}];
+                if(scenario==="inactive")return [{...active,active:false}];
+                if(scenario==="switched" && queries===2)return [{...active,id:3}];
+                return [active];}},
+            scripting:{executeScript:async ({func})=>{calls++;return [{frameId:0,result:func()}]}}
+          };
+          const globalThis={chrome};
+        """+src+"""
+          await document.getElementById("tv-read").onclick();
+          return {calls,clicks,text:document.getElementById("tv-observation").textContent}
+        }"""
+        for scenario in ("denied","inactive","duplicate","switched","single"):
+            result=page.evaluate(run,scenario)
+            assert result["clicks"]==0 and "DEMO-PRIVATE" not in result["text"]
+            assert result["calls"]==int(scenario in ("switched","single"))
+            if scenario=="single":
+                assert all(x in result["text"] for x in ("MESH27","simulation label only","buy","sell","quantity","working","Orders locked"))
+            else:
+                assert "MESH27" not in result["text"]
+        browser.close()
