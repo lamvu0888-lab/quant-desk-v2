@@ -12,7 +12,7 @@ def render(j):
     root=st.segmented_control("Contract root",list(SPEC),default="MES",key="futures_lab_root") or "MES"
     data=rows(j,root)
     if not data:
-        st.info("No verified futures sessions archived yet. The elected paper worker collects MES/MNQ when authorized live futures data is available.")
+        st.info("No verified futures sessions archived yet. The paper worker needs verified live futures data during regular US equity hours.")
         st.dataframe([{"Strategy":n,"Status":"Awaiting input"} for n in STRATEGIES],hide_index=True)
     else:
         scopes=[r["scope"] for r in data]
@@ -25,6 +25,7 @@ def render(j):
         cols[3].metric("Pending signals",len(s["pending"]))
         from .control import eastern
         from .evidence import movement
+        st.caption(f"""Bars from {s.get("bar_source") or "unverified source"} · {s.get("quote_count",0)} distinct verified book samples""")
         st.dataframe([movement(s["bars"])],hide_index=True)
         st.caption(f"{s['status']} · Last worker record {eastern(record['origin'])} · {s['version']}")
         if s.get("quote"):

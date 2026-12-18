@@ -28,7 +28,18 @@ def quote(root,body,now,contract):
         bid,ask,bs,az=(num(q[k]) for k in ("bidPrice","askPrice","bidSize","askSize"))
         if not (0<bid<=ask and ask-bid<=4*TICK and bs>=1 and az>=1 and aligned(bid) and aligned(ask)): return None
         return dict(contract=active,bid=bid,ask=ask,bid_size=bs,ask_size=az,at=min(bt,at).isoformat(),observed=now.isoformat(),source="Schwab")
-    except (KeyError,TypeError,ValueError,OverflowError): return None
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError,OSError): return None
+
+def independent_book(root,raw,received):
+    if not isinstance(raw,dict): return None
+    for obj in raw.values():
+        if isinstance(obj,dict):
+            ref=obj.get("reference") or {}
+            if not isinstance(ref,dict): continue
+            code=ref.get("futureActiveSymbol") or obj.get("symbol")
+            if isinstance(code,str) and re.fullmatch("/?"+root+r"[HMUZ]\d{2}",code):
+                return quote(root,raw,received,code)
+    return None
 
 def blank(day):
     return dict(version=VERSION,session=day,mode="PAPER_ONLY",real_trading=False,
@@ -124,7 +135,14 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
         if s["status"]=="prior session unresolved; entries blocked": continue
         if not regular:
             # Attempt to complete the archive only; never fill from after-close history.
-            if webull:
+            if s.get("bar_source")=="Schwab":
+                stream=getattr(schwab,"paper_stream",None)
+                if stream and s["contract"]:
+                    from .stream_bars import history
+                    try:
+                        s["bars"]=history(s["bars"],stream.lab_bars(day,root,s["contract"]),opened,closed,closed)
+                    except ValueError: pass
+            elif webull:
                 try:
                     feed=webull.futures_activity(root,received,day)
                     snap=feed.snapshot;code=feed.obj.get("contract")
@@ -138,31 +156,45 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
             if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
                 s["replay"]=replay(root,s["bars"],opened,closed)
             cancel_pending(root,s,received,"session closed")
+            s["quote"]=None
             s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
             assert_lock();save(j,root,day,received,s);continue
-        if not webull:
-            s["status"]="Webull futures bars unavailable";assert_lock();save(j,root,day,received,s);continue
+        sample=independent_book(root,raw,received)
+        s["quote"]=sample
+        stream=getattr(schwab,"paper_stream",None)
         try:
-            feed=webull.futures_activity(root,received,day)
-            snap=feed.snapshot
-            if feed.error or not snap or snap.meta.get("sandbox") or snap.meta.get("delay_minutes")!=0:
-                raise ValueError("unverified feed")
-            code=feed.obj["contract"]
-            if snap.meta.get("symbol")!=code: raise ValueError("contract mismatch")
-            contract_key(root,code)
-            if s["contract"] and s["contract"]!=code: raise ValueError("rollover: no mixed histories")
-            bars=normalize_bars(feed.obj["points"],opened,closed,received)
+            streamed=[]
+            if sample and stream and hasattr(stream,"lab_bars"):
+                streamed=stream.lab_bars(day,root,sample["contract"])
+            feed=webull.futures_activity(root,received,day) if webull and s.get("bar_source")!="Schwab" else None
+            snap=feed.snapshot if feed and not feed.error else None
+            if s.get("bar_source")=="Schwab" or (not s["bars"] and not snap and sample and stream):
+                from .stream_bars import history
+                if not sample: raise ValueError("Schwab book unavailable")
+                code=sample["contract"]
+                if s["contract"] and code!=s["contract"]: raise ValueError("rollover: no mixed histories")
+                bars=history(s["bars"],streamed,opened,closed,received)
+                s["bar_source"]="Schwab"
+            else:
+                if not snap or snap.meta.get("sandbox") or snap.meta.get("delay_minutes")!=0:
+                    raise ValueError("unverified feed")
+                code=feed.obj["contract"]
+                if snap.meta.get("symbol")!=code: raise ValueError("contract mismatch")
+                contract_key(root,code)
+                if s["contract"] and s["contract"]!=code: raise ValueError("rollover: no mixed histories")
+                bars=normalize_bars(feed.obj["points"],opened,closed,received)
+                s["bar_source"]="Webull"
             if not bars: raise ValueError("no completed bars")
             if s["bars"] and bars[:len(s["bars"])]!=s["bars"]:
                 # Never rewrite historical paper evidence on a provider revision.
                 raise ValueError("bar history revised or truncated")
             s["contract"]=code;s["bars"]=bars
             book=quote(root,raw,received,code)
-            s["status"]="verified bars and quote" if book else "verified bars; quote unavailable, fills blocked"
+            s["status"]=s["bar_source"]+(" · verified bars and quote" if book else " · verified bars; quote unavailable, fills blocked")
             s["quote"]=book
             advance(root,s,bars,book,received,opened,closed)
         except Exception as exc:
-            detail=str(exc) if str(exc) in ("bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
+            detail=str(exc) if str(exc) in ("Schwab book unavailable","incomplete Schwab history","stale Schwab history","awaiting exact Schwab candles","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
             s["status"]="data blocked: "+detail
             # Existing stop/target management still uses a valid same-contract quote.
             if s["contract"]:

@@ -232,6 +232,9 @@ def send(ws,info,rid,service,command,parameters):
 class FuturesStream:
     """One socket per elected paper worker. Never run from a Streamlit tab."""
     def __init__(self,tokens):
+        self.lab_codes = {}
+        self.lab_cache = {}
+        self.lab_session = None
         self.tokens = tokens
         self.lock = Lock()
         self.stop = Event()
@@ -248,6 +251,18 @@ class FuturesStream:
     def sampled_feed(self, now):
         with self.lock:
             return self.book.sampled_feed(now) if self.book else Feed()
+
+    def lab_bars(self,session,root,code):
+        if root not in ("MES","MNQ") or not re.fullmatch("/"+root+r"[HMUZ]\d{2}",code):
+            raise ValueError("contract identity")
+        with self.lock:
+            if self.lab_session != str(session):
+                self.lab_session = str(session)
+                self.lab_codes.clear()
+                self.lab_cache.clear()
+            if self.lab_codes.setdefault(root,code)!=code:
+                raise ValueError("rollover: no mixed histories")
+            return list(self.lab_cache.get(code,{}).values())
 
     def start(self,session,authorized):
         if (self.stop.is_set() or self.conflict_session == session or time.monotonic()<self.retry_after
@@ -296,12 +311,25 @@ class FuturesStream:
         send(ws,info,1,"ADMIN","LOGIN",dict(Authorization=token,SchwabClientChannel=info["schwabClientChannel"],
                                              SchwabClientFunctionId=info["schwabClientFunctionId"]))
         pending = {"1":"ADMIN"}
+        requested=set()
+        accepted=set()
+        additions={}
         enabled = set()
         started = last = time.monotonic()
         while allowed():
             now = time.monotonic()
             if (("1" in pending or "2" in pending) and now-started>25) or now-last>60:
                 raise StreamIssue("Schwab futures stream timed out")
+            if CHART in enabled:
+                with self.lock:
+                    codes=set(self.lab_codes.values()) if self.lab_session==str(session) else set()
+                extra=codes-requested
+                if extra:
+                    request_id=str(4+len(requested))
+                    requested.update(extra)
+                    additions[request_id]=extra
+                    pending[request_id]=CHART
+                    send(ws,info,int(request_id),CHART,"ADD",dict(keys=",".join(sorted(extra)),fields="0,1,2,3,4,5,6"))
             try:
                 frame = json.loads(ws.recv(timeout=1))
             except TimeoutError:
@@ -323,6 +351,8 @@ class FuturesStream:
                     if service == CHART:
                         continue  # Level One can still supply a separately labeled estimate.
                     raise StreamIssue("Schwab stream declined "+service)
+                if rid in additions:
+                    accepted.update(additions.pop(rid))
                 enabled.add(service)
                 if service=="ADMIN":
                     send(ws,info,2,LEVEL,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,8,9,10,11,31,32,34,35"))
@@ -337,6 +367,9 @@ class FuturesStream:
                     fresh = False
                     with self.lock:
                         if self.book:
+                            if accepted and self.lab_session==str(session) and msg["service"]==CHART:
+                                from futures_lab.stream_bars import ingest
+                                ingest(self.lab_cache,accepted,msg,received,self.book.bounds)
                             self.book.consume(msg,received)
                             fresh = any(leg.last and leg.last["received"] == received for leg in self.book.legs.values())
                     if msg["service"]==LEVEL and fresh:
