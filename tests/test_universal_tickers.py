@@ -69,11 +69,15 @@ def test_switch_tickers_on_workspace(page, overview_payload):
     app.session_state["desk_mode"]="Preview"
     app.run()
     assert not app.exception
+    if page=="Learning":
+        assert app.session_state["desk_page"]=="Labs" and app.radio(key="lab_choice").value=="Learning"
+        app.selectbox(key="learning_view").set_value("Options models").run()
+        assert not app.exception
     for symbol in TICKERS:
         app.text_input(key="desk_symbol_input").set_value(symbol)
         app.button(key="FormSubmitter:command_symbol-Open").click().run()
         assert not app.exception and app.session_state["desk_ticker"]==ticker_symbol(symbol)
-        assert app.session_state["desk_page"]==page and app.query_params["ticker"]==symbol
+        assert app.session_state["desk_page"]==("Labs" if page=="Learning" else page) and app.query_params["ticker"]==symbol
         if page == "Overview":
             board = overview_payload(app)
             assert board["ticker"] == symbol and board["mode"] == "Preview"

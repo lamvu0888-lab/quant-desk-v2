@@ -287,9 +287,15 @@ def test_all_workspace_pages_and_v25_probability_run(monkeypatch, overview_paylo
     assert {"Trade Plan", "Movement Intelligence"}.issubset(app.selectbox(key="desk_page").options)
     assert not any(b.key in ("overview_open_plan", "overview_open_movement") for b in app.button)
     assert app.button(key="discord_test_button").disabled
-    from terminal import PRIMARY_PAGES
+    from terminal import PRIMARY_PAGES, LABS
     for value in PAGES_LABEL:
-        if value in PRIMARY_PAGES:
+        if value in LABS or value=="Execution Lab":
+            app.selectbox(key="desk_page").set_value("Labs").run()
+            choice="Universal Executor" if value=="Execution Lab" else value
+            app.radio(key="lab_choice").set_value(choice).run()
+            if value=="Execution Lab":
+                app.segmented_control(key="executor_view").set_value("Mock & costs").run()
+        elif value in PRIMARY_PAGES:
             app.selectbox(key="desk_page").set_value(value).run()
         else:
             app.button(key=f"open_tool_{value}").click().run()
