@@ -17,6 +17,8 @@ class Static(BaseHTTPRequestHandler):
         if self.headers.get("Host") != "127.0.0.1:8770" or file not in (
             "index.html",
             "ui.js",
+            "tradovate.js",
+            "dxtrade.js",
             "link.js",
             "style.css",
         ):

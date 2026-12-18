@@ -84,7 +84,7 @@ def public_book(connect, root):
     if s["rejections"]:
         st.subheader("Rejected setups")
         st.dataframe([{"Reason":k,"Count":v} for k,v in s["rejections"].items()
-                      if k in ("risk/price gate","expired signal","stale/incomplete closed bars or cutoff")],hide_index=True)
+                      if k in ("daily loss","pending signal","existing position","session closed","feed blocked","risk/price gate","expired signal","stale/incomplete closed bars or cutoff")],hide_index=True)
 
 
 def execution(j):

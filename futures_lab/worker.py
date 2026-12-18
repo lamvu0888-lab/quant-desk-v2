@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from .engine import (VERSION,SPEC,TICK,FEE,DAILY,STRATEGIES,normalize_bars,
                      contiguous,evaluate,replay,entry,pnl,summarize,time_of,num,aligned,same_contract,contract_key)
+import hashlib
 import json
 import re
 
@@ -26,7 +27,7 @@ def quote(root,body,now,contract):
         if not all(timedelta(0)<=now-t<=timedelta(seconds=5) for t in (bt,at)): return None
         bid,ask,bs,az=(num(q[k]) for k in ("bidPrice","askPrice","bidSize","askSize"))
         if not (0<bid<=ask and ask-bid<=4*TICK and bs>=1 and az>=1 and aligned(bid) and aligned(ask)): return None
-        return dict(contract=active,bid=bid,ask=ask,at=min(bt,at).isoformat(),observed=now.isoformat(),source="Schwab")
+        return dict(contract=active,bid=bid,ask=ask,bid_size=bs,ask_size=az,at=min(bt,at).isoformat(),observed=now.isoformat(),source="Schwab")
     except (KeyError,TypeError,ValueError,OverflowError): return None
 
 def blank(day):
@@ -35,6 +36,20 @@ def blank(day):
                 evaluations={s:0 for s in STRATEGIES},rejections={},last_bar=None,status="waiting",replay=None)
 def reject(s,name):
     s["rejections"][name]=s["rejections"].get(name,0)+1
+def record_decision(root,s,name,sig,now,state,reason):
+    key="|".join((root,s["session"],s["version"],name,sig["time"]))
+    ident=hashlib.sha256(key.encode()).hexdigest()
+    s.setdefault("decisions",[]).append(dict(signal_id=ident,name=name,at=now.isoformat(),
+        state=state,reason=reason,score=sig["score"],side=sig["side"],entry=sig["entry"],
+        stop=sig["stop"],target=sig["target"],contract=s["contract"],bar=sig["time"]))
+    return ident
+
+def cancel_pending(root,s,now,reason):
+    for name,sig in s["pending"].items():
+        record_decision(root,s,name,sig,now,"rejected",reason)
+        reject(s,reason)
+    s["pending"]={}
+
 def advance(root,s,bars,book,now,opened,closed):
     """Never recreate missed entries; only a quote after observation may fill a pending signal."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False: raise ValueError("paper-only invariant")
@@ -48,14 +63,18 @@ def advance(root,s,bars,book,now,opened,closed):
             del s["positions"][name]
     for name,sig in list(s["pending"].items()):
         if now-time_of(sig["seen_at"])>timedelta(seconds=65) or now>=closed-timedelta(minutes=5):
+            record_decision(root,s,name,sig,now,"rejected","expired signal")
             reject(s,"expired signal");del s["pending"][name];continue
         if not book or time_of(book["at"])<=time_of(sig["seen_at"]): continue
         px=book["ask"] if sig["side"]==1 else book["bid"]
         p=entry(root,sig,px)
         remaining=DAILY+sum(t["pnl"] for t in s["trades"][name])
         if p and p["risk"]<=remaining and name not in s["positions"]:
+            record_decision(root,s,name,sig,now,"filled","verified paper quote")
             s["positions"][name]=dict(**p,contract=book["contract"],filled_at=book["at"],fill_source=book["source"])
-        else: reject(s,"risk/price gate")
+        else:
+            record_decision(root,s,name,sig,now,"rejected","risk/price gate")
+            reject(s,"risk/price gate")
         del s["pending"][name]
     if not bars or bars[-1]["time"]==s["last_bar"]: return
     s["last_bar"]=bars[-1]["time"]
@@ -65,10 +84,20 @@ def advance(root,s,bars,book,now,opened,closed):
     for name,sig in evaluate(bars).items():
         s["evaluations"][name]+=1
         if name not in s["positions"] and name not in s["pending"] and sum(t["pnl"] for t in s["trades"][name])>-DAILY:
-            s["pending"][name]=dict(**sig,seen_at=now.isoformat())
+            ident=record_decision(root,s,name,sig,now,"pending",sig["reason"])
+            s["pending"][name]=dict(**sig,seen_at=now.isoformat(),signal_id=ident)
+        else:
+            reason="existing position" if name in s["positions"] else "pending signal" if name in s["pending"] else "daily loss"
+            record_decision(root,s,name,sig,now,"rejected",reason)
+            reject(s,reason)
 def save(j,root,day,now,s):
     ident=f"{KIND}:{root}:{day}"
     with j.connection() as db:
+        q=s.get("quote")
+        if q and q.get("observed")==now.isoformat():
+            key=f'futures_book_v1:{root}:{q["contract"]}:{q["at"]}'
+            if j._insert(db,key,root,"futures_book_v1",day,now,q):
+                s["quote_count"]=s.get("quote_count",0)+1
         db.execute(j.sql("INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload) VALUES(?,?,?,?,?,?) "
                          "ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,payload=excluded.payload"),
                    (ident,root,KIND,day,now.isoformat(timespec="microseconds"),json.dumps(s,allow_nan=False,separators=(",",":"))))
@@ -108,7 +137,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
                 except Exception: pass
             if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
                 s["replay"]=replay(root,s["bars"],opened,closed)
-            s["pending"]={}
+            cancel_pending(root,s,received,"session closed")
             s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
             assert_lock();save(j,root,day,received,s);continue
         if not webull:
@@ -133,10 +162,11 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
             s["quote"]=book
             advance(root,s,bars,book,received,opened,closed)
         except Exception as exc:
-            s["status"]="data blocked: "+type(exc).__name__
+            detail=str(exc) if str(exc) in ("bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
+            s["status"]="data blocked: "+detail
             # Existing stop/target management still uses a valid same-contract quote.
             if s["contract"]:
                 book=quote(root,raw,received,s["contract"]);s["quote"]=book
-                s["pending"]={}
+                cancel_pending(root,s,received,"feed blocked")
                 advance(root,s,[],book,received,opened,closed)
         assert_lock();save(j,root,day,received,s)

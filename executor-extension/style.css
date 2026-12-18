@@ -217,3 +217,5 @@ th:first-child {
     font-size: 16px;
   }
 }
+
+#tv-observation { white-space: pre-line; }

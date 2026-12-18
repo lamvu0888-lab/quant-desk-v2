@@ -1,5 +1,7 @@
 name: Mock Executor smoke
 on:
+  pull_request:
+    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', '.github/workflows/mock-executor.yml']
   push:
     branches: [feat/mock-executor]
     paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', '.github/workflows/mock-executor.yml']
@@ -20,4 +22,5 @@ jobs:
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium --no-shell
       - run: python tools/mock_browser.py --extensions
+      - run: QD_CHROMIUM_PATH=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path)') python -m pytest -q tests/test_paper_universal.py tests/test_session_evidence.py
       - run: for t in tradingview_extension/test*.mjs; do node "$t"; done

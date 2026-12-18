@@ -107,12 +107,14 @@ async def test(extensions=False):
                                 if w.url.endswith("/background.js")
                             ).replace("background.js", "popup.html")
                         )
-                        await expect(tv.locator("h1")).to_contain_text("Quant Desk")
+                        await expect(tv.get_by_role("heading", name="Quant Desk", exact=True)).to_be_visible()
                         await page.goto(
                             next(
                                 w.url for w in workers if w.url.endswith("/worker.js")
                             ).replace("worker.js", "index.html")
                         )
+                        await expect(page.locator("#tv-read")).to_be_enabled()
+                        await expect(page.locator("#dx-scan")).to_be_enabled()
                         await tv.close()
                     else:
                         if "--worker-fixture" in sys.argv:

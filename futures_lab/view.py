@@ -23,9 +23,12 @@ def render(j):
         cols[1].metric("Closed bars",len(s["bars"]))
         cols[2].metric("Open research books",len(s["positions"]))
         cols[3].metric("Pending signals",len(s["pending"]))
-        st.caption(f"{s['status']} · Last worker record {record['origin']} · {s['version']}")
+        from .control import eastern
+        from .evidence import movement
+        st.dataframe([movement(s["bars"])],hide_index=True)
+        st.caption(f"{s['status']} · Last worker record {eastern(record['origin'])} · {s['version']}")
         if s.get("quote"):
-            q=s["quote"];st.write(f"Last recorded book: {q['bid']:.2f} / {q['ask']:.2f} · {q['at']} UTC (historical observation, not current quote)")
+            q=s["quote"];st.write(f"Last recorded book: {q['bid']:.2f} / {q['ask']:.2f} · {eastern(q['at'])} (historical observation, not current quote)")
         if s["bars"]:
             import pandas as pd
             frame=pd.DataFrame(s["bars"]);frame["time"]=pd.to_datetime(frame["time"],utc=True).dt.tz_convert("America/New_York")
@@ -39,13 +42,15 @@ def render(j):
             st.dataframe([dict(strategy=n,**v) for n,v in r["metrics"].items()],hide_index=True)
         else: st.info("Replay not yet completed. No inferred trades or returns.")
         st.subheader("Individual paper fills")
-        st.dataframe([dict(strategy=n,**t) for n,ts in s["trades"].items() for t in ts],hide_index=True)
+        st.dataframe([dict(strategy=n,**{k:eastern(v) if k in ("time","filled_at","exit_at","seen_at") else v for k,v in t.items()}) for n,ts in s["trades"].items() for t in ts],hide_index=True)
     with st.expander("Prerequisites and untested strategies"):
         st.dataframe([{"Study":k,"Blocked until":v} for k,v in BLOCKED.items()],hide_index=True)
     st.subheader("Prop firm execution")
     st.table([{"Firm":"Apex","Routing":"Alerts/analysis only"},{"Firm":"Tradeify","Routing":"Personal proprietary non-HFT bot subject to approval; no adapter enabled"},{"Firm":"Take Profit Trader","Routing":"Manual execution only"}])
 def learning(j):
     import streamlit as st
+    from .evidence import review
+    review(j)
     with st.expander("Cross-asset learning and monitoring",expanded=True):
         st.caption("Evidence dashboard only. Research never promotes rules or activates real orders.")
         table=[]
