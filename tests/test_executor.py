@@ -389,9 +389,15 @@ def test_security():
     assert (
         "host_permissions" not in m
         and "content_scripts" not in m
-        and m["permissions"] == ["sidePanel", "storage", "alarms"]
+        and m["permissions"] == ["sidePanel", "storage", "alarms", "scripting"]
     )
     for p in root.glob("*.js"):
+        if p.name in {"dxtrade.js","tradovate.js"}:
+            source = p.read_text()
+            for forbidden in (".click(", ".submit(", "dispatchEvent(", "fetch(", "XMLHttpRequest", "WebSocket(", "document.cookie", "localStorage", "sessionStorage", "chrome.runtime.sendMessage"):
+                assert forbidden not in source
+            assert source.count("chrome.scripting.executeScript(") == 1
+            continue
         assert not any(
             x in p.read_text()
             for x in (

@@ -1,12 +1,13 @@
 "use strict";
 // The only injected function. No event dispatch, input, network, storage or broker API.
 // This is a conservative structural reader, not a verified DXtrade chain selector.
-function readDxtradeContract(requested) {
-  const origin = "https://trade.vanquishtrader.com";
+function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquishtrader.com") {
+  // Runs in the tab and cannot inherit the side panel scope. Fail closed on navigation.
+  const allowed = ["https://trade.vanquishtrader.com", "https://demo-xt.dx.trade"];
   const normalize = (s) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
   const code = normalize(requested);
   const result = (status, extra = {}) => ({ status, ...extra });
-  if (location.origin !== origin) return result("wrong_origin");
+  if (!allowed.includes(expectedOrigin) || location.origin !== expectedOrigin) return result("wrong_origin");
   if (!/^(SPXW?|SPY|QQQ)\d{6}[CP]\d{8}$/.test(code)) return result("invalid_contract");
   if (document.querySelector("#submitLogin, input[type=password]"))
     return result("login_required");
@@ -52,13 +53,13 @@ function readDxtradeContract(requested) {
   // Captured time is NOT exchange quote time. Do not mark as fresh or executable.
   return result("observed", { code, bid, ask, capturedAt: Date.now(), quoteTimeVerified: false });
 }
-const DXTRADE_ORIGIN = "https://trade.vanquishtrader.com";
+const DXTRADE_TARGETS = Object.freeze({vanquish: "https://trade.vanquishtrader.com", demo: "https://demo-xt.dx.trade"});
 function isDxtradeUrl(url) {
-  try { return new URL(url).origin === DXTRADE_ORIGIN; } catch { return false; }
+  try { return Object.values(DXTRADE_TARGETS).includes(new URL(url).origin); } catch { return false; }
 }
 function formatDxtradeSnapshot(r) {
   const messages = {
-    wrong_origin: "Wrong website. Only the official Vanquish DXtrade XT origin is allowed.",
+    wrong_origin: "Wrong website. Open the DXtrade site selected in this panel.",
     invalid_contract: "Enter an exact SPX/SPXW/SPY/QQQ OCC option identifier.",
     login_required: "Login required. Sign in yourself on the DXtrade XT website.",
     ambiguous: "Multiple exact rows. Open a single matching chain and try again.",
@@ -89,10 +90,28 @@ function bindDxtradePanel() {
   const extension = location.protocol === "chrome-extension:";
   el("dx-open").disabled = !extension;
   el("dx-scan").disabled = !extension;
-  el("dx-open").onclick = () => chrome.tabs.create({url: DXTRADE_ORIGIN + "/"});
+  const target = el("dx-target");
+  const selectedOrigin = () => Object.hasOwn(DXTRADE_TARGETS, target.value) ? DXTRADE_TARGETS[target.value] : null;
+  target.disabled = !extension;
+  let targetRevision = 0;
+  target.onchange = () => {
+    targetRevision++;
+    out.textContent = "Website changed. No current observation. Real trading disabled.";
+  };
+  el("dx-open").onclick = () => {
+    const origin = selectedOrigin();
+    if (origin) chrome.tabs.create({url: origin + "/"});
+  };
   el("dx-code").oninput = () => { dxReference = null; el("dx-reference").textContent = ""; out.textContent = "No current observation. Real trading disabled."; };
   el("dx-scan").onclick = async () => {
     const requested = el("dx-code").value.trim().toUpperCase().replace(/\s+/g,"");
+    const origin = selectedOrigin();
+    const rev = targetRevision;
+    if (!origin) {
+      out.textContent = formatDxtradeSnapshot({status:"wrong_origin"});
+      return;
+    }
+    const onSelectedSite = (url) => isDxtradeUrl(url) && new URL(url).origin === origin;
     const button = el("dx-scan");
     out.textContent = "Checking visible contract only…";
     if (!/^(SPXW?|SPY|QQQ)\d{6}[CP]\d{8}$/.test(requested)) {
@@ -102,21 +121,22 @@ function bindDxtradePanel() {
     button.disabled = true;
     try {
       // Exact host permission is optional and requested only after the operator presses Scan.
-      if (!await chrome.permissions.request({origins:[DXTRADE_ORIGIN+"/*"]})) {
+      if (!await chrome.permissions.request({origins:[origin+"/*"]})) {
         out.textContent = "Website permission declined. No page read.";
         return;
       }
-      const tabs = (await chrome.tabs.query({currentWindow:true,url:DXTRADE_ORIGIN+"/*"}))
-        .filter((t) => isDxtradeUrl(t.url));
+      if (targetRevision !== rev) return;
+      const tabs = (await chrome.tabs.query({currentWindow:true,url:origin+"/*"}))
+        .filter((t) => onSelectedSite(t.url));
       if (tabs.length !== 1) {
-        out.textContent = "Open exactly one Vanquish DXtrade XT tab in this window.";
+        out.textContent = "Open exactly one tab for the selected DXtrade website in this window.";
         return;
       }
       const observed = await chrome.scripting.executeScript({
-        target:{tabId:tabs[0].id}, func:readDxtradeContract, args:[requested]
+        target:{tabId:tabs[0].id}, func:readDxtradeContract, args:[requested, origin]
       });
       const current = await chrome.tabs.get(tabs[0].id);
-      if (!isDxtradeUrl(current.url) || el("dx-code").value.trim().toUpperCase().replace(/\s+/g,"") !== requested) {
+      if (targetRevision !== rev || !onSelectedSite(current.url) || el("dx-code").value.trim().toUpperCase().replace(/\s+/g,"") !== requested) {
         out.textContent = "Context changed. Scan again.";
         return;
       }

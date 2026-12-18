@@ -394,3 +394,23 @@ Use **Experiments** for entry delays, opening range confirmation, flow, gamma, c
 Compare closed forward paper results with adverse premium shocks per side. Profit and loss includes existing paper fees. An assumed cost is a sensitivity test. Only recorded executable quotes can validate a delay or a different contract.
 
 Use **Timeline** for mock acknowledgment and fill history on a connected private ledger. Data comes from the selected simulation only. No external destination is available. Review account limits, rejected orders and unresolved exits before reading a fill rate.
+
+## Futures Trading Lab
+
+### MES and MNQ paper books
+Choose the contract root and ET session. Check the archived contract, bar coverage and the timestamp of the last worker update before comparing strategies. Paper fills use observed two-sided quotes. Bar replay uses a model. Each strategy has its own budget and its own P/L.
+
+The separate Paper Trading app shows public summaries under **Paper market → MES** or **MNQ**. Detailed fills remain on this dashboard.
+
+## Universal Executor
+
+### Connection coverage
+Read the capability column before interpreting a route. Website observations show visible labels only. They cannot verify account ownership or simulation permissions. External orders stay disabled.
+
+### Paper timing
+The delay runs from the observed signal to the recorded qualifying quote. Check the sample size. These intervals include polling and cannot measure a broker round trip.
+
+## Prop Firm Lab
+
+### Virtual evaluation
+Pick an evaluation profile, instrument and independent book. Only completed sessions with reconciled positions and complete replay bars qualify. The model measures closed trade outcomes against selected limits. It cannot certify compliance or payout eligibility.
