@@ -12,13 +12,14 @@ ROOT = Path(__file__).resolve().parents[1] / "executor-extension"
 SOURCE = (ROOT / "dxtrade.js").read_text()
 CODE = "SPXW261218C07000000"
 URL = "https://trade.vanquishtrader.com/"
+DEMO = "https://demo-xt.dx.trade"
 HEADER = "<tr><th>Symbol</th><th>Bid</th><th>Ask</th></tr>"
 def row(code=CODE, bid="1.20", ask="1.25"):
     return f"<tr><td>{code}</td><td>{bid}</td><td>{ask}</td></tr>"
 def table(rows):
     return "<table>" + HEADER + rows + "</table>"
 
-def scan(page, html, code=CODE, url=URL):
+def scan(page, html, code=CODE, url=URL, expected=URL.rstrip("/")):
     page.goto(url)
     page.set_content(html)
     # Track any attempted click, submission, network call or mutation by the reader.
@@ -28,7 +29,7 @@ def scan(page, html, code=CODE, url=URL):
       document.addEventListener('submit',()=>window.actions++,true);
       window.original = document.body.innerHTML;
     }""")
-    result = page.evaluate("(code) => {" + SOURCE + "\nreturn readDxtradeContract(code);}", code)
+    result = page.evaluate("([code, origin]) => {" + SOURCE + "\nreturn readDxtradeContract(code, origin);}", [code, expected])
     assert page.evaluate("window.actions") == 0
     assert page.evaluate("document.body.innerHTML === window.original")
     return result
@@ -69,12 +70,17 @@ class ObserverTest(unittest.TestCase):
     def test_origin_and_contract(self):
         self.assertEqual(scan(self.page,table(row()),url="https://evil.example/")["status"],"wrong_origin")
         self.assertEqual(scan(self.page,table(row()),code="SPY")["status"],"invalid_contract")
+    def test_demo(self):
+        self.assertEqual(scan(self.page, table(row()), url=DEMO, expected=DEMO)["status"], "observed")
+        self.assertEqual(scan(self.page, '<input type=password>', url=DEMO, expected=DEMO)["status"], "login_required")
+        self.assertEqual(scan(self.page, table(row()), url=DEMO)["status"], "wrong_origin")
+        self.assertEqual(scan(self.page, table(row()), url=URL, expected=DEMO)["status"], "wrong_origin")
     def test_manifest_boundary(self):
         test_manifest_boundary()
 
 def test_manifest_boundary():
     m=json.loads((ROOT/"manifest.json").read_text())
-    assert m["optional_host_permissions"]==["https://trade.vanquishtrader.com/*"]
+    assert m["optional_host_permissions"]==["https://trade.vanquishtrader.com/*", "https://demo-xt.dx.trade/*"]
     assert not m.get("host_permissions")
     assert not m.get("content_scripts")
     assert "connect-src ws://127.0.0.1:8769" in m["content_security_policy"]["extension_pages"]

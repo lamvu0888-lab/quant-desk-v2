@@ -15,8 +15,14 @@
     <main>
       <section id="dxtrade">
         <h2>DXtrade XT · Website observer (preview)</h2>
-        <p>Read a visible exact option contract on the actual Vanquish web trader. No order entry, clicks, or broker routing. Quote freshness is not verified.</p>
-        <button id="dx-open">Open actual DXtrade XT</button>
+        <p>Read a visible exact option contract on the selected DXtrade website. No order entry, clicks, or broker routing. Quote freshness is not verified.</p>
+        <label>DXtrade website
+          <select id="dx-target">
+            <option value="vanquish">Vanquish DXtrade XT</option>
+            <option value="demo">Devexperts DXtrade XT demo</option>
+          </select>
+        </label>
+        <button id="dx-open">Open selected DXtrade site</button>
         <label>Exact OCC contract<input id="dx-code" autocomplete="off" placeholder="SPY…C…"></label>
         <button id="dx-scan">Scan displayed quote</button>
         <p id="dx-reference"></p>
@@ -58,7 +64,7 @@
         <article id="live"></article>
       </div>
       <footer>
-        Quant Desk Executor 1.1 &nbsp; · &nbsp; Mock lab + DXtrade XT observer &nbsp; ·
+        Quant Desk Executor 1.2 &nbsp; · &nbsp; Mock lab + DXtrade XT observer &nbsp; ·
         &nbsp; External routing locked
       </footer>
     </main>
