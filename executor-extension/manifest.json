@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Quant Desk Executor",
-  "version": "1.1.0",
-  "description": "Quant Desk mock execution and read-only Vanquish DXtrade XT preview. External order submission disabled.",
+  "version": "1.2.0",
+  "description": "Quant Desk mock execution and read-only DXtrade XT preview. External order submission disabled.",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",
@@ -23,6 +23,7 @@
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8769"
   },
   "optional_host_permissions": [
-    "https://trade.vanquishtrader.com/*"
+    "https://trade.vanquishtrader.com/*",
+    "https://demo-xt.dx.trade/*"
   ]
 }
