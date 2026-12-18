@@ -1,10 +1,10 @@
 name: Mock Executor smoke
 on:
   pull_request:
-    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', '.github/workflows/mock-executor.yml']
+    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', 'tests/test_paper_universal.py', '.github/workflows/mock-executor.yml']
   push:
     branches: [feat/mock-executor]
-    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', '.github/workflows/mock-executor.yml']
+    paths: ['executor-extension/**', 'execution_lab/**', 'tools/mock_browser.py', 'tests/test_paper_universal.py', '.github/workflows/mock-executor.yml']
   workflow_dispatch:
 permissions:
   contents: read

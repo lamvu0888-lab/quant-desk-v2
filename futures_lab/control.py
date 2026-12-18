@@ -35,7 +35,7 @@ def latest(connect, root, day=None):
     return scope, at, s
 
 
-def report(s):
+def report(s, marks=None):
     result = []
     for name in STRATEGIES:
         trades = s["trades"][name]
@@ -43,6 +43,12 @@ def report(s):
         result.append({"Strategy": name, "Signals": s["evaluations"][name],
                        "Closed": len(trades), "Net ($)": stats["net"] if trades else None,
                        "Win %": stats["win_rate"], "Drawdown ($)": stats["max_drawdown"] if trades else None})
+        if marks is not None:
+            item=result[-1]
+            item["Realized ($)"]=item.pop("Net ($)")
+            value=marks.get(name,0)
+            item["Unrealized ($)"]=None if value is None else value/100
+            item["Session P/L ($)"]=None if value is None else round(stats["net"]+value/100,2)
     return result
 
 
@@ -73,6 +79,20 @@ def public_book(connect, root):
     st.caption(f"Trade date {day} · Updated {eastern(at)} · Historical snapshot")
     if market!="Closed" and (datetime.now(timezone.utc)-time_of(at)).total_seconds()>90:
         st.warning("No recent session update. Check market hours and the worker before relying on this snapshot.")
+    from .performance import prior_realized, performance, cards
+    try:
+        prior=prior_realized(connect,root,day)
+    except Exception:
+        prior=None
+        st.warning("Prior history unavailable or unresolved. All-time P/L withheld.")
+    result=performance(root,s,datetime.now(timezone.utc),prior)
+    st.html(cards(result,cumulative=True))
+    st.caption(f"{root} · All-time realized plus open P/L across independent strategies. "
+               "Trades can overlap. Open P/L uses the recorded bid for longs and ask for shorts, net of estimated fees.")
+    if result.unrealized is None:
+        st.warning("Open and total P/L unavailable until positions and a fresh matching quote are verified.")
+    elif s["positions"]:
+        st.caption(f'{len(s["positions"])} open · Marked {eastern(s["quote"]["at"])}')
     a,b,c = st.columns(3)
     a.metric("Closed bars",len(s["bars"]))
     b.metric("Signals",sum(s["evaluations"].values()))
@@ -85,9 +105,9 @@ def public_book(connect, root):
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
-    st.caption("Each strategy has an independent paper book.")
-    rows=report(s)
-    active=[r for r in rows if r["Signals"] or r["Closed"]]
+    st.caption("Selected session · Independent strategy results")
+    rows=report(s,result.marks)
+    active=[r for r in rows if r["Signals"] or r["Closed"] or r["Strategy"] in result.marks]
     if active: st.dataframe(active,hide_index=True,width="stretch")
     with st.expander("All strategies"):
         st.dataframe(rows,hide_index=True,width="stretch")
