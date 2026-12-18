@@ -62,8 +62,8 @@ def verified_bar_entitlement(payload, snapshot, contract, now):
     return {"symbol":contract, "delay_minutes":0, "result":records(payload,contract)}
 
 
-def activity(bars_payload, footprint_payload, contract, now, day):
-    bounds = rth_bounds(day)
+def activity(bars_payload, footprint_payload, contract, now, day, *, session_bounds=None):
+    bounds = session_bounds or rth_bounds(day)
     if not bounds or reported_delay(bars_payload, contract) != 0:
         raise DataError('Futures bars require explicit zero-delay data and a regular session')
     from terminal_data import positive
@@ -79,6 +79,8 @@ def activity(bars_payload, footprint_payload, contract, now, day):
         bars[stamp] = number(row.get('volume'), 'futures contracts', minimum=0)
     points = [{'time': (stamp + timedelta(minutes=1)).isoformat(), 'volume': volume,
                **prices[stamp], 'delta': None, 'cvd': None} for stamp, volume in sorted(bars.items())]
+    if session_bounds is not None:
+        return points  # The separate cash-hours footprint is never a Globex input.
     signed = footprint_points(footprint_payload, contract, now, day)
     return merge_footprint(points, signed) if signed else points
 

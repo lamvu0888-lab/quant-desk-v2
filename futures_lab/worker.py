@@ -1,36 +1,46 @@
-"""Elected paper-worker side task; verified Webull closed bars and Schwab quote paper fills."""
+"""Elected paper-worker side task. Verified Globex candles and Schwab quote paper fills."""
 from datetime import datetime, timedelta, timezone
 from .engine import (VERSION,SPEC,TICK,FEE,DAILY,STRATEGIES,normalize_bars,
-                     contiguous,evaluate,replay,entry,pnl,summarize,time_of,num,aligned,same_contract,contract_key)
+                     research_signals,replay,entry,pnl,summarize,time_of,num,aligned,same_contract,contract_key)
 import hashlib
 import json
 import re
 
 KIND="futures_lab_session_v1"
-def quote(root,body,now,contract):
+def quote(root,body,now,contract,*,diagnostics=None):
     """Only exact active quarterly contract, fresh two-sided sized tick-aligned book."""
+    def stage(name):
+        if diagnostics is not None: diagnostics["quote_check"]=name
+    stage("contract identity")
     try:
         keys=[k for k in body if k=="/"+root or re.fullmatch("/"+root+r"[HMUZ]\d{2}",k)]
         if len(keys)!=1: return None
         obj=body[keys[0]];ref=obj["reference"];q=obj["quote"]
+        stage("real-time active flag")
         if obj.get("assetMainType")!="FUTURE" or obj.get("realtime") is not True or ref.get("futureIsActive") is not True: return None
+        stage("quarterly contract")
         active=ref.get("futureActiveSymbol") or obj.get("symbol")
         if not active: return None
         active="/"+active.lstrip("/")
         month,year=contract_key(root,active)
         if len(year)!=2 or (int(year)+2000-now.year)*12+dict(H=3,M=6,U=9,Z=12)[month]-now.month not in range(0,13): return None
         if keys[0] not in ("/"+root,active) or obj.get("symbol") not in ("/"+root,active) or not same_contract(root,contract,active): return None
+        stage("multiplier or expiration")
         if ref.get("futureMultiplier") is not None and num(ref["futureMultiplier"])!=SPEC[root]: return None
         if ref.get("futureExpirationDate") is not None and time_of(ref["futureExpirationDate"])<=now: return None
+        stage("source integrity")
         if any(x.get("delayed") or x.get("stale") or x.get("sandbox") or x.get("source") in ("sandbox","demo","preview") for x in (obj,ref,q)): return None
+        stage("quote age")
         bt=time_of(q.get("bidTime") or q["quoteTime"]);at=time_of(q.get("askTime") or q["quoteTime"])
         if not all(timedelta(0)<=now-t<=timedelta(seconds=5) for t in (bt,at)): return None
+        stage("price, size or spread")
         bid,ask,bs,az=(num(q[k]) for k in ("bidPrice","askPrice","bidSize","askSize"))
         if not (0<bid<=ask and ask-bid<=4*TICK and bs>=1 and az>=1 and aligned(bid) and aligned(ask)): return None
+        stage("verified")
         return dict(contract=active,bid=bid,ask=ask,bid_size=bs,ask_size=az,at=min(bt,at).isoformat(),observed=now.isoformat(),source="Schwab")
     except (KeyError,TypeError,ValueError,OverflowError,AttributeError,OSError): return None
 
-def independent_book(root,raw,received):
+def independent_book(root,raw,received,diagnostics=None):
     if not isinstance(raw,dict): return None
     for obj in raw.values():
         if isinstance(obj,dict):
@@ -38,7 +48,7 @@ def independent_book(root,raw,received):
             if not isinstance(ref,dict): continue
             code=ref.get("futureActiveSymbol") or obj.get("symbol")
             if isinstance(code,str) and re.fullmatch("/?"+root+r"[HMUZ]\d{2}",code):
-                return quote(root,raw,received,code)
+                return quote(root,raw,received,code,diagnostics=diagnostics)
     return None
 
 def blank(day):
@@ -61,9 +71,15 @@ def cancel_pending(root,s,now,reason):
         reject(s,reason)
     s["pending"]={}
 
-def advance(root,s,bars,book,now,opened,closed):
+def advance(root,s,bars,book,now,opened,closed,cash_open=None):
     """Never recreate missed entries; only a quote after observation may fill a pending signal."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False: raise ValueError("paper-only invariant")
+    if not opened<=now<closed:
+        cancel_pending(root,s,now,"session closed")
+        return
+    if book and (not opened<=time_of(book["at"])<=now or now-time_of(book["at"])>timedelta(seconds=5)
+                 or s.get("contract") and not same_contract(root,s["contract"],book["contract"])):
+        book=None
     for name,p in list(s["positions"].items()):
         if not book or not same_contract(root,p["contract"],book["contract"]) or time_of(book["at"])<=time_of(p["filled_at"]): continue
         px=book["bid"] if p["side"]==1 else book["ask"]
@@ -89,10 +105,11 @@ def advance(root,s,bars,book,now,opened,closed):
         del s["pending"][name]
     if not bars or bars[-1]["time"]==s["last_bar"]: return
     s["last_bar"]=bars[-1]["time"]
-    if (time_of(bars[0]["time"])!=opened+timedelta(minutes=1) or not contiguous(bars) or
-        not timedelta(0)<=now-time_of(bars[-1]["time"])<=timedelta(seconds=85) or now>=closed-timedelta(minutes=6)):
+    if (not timedelta(0)<=now-time_of(bars[-1]["time"])<=timedelta(seconds=85) or now>=closed-timedelta(minutes=6)):
         reject(s,"stale/incomplete closed bars or cutoff");return
-    for name,sig in evaluate(bars).items():
+    signals, count, complete = research_signals(bars,opened,cash_open)
+    s.update(continuous_minutes=count,anchor_complete=complete)
+    for name,sig in signals.items():
         s["evaluations"][name]+=1
         if name not in s["positions"] and name not in s["pending"] and sum(t["pnl"] for t in s["trades"][name])>-DAILY:
             ident=record_decision(root,s,name,sig,now,"pending",sig["reason"])
@@ -112,17 +129,55 @@ def save(j,root,day,now,s):
         db.execute(j.sql("INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload) VALUES(?,?,?,?,?,?) "
                          "ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,payload=excluded.payload"),
                    (ident,root,KIND,day,now.isoformat(timespec="microseconds"),json.dumps(s,allow_nan=False,separators=(",",":"))))
+
+def collect(root,s,feed,streamed,sample,opened,closed,now):
+    """Append only. Retain exact prior observations across rolling Webull requests/restarts."""
+    snap=feed.snapshot if feed and not feed.error else None
+    webull_ok=snap and not snap.meta.get("sandbox") and snap.meta.get("delay_minutes")==0
+    source=s.get("bar_source")
+    if source=="Webull" or (not source and webull_ok and
+                            (not sample or same_contract(root,feed.obj.get("contract"),sample["contract"]))):
+        if not webull_ok: raise ValueError("unverified feed")
+        code=feed.obj["contract"]
+        if snap.meta.get("symbol")!=code: raise ValueError("contract mismatch")
+        contract_key(root,code)
+        incoming=normalize_bars(feed.obj["points"],opened,closed,now)
+        source="Webull"
+    else:
+        code=(sample or {}).get("contract") or s.get("contract")
+        if not code: raise ValueError("Schwab book unavailable")
+        if any(b is None for b in streamed): raise ValueError("bar history revised or truncated")
+        incoming=normalize_bars(streamed,opened,closed,now)
+        source="Schwab"
+    if s["contract"] and s["contract"]!=code: raise ValueError("rollover: no mixed histories")
+    if not incoming: raise ValueError("no completed bars")
+    previous={b["time"]:b for b in s["bars"]}
+    for bar in incoming:
+        if bar["time"] in previous and previous[bar["time"]]!=bar:
+            raise ValueError("bar history revised or truncated")
+        if s["bars"] and bar["time"]<=s["bars"][-1]["time"] and bar["time"] not in previous:
+            continue  # Never retroactively fill a gap that affected paper decisions.
+        previous[bar["time"]]=bar
+    bars=list(previous.values())
+    if now-time_of(bars[-1]["time"])>timedelta(seconds=85):
+        raise ValueError("stale bars")
+    s.update(bars=bars,contract=code,bar_source=source)
+
+
 def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
-    from market_session import active_session,rth_bounds
-    day=str(active_session(now));opened,closed=rth_bounds(day)
-    # Cash RTH only; no overnight entries or stale after-close simulated fills.
-    regular=opened<=now<closed
-    if not regular and now>closed+timedelta(minutes=30): return
+    from market_session import rth_bounds
+    from .sessions import window
+    current=window(now)
+    if not current: return
+    date,opened,closed=current
+    day=str(date)
+    cash=rth_bounds(date)
+    cash_open=cash[0] if cash else None
     raw={}
-    if regular and schwab:
+    stream=getattr(schwab,"paper_stream",None)
+    if now<closed and schwab:
         try: raw=schwab.client._get("/quotes",{"symbols":"/MES,/MNQ","fields":"quote,reference"})
         except Exception: pass
-    received=datetime.now(timezone.utc)
     for root in SPEC:
         if stopping and stopping.is_set(): return
         prior=j.records(root,KIND,scope=day,limit=1)
@@ -131,74 +186,54 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
             previous=j.records(root,KIND,limit=1)
             if previous and (previous[0]["payload"].get("positions") or previous[0]["payload"].get("status")=="prior session unresolved; entries blocked"):
                 s["status"]="prior session unresolved; entries blocked"
-                assert_lock();save(j,root,day,received,s);continue
-        if s["status"]=="prior session unresolved; entries blocked": continue
-        if not regular:
-            # Attempt to complete the archive only; never fill from after-close history.
-            if s.get("bar_source")=="Schwab":
-                stream=getattr(schwab,"paper_stream",None)
-                if stream and s["contract"]:
-                    from .stream_bars import history
-                    try:
-                        s["bars"]=history(s["bars"],stream.lab_bars(day,root,s["contract"]),opened,closed,closed)
-                    except ValueError: pass
-            elif webull:
-                try:
-                    feed=webull.futures_activity(root,received,day)
-                    snap=feed.snapshot;code=feed.obj.get("contract")
-                    if (not feed.error and snap and not snap.meta.get("sandbox") and snap.meta.get("delay_minutes")==0
-                        and snap.meta.get("symbol")==code and code and (not s["contract"] or s["contract"]==code)):
-                        contract_key(root,code)
-                        bars=normalize_bars(feed.obj["points"],opened,closed,received)
-                        if bars and bars[:len(s["bars"])]==s["bars"]:
-                            s["contract"]=code;s["bars"]=bars
-                except Exception: pass
-            if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
-                s["replay"]=replay(root,s["bars"],opened,closed)
-            cancel_pending(root,s,received,"session closed")
-            s["quote"]=None
-            s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
-            assert_lock();save(j,root,day,received,s);continue
-        sample=independent_book(root,raw,received)
+            s["version"]=VERSION+"-globex.1"
+        received=datetime.now(timezone.utc)
+        if received<opened or received>=closed+timedelta(minutes=30): return
+        s.update(opened=opened.isoformat(),closed=closed.isoformat())
+        if s["status"]=="prior session unresolved; entries blocked":
+            if not prior:
+                assert_lock();save(j,root,day,received,s)
+            continue
+        trading=opened<=received<closed
+        s["quote_check"]=("quote unavailable" if not raw else "active symbol missing") if trading else "closed"
+        sample=independent_book(root,raw,received,s) if trading else None
+        if sample and time_of(sample["at"])<opened: sample=None
         s["quote"]=sample
-        stream=getattr(schwab,"paper_stream",None)
         try:
             streamed=[]
-            if sample and stream and hasattr(stream,"lab_bars"):
-                streamed=stream.lab_bars(day,root,sample["contract"])
-            feed=webull.futures_activity(root,received,day) if webull and s.get("bar_source")!="Schwab" else None
-            snap=feed.snapshot if feed and not feed.error else None
-            if s.get("bar_source")=="Schwab" or (not s["bars"] and not snap and sample and stream):
-                from .stream_bars import history
-                if not sample: raise ValueError("Schwab book unavailable")
-                code=sample["contract"]
-                if s["contract"] and code!=s["contract"]: raise ValueError("rollover: no mixed histories")
-                bars=history(s["bars"],streamed,opened,closed,received)
-                s["bar_source"]="Schwab"
-            else:
-                if not snap or snap.meta.get("sandbox") or snap.meta.get("delay_minutes")!=0:
-                    raise ValueError("unverified feed")
-                code=feed.obj["contract"]
-                if snap.meta.get("symbol")!=code: raise ValueError("contract mismatch")
-                contract_key(root,code)
-                if s["contract"] and s["contract"]!=code: raise ValueError("rollover: no mixed histories")
-                bars=normalize_bars(feed.obj["points"],opened,closed,received)
-                s["bar_source"]="Webull"
-            if not bars: raise ValueError("no completed bars")
-            if s["bars"] and bars[:len(s["bars"])]!=s["bars"]:
-                # Never rewrite historical paper evidence on a provider revision.
-                raise ValueError("bar history revised or truncated")
-            s["contract"]=code;s["bars"]=bars
-            book=quote(root,raw,received,code)
-            s["status"]=s["bar_source"]+(" · verified bars and quote" if book else " · verified bars; quote unavailable, fills blocked")
-            s["quote"]=book
-            advance(root,s,bars,book,received,opened,closed)
+            contract=(sample or {}).get("contract") or s["contract"]
+            if contract and stream and hasattr(stream,"lab_bars") and s.get("bar_source")!="Webull":
+                streamed=stream.lab_bars(day,root,"/"+contract.lstrip("/"))
+            feed=None
+            if webull and s.get("bar_source")!="Schwab":
+                feed=webull.globex_activity(root,day)
+                s["webull_check"]=("access denied" if feed.error and feed.error.status=="FUTURES ACCESS DENIED"
+                                   else "unavailable" if feed.error else "received" if feed.snapshot else "waiting")
+            collect(root,s,feed,streamed,sample,opened,closed,min(received,closed))
+            if sample and not same_contract(root,s["contract"],sample["contract"]):
+                raise ValueError("contract mismatch")
+            s["status"]=s["bar_source"]+(" · verified bars and quote" if sample else " · verified bars; quote unavailable, fills blocked")
+            ready=True
         except Exception as exc:
-            detail=str(exc) if str(exc) in ("Schwab book unavailable","incomplete Schwab history","stale Schwab history","awaiting exact Schwab candles","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
+            detail=str(exc) if str(exc) in ("Schwab book unavailable","stale bars","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
             s["status"]="data blocked: "+detail
-            # Existing stop/target management still uses a valid same-contract quote.
-            if s["contract"]:
-                book=quote(root,raw,received,s["contract"]);s["quote"]=book
-                cancel_pending(root,s,received,"feed blocked")
-                advance(root,s,[],book,received,opened,closed)
+            ready=False
+        if not trading:
+            if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
+                s["replay"]=replay(root,s["bars"],opened,closed,cash_open)
+                s["replay"]["bars"]=len(s["bars"])
+            cancel_pending(root,s,received,"session closed")
+            s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
+        else:
+            if not ready: cancel_pending(root,s,received,"feed blocked")
+            # Recheck quote age after reads and normalization. Never submit or infer an exit.
+            at=datetime.now(timezone.utc)
+            book=quote(root,raw,at,s["contract"],diagnostics=s) if s["contract"] and sample else None
+            if s["contract"] and not book:
+                s["quote"]=None
+                if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
+            advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
         assert_lock();save(j,root,day,received,s)
+    if stream and stopping is not None and hasattr(stream,"start_lab"):
+        assert_lock()
+        stream.start_lab(date,opened,closed,lambda: not stopping.is_set())

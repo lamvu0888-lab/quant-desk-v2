@@ -213,7 +213,7 @@ class WebullFeedStore:
         if kind == "footprint":
             return 20 if opened else 180
         if kind in ("futures", "futures_footprint"):
-            if not opened:
+            if not opened and not snapshot.meta.get("globex"):
                 return 180
             points = snapshot.data.get("points", [])
             last = time_or_none(points[-1].get("time")) if points else None
@@ -340,9 +340,24 @@ class WebullFeedStore:
             cached = self._entries["futures_footprint"].get((contract, str(day)))
             return contract, cached.feed if cached else Feed()
 
+    def globex_activity(self, root, day):
+        # A separate key keeps overnight bars out of the SPX cash-session proxy.
+        key = (root, str(day), "globex")
+        with self._lock:
+            entry = self._entry("futures", key)
+            if not (self._closed or entry.feed.loading) and time.monotonic() >= entry.due:
+                self._schedule("futures", {key: entry}, self._read_futures, key)
+            return entry.feed
+
     def _read_futures(self, key):
-        root, day = key
-        opened, closed = rth_bounds(day)
+        root, day = key[:2]
+        extended = len(key) == 3 and key[2] == "globex"
+        if extended:
+            from datetime import date
+            from futures_lab.sessions import bounds
+            opened, closed = bounds(date.fromisoformat(day))
+        else:
+            opened, closed = rth_bounds(day)
         now = datetime.now(UTC)
         client = self._client()
         if not (contract := self._futures_contracts.get(key)):
@@ -352,10 +367,11 @@ class WebullFeedStore:
             self._futures_contracts[key] = contract
             if len(self._futures_contracts) > 16:
                 self._futures_contracts.popitem(last=False)
+        start = max(opened, min(now, closed) - 419 * MINUTE) if extended else opened
         bars = WebullFeedStore._background_request(self,"Futures candles", client.data.futures_market_data.get_futures_history_bars,
                               symbols=contract, category="US_FUTURES", timespan="M1",
                               count="420", real_time_required=True,
-                              start_time=int(opened.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
+                              start_time=int(start.timestamp() * 1000), end_time=int(min(now, closed).timestamp() * 1000))
         if not _symbol_in_payload(bars, contract):
             raise DataError("Futures candles: the requested contract identity is unverified.")
         # The documented bars response has no delay field. Keep the live entitlement
@@ -366,9 +382,9 @@ class WebullFeedStore:
             bars = verified_bar_entitlement(bars, quote, contract, datetime.now(UTC))
         # Use the request start, not receipt, to reject a forming minute even if
         # the download crossed its close. Explicitly unclosed bars stay excluded.
-        points = activity(bars, None, contract, now, day)
+        points = activity(bars, None, contract, now, day, session_bounds=(opened, closed)) if extended else activity(bars, None, contract, now, day)
         return {key: Snapshot({"contract": contract, "points": points},
-                              {"symbol": contract, "delay_minutes": 0,
+                              {"symbol": contract, "delay_minutes": 0, **({"globex": True} if extended else {}),
                                "sandbox": self.settings.endpoint == "api.sandbox.webull.com"}, datetime.now(UTC))}
 
     def _read_futures_footprint(self, key):

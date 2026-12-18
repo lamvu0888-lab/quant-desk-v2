@@ -45,10 +45,10 @@ def render(j, operator="", local=False):
     )
     section = st.radio(
         "Execution research",
-        ["Execution costs", "Prop Firm Lab", "Accounts", "Timeline", "Diagnostics"],
+        ["Execution costs", "Model assumptions", "Accounts", "Timeline", "Diagnostics"],
         horizontal=True,
     )
-    if section == "Prop Firm Lab":
+    if section == "Model assumptions":
         st.subheader("Evaluation models")
         grid(
             [

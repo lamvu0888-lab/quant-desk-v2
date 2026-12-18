@@ -194,7 +194,9 @@ def test_contract_page_and_risk_limits(monkeypatch):
     for ticker in ("SPX","QQQ"):
         app.button(key="watch_"+ticker).click().run()
         assert not app.exception
-    app.selectbox(key="desk_page").set_value("Learning").run()
+    app.selectbox(key="desk_page").set_value("Labs").run()
+    app.radio(key="lab_choice").set_value("Learning").run()
+    app.selectbox(key="learning_view").set_value("Options models").run()
     assert not app.exception
 
 

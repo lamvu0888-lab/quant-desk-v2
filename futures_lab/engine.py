@@ -158,14 +158,36 @@ def summarize(trades):
     win=sum(x for x in xs if x>0);loss=-sum(x for x in xs if x<0)
     return dict(trades=len(xs),net=round(sum(xs),2),win_rate=round(100*sum(x>0 for x in xs)/len(xs),1) if xs else None,
                 max_drawdown=round(dd,2),profit_factor=round(win/loss,2) if loss else None)
-def replay(root,bars,opened,closed):
+def research_signals(bars,opened,cash_open=None):
+    """Reset indicators at the cash open. Never bridge holes or invent a session start."""
+    anchor = cash_open if cash_open and time_of(bars[-1]["time"]) > cash_open else opened
+    start = len(bars)-1
+    while start and time_of(bars[start-1]["time"]) > anchor:
+        if time_of(bars[start]["time"])-time_of(bars[start-1]["time"]) != timedelta(minutes=1):
+            break
+        start -= 1
+    window = bars[start:]
+    complete = time_of(window[0]["time"]) == anchor+timedelta(minutes=1)
+    signals = evaluate(window)
+    if not complete:
+        # After startup/gaps only local patterns with a complete lookback can qualify.
+        local = {"Breakout retest", "Failed breakout reversal", "Range reversal",
+                 "Market structure breakout", "Liquidity sweep reversal", "Volume expansion breakout",
+                 "Compression expansion", "Support/resistance bounce"}
+        signals = {k:v for k,v in signals.items() if k in local}
+    return signals, len(window), complete
+
+
+def replay(root,bars,opened,closed,cash_open=None):
     """Conservative next-bar open + 1 adverse tick; stop-first ambiguous bars. No fills on gaps."""
     trades={s:[] for s in STRATEGIES};positions={};pending={}
     if not bars or time_of(bars[0]["time"])!=opened+timedelta(minutes=1) or not contiguous(bars):
         return {"status":"blocked: incomplete/gapped prefix","metrics":{}}
     cutoff=closed-timedelta(minutes=5)
+    day_start=0
     for i,b in enumerate(bars):
         at=time_of(b["time"])
+        if cash_open and at==cash_open+timedelta(minutes=1): day_start=i
         for name,sig in pending.items():
             if name not in positions and at<=cutoff and sum(t["pnl"] for t in trades[name])>-DAILY:
                 p=entry(root,sig,b["open"]+sig["side"]*TICK)
@@ -180,7 +202,7 @@ def replay(root,bars,opened,closed):
             else: continue
             trades[name].append(dict(pnl=pnl(root,p,price),reason=reason));del positions[name]
         if at<cutoff-timedelta(minutes=1):
-            pending={n:s for n,s in evaluate(bars[:i+1]).items() if n not in positions}
+            pending={n:s for n,s in evaluate(bars[day_start:i+1]).items() if n not in positions}
     return dict(status="complete" if time_of(bars[-1]["time"])>=closed else "partial",
                 bars=len(bars),open_unresolved=len(positions),metrics={n:summarize(t) for n,t in trades.items()},
                 model="Next-bar open + one adverse tick; stop-first ambiguous OHLC; simulated commissions; not measured executions")
