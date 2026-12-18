@@ -270,3 +270,40 @@ def test_conflicting_duplicate_bar_cannot_certify_cash_coverage():
     conflict=dict(series[1],high=999)
     out=summarize([*series, conflict],start,start+3*FIVE,FIVE)
     assert out["bars"] == 2 and out["high"] != 999
+
+
+def test_same_open_low_close_high_uses_real_prior_opening_range(tmp_path):
+    prior = calendar().previous_session(str(AT.date())).date()
+    op, cl = rth_bounds(prior)
+    bars = rows(op, (cl-op)//MIN, MIN)
+    bars[0].update(open=98)
+    bars[-1].update(high=110, close=110)
+    broker = Mock()
+    broker.get.return_value = schwab_feed(bars, AT, session=str(prior))
+    j = Journal(tmp_path/"prior.sqlite", dsn="")
+    monitor = ScenarioMonitor(j, clock=lambda: AT, webull=None, schwab=broker)
+    try:
+        queued = monitor.draft("SPX", str(AT.date()), AT)
+        assert queued["state"] == "queued"
+        snap = queued["input"]
+        assert snap["spot"] == 110 and snap["source"] == "Schwab"
+        assert snap["levels"] == {"RTH open":98, "RTH low":98, "RTH high":110, "RTH close":110,
+                                  "Prior 15m high":103, "Prior 15m close":101}
+        assert "Prior 15m high" in openai_schema("plan", snap)["properties"]["legs"]["properties"]["A"]["properties"]["trigger"]["enum"]
+        assert len(session_context("SPX", AT+30*MIN, None, broker)[1]) == 4
+    finally:
+        monitor.close()
+
+
+def test_no_synthetic_prices_from_two_price_or_incomplete_history():
+    prior = calendar().previous_session(str(AT.date())).date()
+    op, cl = rth_bounds(prior)
+    bars = rows(op, (cl-op)//MIN, MIN)
+    for bar in bars:
+        bar.update(open=98,close=103)
+    broker = Mock()
+    broker.get.return_value = schwab_feed(bars, AT, session=str(prior))
+    assert len(set(session_context("SPX", AT, None, broker)[1].values())) == 2
+    bars[14].update(close=101)
+    bars.pop()
+    assert session_context("SPX", AT, None, broker)[1] == {}

@@ -6,6 +6,8 @@ from terminal_data import positive
 WINDOWS = {"RTH": "Prior session", "PRE": "Premarket", "ATH": "After-hours", "OVN": "Overnight"}
 CASH_LABELS = {f"{code} {field}": f"{window} {field}" for code, window in WINDOWS.items()
                for field in ("open", "high", "low", "close")}
+CASH_LABELS.update({f"Prior {minutes}m {field}": f"Prior session first {minutes}m {field}"
+                    for minutes in (15, 60) for field in ("high", "low", "close")})
 
 
 def price_text(price):
