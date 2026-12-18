@@ -7,52 +7,79 @@ def rows(j,root):
 
 def render(j):
     import streamlit as st
-    st.warning("PAPER ONLY · Real orders disabled. Independent strategy research books; do not add their P/L together as a portfolio.")
-    st.caption("Futures rules are adapted hypotheses, not exact option-strategy parity. Regular NYSE hours only. Quote fills require same-contract fresh sized Schwab bid/ask; replay is an OHLC model.")
-    root=st.segmented_control("Contract root",list(SPEC),default="MES",key="futures_lab_root") or "MES"
+    from datetime import datetime, timezone
+    from .sessions import HOURS, phase
+    from .control import eastern, report
+    from .evidence import movement
+    from .engine import time_of
+    now=datetime.now(timezone.utc)
+    st.caption(f"Paper only · {HOURS}")
+    st.write("Market schedule · "+phase(now))
+    left,right=st.columns(2)
+    root=left.segmented_control("Paper book",list(SPEC),default="MES",key="futures_lab_root") or "MES"
     data=rows(j,root)
     if not data:
-        st.info("No verified futures sessions archived yet. The paper worker needs verified live futures data during regular US equity hours.")
-        st.dataframe([{"Strategy":n,"Status":"Awaiting input"} for n in STRATEGIES],hide_index=True)
-    else:
-        scopes=[r["scope"] for r in data]
-        day=st.selectbox("ET session",scopes,key="futures_lab_session")
-        record=next(r for r in data if r["scope"]==day);s=record["payload"]
-        cols=st.columns(4)
-        cols[0].metric("Contract",s["contract"] or "Unverified")
-        cols[1].metric("Closed bars",len(s["bars"]))
-        cols[2].metric("Open research books",len(s["positions"]))
-        cols[3].metric("Pending signals",len(s["pending"]))
-        from .control import eastern
-        from .evidence import movement
-        st.caption(f"""Bars from {s.get("bar_source") or "unverified source"} · {s.get("quote_count",0)} distinct verified book samples""")
-        st.dataframe([movement(s["bars"])],hide_index=True)
-        st.caption(f"{s['status']} · Last worker record {eastern(record['origin'])} · {s['version']}")
+        st.info(f"{root} · No saved session yet. Waiting for a worker update.")
+        return
+    day=right.selectbox("Trade date · ET",[r["scope"] for r in data],key="futures_lab_session_"+root)
+    record=next(r for r in data if r["scope"]==day)
+    s=record["payload"]
+    st.caption(f"{s['contract'] or root} · {s['status']} · Updated {eastern(record['origin'])}")
+    if s["positions"] and (not s.get("quote") or "unresolved" in s["status"]):
+        st.error("Paper positions need reconciliation. No exit price assumed.")
+    if day==data[0]["scope"] and phase(now)!="Closed" and (now-time_of(record["origin"])).total_seconds()>90:
+        st.warning("Worker snapshot is stale. Check the feed and worker.")
+    a,b,c,d=st.columns(4)
+    a.metric("Signals",sum(s["evaluations"].values()))
+    b.metric("Pending",len(s["pending"]))
+    c.metric("Open",len(s["positions"]))
+    d.metric("Closed",sum(map(len,s["trades"].values())))
+    if s.get("continuous_minutes",22)<22:
+        st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
+    elif s.get("anchor_complete") is False:
+        st.caption("Partial history · Session-dependent strategies paused.")
+    active=[row for row in report(s) if row["Signals"] or row["Closed"] or row["Strategy"] in s["positions"]]
+    if active:
+        st.caption("Each strategy has its own paper balance. Results are independent.")
+        st.dataframe(active,hide_index=True,width="stretch")
+    elif s["bars"]:
+        st.caption("No qualifying signals recorded.")
+    with st.expander("Chart and data quality"):
+        st.caption(f'{len(s["bars"])} closed bars · {s.get("quote_count",0)} verified quotes · {s["version"]}')
+        if s.get("quote_check"):
+            st.caption("Quote check · "+s["quote_check"])
+        if s.get("webull_check") and s.get("bar_source")!="Schwab":
+            st.caption("Webull candles · "+s["webull_check"])
         if s.get("quote"):
-            q=s["quote"];st.write(f"Last recorded book: {q['bid']:.2f} / {q['ask']:.2f} · {eastern(q['at'])} (historical observation, not current quote)")
+            q=s["quote"]
+            st.write(f"Recorded bid / ask · {q['bid']:.2f} / {q['ask']:.2f} · {eastern(q['at'])}")
         if s["bars"]:
             import pandas as pd
-            frame=pd.DataFrame(s["bars"]);frame["time"]=pd.to_datetime(frame["time"],utc=True).dt.tz_convert("America/New_York")
+            frame=pd.DataFrame(s["bars"])
+            frame["time"]=pd.to_datetime(frame["time"],utc=True).dt.tz_convert("America/New_York")
             st.line_chart(frame.set_index("time")[["close"]])
-        st.subheader("Forward paper evidence")
-        st.dataframe([dict(strategy=n,signals=s["evaluations"][n],open=n in s["positions"],**summarize(s["trades"][n])) for n in STRATEGIES],hide_index=True)
-        st.write("Rejected evidence",s["rejections"])
-        if s.get("replay"):
-            r=s["replay"];st.subheader("Historical bar replay")
-            st.caption(r["status"]+" · "+r.get("model","No valid bar coverage"))
-            st.dataframe([dict(strategy=n,**v) for n,v in r["metrics"].items()],hide_index=True)
-        else: st.info("Replay not yet completed. No inferred trades or returns.")
-        st.subheader("Individual paper fills")
-        st.dataframe([dict(strategy=n,**{k:eastern(v) if k in ("time","filled_at","exit_at","seen_at") else v for k,v in t.items()}) for n,ts in s["trades"].items() for t in ts],hide_index=True)
-    with st.expander("Prerequisites and untested strategies"):
+            st.dataframe([movement(s["bars"])],hide_index=True)
+    with st.expander("All strategies, fills and rejections"):
+        st.dataframe(report(s),hide_index=True,width="stretch")
+        if s["rejections"]:
+            st.dataframe([{"Reason":k,"Count":v} for k,v in s["rejections"].items()],hide_index=True)
+        fills=[dict(strategy=n,**{k:eastern(v) if k in ("time","filled_at","exit_at","seen_at") else v for k,v in t.items()})
+               for n,ts in s["trades"].items() for t in ts]
+        if fills: st.dataframe(fills,hide_index=True)
         st.dataframe([{"Study":k,"Blocked until":v} for k,v in BLOCKED.items()],hide_index=True)
-    st.subheader("Prop firm execution")
-    st.table([{"Firm":"Apex","Routing":"Alerts/analysis only"},{"Firm":"Tradeify","Routing":"Personal proprietary non-HFT bot subject to approval; no adapter enabled"},{"Firm":"Take Profit Trader","Routing":"Manual execution only"}])
-def learning(j):
+    if s.get("replay"):
+        with st.expander("Historical replay · modeled fills"):
+            r=s["replay"]
+            st.caption(r["status"]+" · "+r.get("model","No valid bar coverage"))
+            if r["metrics"]: st.dataframe([dict(strategy=n,**v) for n,v in r["metrics"].items()],hide_index=True)
+
+
+def learning(j, history=False):
     import streamlit as st
     from .evidence import review
-    review(j)
-    with st.expander("Cross-asset learning and monitoring",expanded=True):
+    if not history:
+        return review(j)
+    with st.container():
         st.caption("Evidence dashboard only. Research never promotes rules or activates real orders.")
         table=[]
         for root in SPEC:

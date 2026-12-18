@@ -83,7 +83,7 @@ def review(j):
             st.write("Saved scans",s["scan_count"])
             st.write("Coverage",s.get("backfill",{}))
         elif topic=="Execution Intelligence":
-            st.info("Use Execution Lab for premium cost scenarios. Underlying replay cannot measure order latency.")
+            st.info("Use Labs → Executor → Mock & costs for premium cost scenarios. Underlying replay cannot measure order latency.")
         else:
             totals=Counter((str(x.get("setup")),x.get("underlying_path")) for x in s.get("setups",[]))
             st.dataframe([{"Setup":k,"Underlying path":p,"Observations":n} for (k,p),n in totals.items()],hide_index=True)

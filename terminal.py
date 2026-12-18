@@ -33,6 +33,7 @@ UTC = timezone.utc
 VERSION = "3.0.0-rc3"
 WEBULL_CHART_PAGES = {"Overview", "Movement Detector"}
 PAGES_LABEL = {
+    "Labs": ("Labs", "Paper trading, backtests and research.", "◫"),
     "Contracts": ("Options Contract Intelligence", "Compare contracts, target timing and premium scenarios.", "◇"),
     "Learning": ("AI Learning Center", "Forward coverage, matured outcomes and research candidates.", "▤"),
     "Chart Matches": ("Chart matches", "Compare completed price patterns and market conditions across earlier sessions.", "≋"),
@@ -154,7 +155,7 @@ def open_symbol():
 
 
 PRIMARY_PAGES = ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
-                 "Forecast", "Swing & LEAPS", "Learning", "Backtest Lab", "Futures Trading Lab", "Prop Firm Lab", "Universal Executor", "Execution Lab", "Data Health", "Learn")
+                 "Forecast", "Swing & LEAPS", "Labs", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
 
@@ -163,7 +164,15 @@ def open_heatmap():
     go_to("Positioning")
 
 
+LABS = {"Futures Trading Lab": "Futures", "Backtest Lab": "Backtests", "Prop Firm Lab": "Prop firms",
+        "Universal Executor": "Executor", "Learning": "AI learning"}
+
+
 def go_to(page):
+    if page in LABS or page == "Execution Lab":
+        st.session_state["lab_choice"] = "Universal Executor" if page == "Execution Lab" else page
+        st.session_state["executor_view"] = "Mock & costs" if page == "Execution Lab" else "Connections"
+        page = "Labs"
     if page in PAGES_LABEL:
         st.session_state["desk_page"] = page
 
@@ -288,6 +297,8 @@ def main():
     if st.session_state.get("desk_price_provider") not in ("Webull", "Schwab", "Auto"):
         st.session_state["desk_price_provider"] = "Auto"
     st.session_state.setdefault("desk_expiry_mode", "Nearest listed" if key and webull_configured else "All DTE")
+    if st.session_state.get("desk_page") in (*LABS, "Execution Lab"):
+        go_to(st.session_state["desk_page"])
     if st.session_state.get("desk_page") not in PAGES_LABEL:
         st.session_state["desk_page"] = "Overview"
     ticker = st.session_state["desk_ticker"]
@@ -297,6 +308,54 @@ def main():
         active = st.session_state["desk_page"]
         choices = (*PRIMARY_PAGES, active) if active in RESEARCH_TOOLS else PRIMARY_PAGES
         page = st.selectbox("Workspace", choices, format_func=lambda value: NAV_LABELS.get(value, value), key="desk_page")
+    workspace_page = page
+    if page == "Labs":
+        st.title("Labs")
+        if st.session_state.get("lab_choice") not in LABS:
+            st.session_state["lab_choice"] = st.session_state.get("last_lab", "Futures Trading Lab")
+        page = st.radio("Lab", list(LABS), format_func=LABS.get, horizontal=True,
+                        key="lab_choice", label_visibility="collapsed")
+        st.session_state["last_lab"] = page
+        if page == "Universal Executor":
+            if st.segmented_control("Executor view", ["Connections", "Mock & costs"], default="Connections",
+                                    key="executor_view", label_visibility="collapsed") == "Mock & costs":
+                page = "Execution Lab"
+        if page == "Learning":
+            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Options models"],
+                                         key="learning_view")
+        if page != "Learning" or learning_view != "Options models":
+            # Preserve the global selections while hiding unrelated ticker and option controls.
+            for key_name in ("desk_expiry_mode", "desk_price_provider", "desk_paused", "desk_symbol_input"):
+                if key_name in st.session_state:
+                    st.session_state[key_name] = st.session_state[key_name]
+            mode = st.sidebar.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
+            if mode == "Preview":
+                st.caption("Preview · Switch to Live for saved paper records.")
+            journal = None if mode == "Preview" else journal_resource(
+                config_value(local, "MONITOR_JOURNAL_PATH"), config_value(local, "MONITOR_JOURNAL_DSN"))
+            if page == "Futures Trading Lab":
+                from futures_lab.view import render
+                render(journal)
+            elif page == "Prop Firm Lab":
+                from futures_lab.evaluation import panel
+                panel(journal)
+            elif page == "Universal Executor":
+                from futures_lab.control import execution
+                execution(journal)
+            elif page == "Learning":
+                from futures_lab.view import learning
+                learning(journal, history=learning_view == "Strategy history")
+            elif page == "Execution Lab" and os.getenv("QD_EXECUTOR", "1") != "1":
+                st.info("Execution Lab is disabled.")
+            else:
+                if page == "Execution Lab":
+                    from execution_lab.view import render
+                else:
+                    from backtest_lab.view import render
+                render(journal, config_value(local, "QD_LAB_OPERATOR"))
+            return
+
+    with st.sidebar:
         with st.expander("Research tools"):
             for tool in RESEARCH_TOOLS:
                 st.button(NAV_LABELS.get(tool, tool), key=f"open_tool_{tool}", on_click=go_to, args=(tool,), width="stretch")
@@ -307,7 +366,7 @@ def main():
                           type="primary" if symbol == ticker else "secondary")
         favorites_panel(ticker, schwab_store(local) if schwab_configured else None)
         mode = st.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
-        if page in ("Contracts", "Swing & LEAPS", "Backtest Lab", "Execution Lab", "Futures Trading Lab", "Prop Firm Lab", "Universal Executor") or ticker in FUTURES:
+        if page in ("Contracts", "Swing & LEAPS") or ticker in FUTURES:
             # The contract workspace selects an actual series from its own listed expirations.
             # Preserve the global scope selection for the other workspaces.
             st.session_state["desk_expiry_mode"] = st.session_state["desk_expiry_mode"]
@@ -358,35 +417,6 @@ def main():
         learn_page(go_to, NAV_LABELS, PAGES_LABEL)
         return
     header(page)
-    if page in ("Universal Executor", "Prop Firm Lab"):
-        from futures_lab.control import execution
-        from futures_lab.evaluation import panel
-        render_control = execution if page == "Universal Executor" else panel
-        render_control(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                                             config_value(local, "MONITOR_JOURNAL_DSN")))
-        return
-    if page == "Futures Trading Lab":
-        from futures_lab.view import render
-        render(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                                     config_value(local, "MONITOR_JOURNAL_DSN")))
-        return
-    if page == "Learning":
-        from futures_lab.view import learning
-        learning(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                                       config_value(local, "MONITOR_JOURNAL_DSN")))
-    if page == "Execution Lab":
-        if os.getenv("QD_EXECUTOR", "1") != "1":
-            st.info("Execution Lab is disabled.")
-            return
-        from execution_lab.view import render
-        render(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                                     config_value(local, "MONITOR_JOURNAL_DSN")), config_value(local, "QD_LAB_OPERATOR"))
-        return
-    if page == "Backtest Lab":
-        from backtest_lab.view import render
-        render(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                                     config_value(local, "MONITOR_JOURNAL_DSN")), config_value(local, "QD_LAB_OPERATOR"))
-        return
     if page == "Swing & LEAPS":
         from swing_leaps_view import workspace
         workspace(ticker, preview, paused, store, config_value(local, "MONITOR_JOURNAL_DSN"),
@@ -429,7 +459,7 @@ def main():
 
     @st.fragment(run_every=refresh_seconds)
     def workspace():
-        if ticker != st.session_state["desk_ticker"] or page != st.session_state["desk_page"]:
+        if ticker != st.session_state["desk_ticker"] or workspace_page != st.session_state["desk_page"]:
             st.rerun(scope="app")
         if (fast_quotes or page == "Chart Matches") and is_open != (session_state(datetime.now(UTC))["status"] == "OPEN"):
             st.rerun()

@@ -33,9 +33,20 @@ def test_reports(tmp_path,monkeypatch):
 
 def test_nav():
     a=AppTest.from_file(str(Path(__file__).resolve().parents[1]/"terminal.py"),default_timeout=30).run()
-    for page in ["Futures Trading Lab","Universal Executor","Prop Firm Lab","Learning"]:
-        a.selectbox(key="desk_page").set_value(page).run()
-        assert not a.exception
+    menu=a.selectbox(key="desk_page")
+    assert [x for x in menu.options if "Lab" in x]==["Labs"]
+    menu.set_value("Labs").run()
+    for page in ["Futures Trading Lab","Universal Executor","Prop Firm Lab","Backtest Lab","Learning"]:
+        a.radio(key="lab_choice").set_value(page).run()
+        assert not a.exception and all(x.label!="Ticker" for x in a.text_input)
+        if page=="Universal Executor":
+            a.segmented_control(key="executor_view").set_value("Mock & costs").run()
+            assert not a.exception and any(x.label=="Execution research" for x in a.radio)
+    a.selectbox(key="learning_view").set_value("Strategy history").run()
+    assert not a.exception and not any(x.label=="Learning market" for x in a.radio)
+    a.selectbox(key="desk_page").set_value("Overview").run()
+    a.selectbox(key="desk_page").set_value("Labs").run()
+    assert not a.exception and a.radio(key="lab_choice").value=="Learning"
 
 def test_limits():
     r=3000,2000,1000,1,None

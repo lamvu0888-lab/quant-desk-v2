@@ -19,4 +19,4 @@ jobs:
       - run: python tests_futures_lab.py
       - run: python -m py_compile futures_lab/*.py terminal.py paper_dashboard.py
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests/test_futures_proxy.py tests/test_schwab_futures.py tests/test_paper_worker_handoff.py tests/test_paper_dashboard.py
+      - run: python -m pytest -q tests/test_globex.py tests/test_lab_stream.py tests/test_paper_universal.py::test_nav tests/test_futures_proxy.py tests/test_schwab_futures.py tests/test_paper_worker_handoff.py tests/test_paper_dashboard.py

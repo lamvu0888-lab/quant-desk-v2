@@ -57,7 +57,10 @@ def latency(s):
 def public_book(connect, root):
     import streamlit as st
     st.subheader(root+" Paper Lab")
-    st.caption("Regular US equity session · ET · Paper only · Each strategy has an independent book. Do not add their returns.")
+    from .sessions import HOURS, phase
+    market=phase(datetime.now(timezone.utc))
+    st.caption("Paper only · "+HOURS)
+    st.write("Market schedule · "+market)
     try:
         record = latest(connect, root)
     except Exception:
@@ -67,8 +70,8 @@ def public_book(connect, root):
         st.info("No recorded "+root+" session yet. Collection requires verified bars and quotes during market hours.")
         return
     day, at, s = record
-    st.caption(f"Latest saved session {day} · Updated {eastern(at)} · Historical snapshot")
-    if (datetime.now(timezone.utc)-time_of(at)).total_seconds()>90:
+    st.caption(f"Trade date {day} · Updated {eastern(at)} · Historical snapshot")
+    if market!="Closed" and (datetime.now(timezone.utc)-time_of(at)).total_seconds()>90:
         st.warning("No recent session update. Check market hours and the worker before relying on this snapshot.")
     a,b,c = st.columns(3)
     a.metric("Closed bars",len(s["bars"]))
@@ -80,7 +83,12 @@ def public_book(connect, root):
         st.info("No executable quote recorded in the latest snapshot.")
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
-    st.dataframe(report(s),hide_index=True,width="stretch")
+    st.caption("Each strategy has an independent paper book.")
+    rows=report(s)
+    active=[r for r in rows if r["Signals"] or r["Closed"]]
+    if active: st.dataframe(active,hide_index=True,width="stretch")
+    with st.expander("All strategies"):
+        st.dataframe(rows,hide_index=True,width="stretch")
     if s["rejections"]:
         st.subheader("Rejected setups")
         st.dataframe([{"Reason":k,"Count":v} for k,v in s["rejections"].items()

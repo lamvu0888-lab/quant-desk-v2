@@ -232,6 +232,7 @@ def send(ws,info,rid,service,command,parameters):
 class FuturesStream:
     """One socket per elected paper worker. Never run from a Streamlit tab."""
     def __init__(self,tokens):
+        self.start_lock = Lock()
         self.lab_codes = {}
         self.lab_cache = {}
         self.lab_session = None
@@ -265,23 +266,37 @@ class FuturesStream:
             return list(self.lab_cache.get(code,{}).values())
 
     def start(self,session,authorized):
-        if (self.stop.is_set() or self.conflict_session == session or time.monotonic()<self.retry_after
-                or self.thread and self.thread.is_alive()):
-            return
-        end = rth_bounds(session)[1]
+        self._start(session, authorized, rth_bounds(session)[1])
 
+    def start_lab(self, session, opened, closed, authorized):
+        """Outside cash hours use only exact micro charts, never create an SPX book."""
+        cash = rth_bounds(session)
+        now = clock()
+        if not opened <= now < closed or (cash and cash[0] <= now < cash[1]):
+            return
+        with self.lock:
+            if self.lab_session != str(session) or not self.lab_codes:
+                return
+        end = min(closed, cash[0]) if cash and now < cash[0] else closed
+        self._start(session, authorized, end, (opened,closed))
+
+    def _start(self,session,authorized,end,lab_bounds=None):
         def allowed():
             return not self.stop.is_set() and clock()<end and authorized()
 
-        self.thread = Thread(target=self._run,args=(session,allowed),daemon=True,name="schwab-paper-futures")
-        self.thread.start()
+        with self.start_lock:
+            if (self.stop.is_set() or self.conflict_session == session or time.monotonic()<self.retry_after
+                    or self.thread and self.thread.is_alive()):
+                return
+            self.thread = Thread(target=self._run,args=(session,allowed,lab_bounds),daemon=True,name="schwab-paper-futures")
+            self.thread.start()
 
     def close(self):
         self.stop.set()
         if self.thread:
             self.thread.join(timeout=4)
 
-    def _run(self,session,allowed):
+    def _run(self,session,allowed,lab_bounds=None):
         from websockets.sync.client import connect
         reason = "Schwab stream paused"
         try:
@@ -292,7 +307,7 @@ class FuturesStream:
                 return
             with connect(info["streamerSocketUrl"],open_timeout=8,close_timeout=2,max_size=2**20) as ws:
                 if allowed():
-                    self._listen(ws,info,token,session,allowed)
+                    self._listen(ws,info,token,session,allowed,lab_bounds)
         except StreamIssue as exc:
             reason = str(exc)
         except Exception as exc:
@@ -307,7 +322,7 @@ class FuturesStream:
                 self.retry_after = time.monotonic()+min(900,30*2**min(self.failures,5))
                 print(reason,flush=True)
 
-    def _listen(self,ws,info,token,session,allowed):
+    def _listen(self,ws,info,token,session,allowed,lab_bounds=None):
         send(ws,info,1,"ADMIN","LOGIN",dict(Authorization=token,SchwabClientChannel=info["schwabClientChannel"],
                                              SchwabClientFunctionId=info["schwabClientFunctionId"]))
         pending = {"1":"ADMIN"}
@@ -318,7 +333,7 @@ class FuturesStream:
         started = last = time.monotonic()
         while allowed():
             now = time.monotonic()
-            if (("1" in pending or "2" in pending) and now-started>25) or now-last>60:
+            if (("1" in pending or "2" in pending) and now-started>25) or now-last>(150 if lab_bounds else 60):
                 raise StreamIssue("Schwab futures stream timed out")
             if CHART in enabled:
                 with self.lock:
@@ -348,13 +363,21 @@ class FuturesStream:
                 if not service or service != reply.get("service"):
                     raise StreamIssue("Unexpected Schwab stream response")
                 if reply.get("content",{}).get("code") != 0:
-                    if service == CHART:
+                    if service == CHART and not lab_bounds:
                         continue  # Level One can still supply a separately labeled estimate.
                     raise StreamIssue("Schwab stream declined "+service)
                 if rid in additions:
                     accepted.update(additions.pop(rid))
                 enabled.add(service)
-                if service=="ADMIN":
+                if service=="ADMIN" and lab_bounds:
+                    with self.lock:
+                        requested.update(self.lab_codes.values())
+                    if not requested or self.lab_session!=str(session):
+                        return
+                    additions["2"]=requested.copy()
+                    pending["2"]=CHART
+                    send(ws,info,2,CHART,"SUBS",dict(keys=",".join(sorted(requested)),fields="0,1,2,3,4,5,6"))
+                elif service=="ADMIN":
                     send(ws,info,2,LEVEL,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,8,9,10,11,31,32,34,35"))
                     send(ws,info,3,CHART,"SUBS",dict(keys="/ES,/MES",fields="0,1,2,3,4,5,6"))
                     pending.update({"2":LEVEL,"3":CHART})
@@ -366,7 +389,13 @@ class FuturesStream:
                 if msg.get("service") in enabled and msg.get("service") in (CHART,LEVEL):
                     fresh = False
                     with self.lock:
-                        if self.book:
+                        if lab_bounds and accepted and self.lab_session==str(session) and msg["service"]==CHART:
+                            from futures_lab.stream_bars import ingest
+                            ingest(self.lab_cache,accepted,msg,received,lab_bounds)
+                            if any(received.replace(second=0,microsecond=0) in self.lab_cache.get(code,{}) for code in accepted):
+                                last = time.monotonic()
+                                self.failures = 0
+                        elif self.book:
                             if accepted and self.lab_session==str(session) and msg["service"]==CHART:
                                 from futures_lab.stream_bars import ingest
                                 ingest(self.lab_cache,accepted,msg,received,self.book.bounds)

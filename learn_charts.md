@@ -316,6 +316,11 @@ A trigger or invalidation refers to the underlying price. A projected movement b
 
 Choose an actual listed series and a target time. Each dashed line is the result of repricing that contract along the chosen path to its payoff reference. Displayed Greeks use calendar days and IV percentage points. ETF exercise uses an American tree with continuous dividend yield. A cash-settled AM index contract uses its opening reference and can finish trading the prior session. Settlement depends on the official fixing. The research ranking compares conditional returns at a single target and arrival.
 
+## Labs
+
+### Choose a view
+**Futures** shows MES and MNQ paper activity. **Backtests** compares historical results. **Prop firms** runs virtual evaluations. **Executor** shows connections, mock accounts and costs. **AI learning** reviews session evidence, strategy history and options models.
+
 ## Learning
 
 ### Daily learning evidence
@@ -398,7 +403,7 @@ Use **Timeline** for mock acknowledgment and fill history on a connected private
 ## Futures Trading Lab
 
 ### MES and MNQ paper books
-Choose the contract root and ET session. Check the archived contract, bar coverage and the timestamp of the last worker update before comparing strategies. Paper fills use observed two-sided quotes. Bar replay uses a model. Each strategy has its own budget and its own P/L.
+Open Labs → Futures. The trade date is the day the session ends. Standard hours run from 6 PM the previous evening to 5 PM Eastern on weekdays, with shorter holiday sessions. The daily risk budget carries through midnight. Choose a contract and trade date. Check the archived contract, bar coverage and the timestamp of the last worker update before comparing strategies. Paper fills use observed two-sided quotes. Bar replay uses a model. Each strategy has its own budget and its own P/L.
 
 The separate Paper Trading app shows public summaries under **Paper market → MES** or **MNQ**. Detailed fills remain on this dashboard.
 
