@@ -147,3 +147,48 @@ def test_worker_restart_at_midnight(tmp_path,monkeypatch):
         assert len(records)==1 and records[0]["scope"]==str(DAY)
         s=records[0]["payload"]
         assert s["quote_count"]==2 and len(s["bars"])==359 and s["real_trading"] is False
+
+
+def test_read_only_drain_cannot_extend_fills(monkeypatch):
+    from market_session import rth_bounds
+    f=FuturesStream(Mock())
+    f.lab_bars(DAY,"MES","/MESZ26")
+    f._start=Mock()
+    monkeypatch.setattr("schwab_stream.clock",lambda:OPEN+M)
+    f.start_lab(DAY,OPEN,CLOSE,lambda:True)
+    assert f._start.call_args.args[2]==rth_bounds(DAY)[0]+timedelta(seconds=10)
+    monkeypatch.setattr("schwab_stream.clock",lambda:CLOSE-M)
+    f.start_lab(DAY,OPEN,CLOSE,lambda:True)
+    assert f._start.call_args.args[2]==CLOSE+M
+    assert f._start.call_args.args[3]==(OPEN,CLOSE)
+    s=blank(str(DAY))
+    s["pending"][STRATEGIES[0]]=signal(CLOSE-M)
+    advance("MES",s,[],book(CLOSE),CLOSE,OPEN,CLOSE)
+    assert not s["positions"] and not s["pending"]
+
+
+def test_live_lab_latest_and_history(tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from futures_lab.worker import save
+    path=tmp_path/"lab.db"
+    j=Journal(path,dsn="")
+    def add(day,n):
+        s=blank(str(day))
+        s["evaluations"][STRATEGIES[0]]=n
+        save(j,"MES",str(day),bounds(day)[0],s)
+    add(DAY,1)
+    a=AppTest.from_string(f"""
+import streamlit as st
+from futures_lab.view import render
+from research_journal import Journal
+@st.fragment(run_every=15)
+def panel():
+    render(Journal({str(path)!r},dsn=""))
+panel()
+""",default_timeout=20).run()
+    assert not a.exception and a.metric[0].value=="1"
+    add(date(2026,12,15),2)
+    a.run()
+    assert not a.exception and a.metric[0].value=="2"
+    a.selectbox(key="futures_lab_session_MES").set_value(str(DAY)).run()
+    assert not a.exception and a.metric[0].value=="1"

@@ -81,6 +81,8 @@ def public_book(connect, root):
         st.warning("No verified bars in this session.")
     elif not s.get("quote"):
         st.info("No executable quote recorded in the latest snapshot.")
+    elif s.get("continuous_minutes",22)<22 and market!="Closed":
+        st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
     st.caption("Each strategy has an independent paper book.")

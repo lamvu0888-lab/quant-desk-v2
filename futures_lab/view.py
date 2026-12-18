@@ -5,6 +5,16 @@ from .worker import KIND
 def rows(j,root):
     return j.records(root,KIND,limit=60) if j else []
 
+def trade_dates(j,root):
+    # Pull dates only, then a single selected session. Avoid reloading up to
+    # 60 days of minute candles and decision histories on every refresh.
+    if not j: return []
+    with j.connection() as db:
+        dates=db.execute(j.sql("SELECT scope FROM qd25_observation WHERE symbol=? AND kind=? "
+                               "ORDER BY scope DESC LIMIT 60"),(root,KIND)).fetchall()
+    return [row[0] for row in dates]
+
+
 def render(j):
     import streamlit as st
     from datetime import datetime, timezone
@@ -17,17 +27,23 @@ def render(j):
     st.write("Market schedule · "+phase(now))
     left,right=st.columns(2)
     root=left.segmented_control("Paper book",list(SPEC),default="MES",key="futures_lab_root") or "MES"
-    data=rows(j,root)
-    if not data:
+    dates=trade_dates(j,root)
+    if not dates:
         st.info(f"{root} · No saved session yet. Waiting for a worker update.")
         return
-    day=right.selectbox("Trade date · ET",[r["scope"] for r in data],key="futures_lab_session_"+root)
-    record=next(r for r in data if r["scope"]==day)
+    selected=right.selectbox("Trade date · ET",["Latest",*dates[1:]],
+        format_func=lambda v: "Latest · "+dates[0] if v=="Latest" else v,key="futures_lab_session_"+root)
+    day=dates[0] if selected=="Latest" else selected
+    matches=j.records(root,KIND,scope=day,limit=1)
+    if not matches:
+        st.info("Waiting for the selected session.")
+        return
+    record=matches[0]
     s=record["payload"]
     st.caption(f"{s['contract'] or root} · {s['status']} · Updated {eastern(record['origin'])}")
     if s["positions"] and (not s.get("quote") or "unresolved" in s["status"]):
         st.error("Paper positions need reconciliation. No exit price assumed.")
-    if day==data[0]["scope"] and phase(now)!="Closed" and (now-time_of(record["origin"])).total_seconds()>90:
+    if day==dates[0] and phase(now)!="Closed" and (now-time_of(record["origin"])).total_seconds()>90:
         st.warning("Worker snapshot is stale. Check the feed and worker.")
     a,b,c,d=st.columns(4)
     a.metric("Signals",sum(s["evaluations"].values()))
@@ -42,7 +58,7 @@ def render(j):
     if active:
         st.caption("Each strategy has its own paper balance. Results are independent.")
         st.dataframe(active,hide_index=True,width="stretch")
-    elif s["bars"]:
+    elif s["bars"] and s.get("continuous_minutes",22)>=22:
         st.caption("No qualifying signals recorded.")
     with st.expander("Chart and data quality"):
         st.caption(f'{len(s["bars"])} closed bars · {s.get("quote_count",0)} verified quotes · {s["version"]}')

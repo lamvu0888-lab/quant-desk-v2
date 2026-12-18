@@ -1,6 +1,6 @@
 """Worker-only, read-only futures stream. No order or account subscriptions."""
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from threading import Event, Lock, Thread
@@ -266,7 +266,11 @@ class FuturesStream:
             return list(self.lab_cache.get(code,{}).values())
 
     def start(self,session,authorized):
-        self._start(session, authorized, rth_bounds(session)[1])
+        end = rth_bounds(session)[1]
+        with self.lock:
+            if self.lab_session == str(session) and self.lab_codes:
+                end += timedelta(seconds=10)  # Allow the final cash minute to arrive.
+        self._start(session, authorized, end)
 
     def start_lab(self, session, opened, closed, authorized):
         """Outside cash hours use only exact micro charts, never create an SPX book."""
@@ -277,7 +281,9 @@ class FuturesStream:
         with self.lock:
             if self.lab_session != str(session) or not self.lab_codes:
                 return
-        end = min(closed, cash[0]) if cash and now < cash[0] else closed
+        # Completed chart messages follow their end timestamp. Drain the same
+        # read-only socket briefly without extending any entry or fill window.
+        end = cash[0]+timedelta(seconds=10) if cash and now < cash[0] else closed+timedelta(seconds=60)
         self._start(session, authorized, end, (opened,closed))
 
     def _start(self,session,authorized,end,lab_bounds=None):
