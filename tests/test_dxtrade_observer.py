@@ -29,7 +29,7 @@ def scan(page, html, code=CODE, url=URL, expected=URL.rstrip("/")):
       document.addEventListener('submit',()=>window.actions++,true);
       window.original = document.body.innerHTML;
     }""")
-    result = page.evaluate("([code, origin]) => {" + SOURCE + "\nreturn readDxtradeContract(code, origin);}", [code, expected])
+    result = page.evaluate("(args) => {" + SOURCE + "\nreturn readDxtradeContract(args[0], args[1]);}", [code, expected])
     assert page.evaluate("window.actions") == 0
     assert page.evaluate("document.body.innerHTML === window.original")
     return result
