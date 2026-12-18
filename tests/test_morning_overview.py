@@ -149,3 +149,32 @@ def test_reject_lookalikes_and_non_premarket(journal):
     assert not read(journal, DUE)
     assert "8:45" in demo_app(journal, DUE-timedelta(minutes=25)).caption[0].value
     assert "Exchange closed" in demo_app(journal, DUE-timedelta(days=1)).caption[0].value
+
+
+def test_gate_shows_spx_receipt_and_prior_prices_without_faking_publication(journal):
+    from gemini_advisor import AdvisorQueue
+    from market_session import calendar
+    from test_spx_planner import rows, MIN
+
+    AdvisorQueue(journal).start()
+    prior = str(calendar().previous_session(DAY).date())
+    start, end = rth_bounds(prior)
+    bars = rows(start, (end-start)//MIN, MIN)
+    bars[0].update(open=98)
+    bars[-1].update(high=110, close=110)
+    journal.insert("paper_cash_history:SPX:Schwab:"+prior,"SPX","paper_cash_history",prior,end,
+                   dict(session=prior,source="Schwab",symbol="SPX",received_at=end.isoformat(),
+                        complete=True,label_only=True,bars=bars))
+    journal.insert("abc_chart_capture:"+DAY+":SPX","SPX","abc_chart_capture",DAY,OPEN-40*MIN,dict(expired=True))
+    journal.insert("abc-wait:"+DAY+":SPX:Premarket","SPX","abc_plan_gate",DAY,DUE+MIN,
+                   dict(phase="Premarket", distinct_cash_levels=2, cash_session=prior,
+                        reason="Fewer than three distinct eligible cash levels."))
+    early = demo_app(journal, DUE)
+    assert "Prior 15m" not in str([c.value for c in early.caption])
+    app = demo_app(journal, OPEN)
+    assert not app.exception and not read(journal, OPEN)
+    text = " ".join(c.value for c in app.caption)
+    assert "0/3 chart plans" in text and "0/21" in text
+    assert "7 charts received" in text and "2 distinct" in text
+    assert "Prior 15m high 103.00" in text and "Reference only" in text
+    assert not app.get("html")

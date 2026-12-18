@@ -6,10 +6,10 @@ import re
 
 import streamlit as st
 
-from market_session import ET, rth_bounds
+from market_session import ET, calendar, rth_bounds
 from morning_capture import FEEDS, INTERVALS, SYMBOLS
 from morning_levels import CASH_LABELS, price_text, watch_levels
-from paper_plan_history import _validated_plan
+from paper_plan_history import _validated_plan, observations_at
 from terminal_data import time_or_none
 from v3_provenance import display_plan
 
@@ -70,6 +70,60 @@ def _read(identity, day, opened, cutoff, _journal):
 
 def _clock(value):
     return time_or_none(value).astimezone(ET).strftime("%I:%M:%S %p").lstrip("0")
+
+
+def _prior_watch(db, sql, day, gate, cutoff):
+    """Display prior archived prices only. Never put these in a publication or a job."""
+    from gemini_sessions import prior_opening_levels, summarize
+
+    prior = str(calendar().previous_session(day).date())
+    if gate.get("cash_session") != prior:
+        return ""
+    start, end = rth_bounds(prior)
+    for row in observations_at(db, sql, "SPX", "paper_cash_history", prior, cutoff, 2):
+        data = row["payload"]
+        received, saved = time_or_none(data.get("received_at")), time_or_none(row["origin"])
+        if (data.get("source") != "Schwab" or data.get("symbol") != "SPX" or data.get("session") != prior
+                or data.get("label_only") is not True or data.get("complete") is not True
+                or not received or not saved or not end <= received <= saved <= cutoff):
+            continue
+        bars = data["bars"]
+        stats = summarize(bars, start, end, MINUTE)
+        if stats["bars"] != stats["expected"]:
+            continue
+        levels = {k: stats[k] for k in ("open", "low", "high", "close")}
+        if len(set(levels.values())) != gate.get("distinct_cash_levels"):
+            continue
+        extras = prior_opening_levels(bars, start, MINUTE, levels)
+        prices = [f"Low {price_text(stats['low'])}", f"High {price_text(stats['high'])}"]
+        prices.extend(f"{name} {price_text(value)}" for name, value in extras.items())
+        return f"Reference only · {prior} Schwab cash · " + " · ".join(prices)
+    return ""
+
+
+@st.cache_data(ttl=305, max_entries=48, show_spinner=False)
+def _spx_gap(identity, day, opened, cutoff, _journal):
+    with _journal.connection() as db:
+        receipt = db.execute(_journal.sql("""SELECT origin FROM qd25_observation
+            WHERE id=? AND scope=? AND kind='abc_chart_capture' AND symbol='SPX'"""),
+            (f"abc_chart_capture:{day}:SPX", day)).fetchone()
+        at = time_or_none(receipt[0]) if receipt else None
+        notes = []
+        if at and opened - 45*MINUTE <= at < opened - 30*MINUTE and at <= cutoff:
+            notes.append(f"SPX · 7 charts received at {_clock(at)} ET.")
+        for row in observations_at(db, _journal.sql, "SPX", "abc_plan_gate", day, cutoff, 2):
+            gate = row["payload"]
+            if gate.get("phase") != "Premarket":
+                continue
+            count = gate.get("distinct_cash_levels")
+            if type(count) is int and 0 < count < 3:
+                notes.append(f"SPX had {count} distinct cash prices. The planner requires at least 3.")
+                watch = _prior_watch(db, _journal.sql, day, gate, time_or_none(row["origin"]))
+                if watch:
+                    notes.append(watch)
+            elif count == 0:
+                notes.append("SPX cash history could not be verified.")
+        return notes
 
 
 def _level(leg, key, title):
@@ -194,7 +248,7 @@ def render_morning(journal, ticker, now, *, preview=False):
     st.caption(f"{day} · {phase} · {on_time}/3 chart plans by 9:15 a.m. ET · {7*covered}/21 TradingView charts included")
     if now >= due and on_time < 3:
         missed = [s for s in TICKERS if s not in plans or not plans[s]["capture"] or plans[s]["at"] > due]
-        st.caption(f"Missing chart plans at 9:15 a.m. ET · {', '.join(missed)}. Check the extension upload count and Trade Plan history.")
+        st.caption(f"Chart plans missing at 9:15 a.m. ET · {', '.join(missed)}.")
     if now >= opened:
         st.caption("Opening paper scenarios. Intraday revisions and current entry checks are in Trade Plan.")
     tabs = st.tabs(TICKERS, default=ticker if ticker in TICKERS else TICKERS[0], key=f"morning_{day}_{ticker}")
@@ -206,3 +260,9 @@ def render_morning(journal, ticker, now, *, preview=False):
                 st.caption(f"{symbol} · Waiting for the morning plan. Scheduled by 9:15 a.m. ET.")
             else:
                 st.warning(f"{symbol} · No verified premarket plan was available by 9:15 a.m. ET.")
+                if symbol == "SPX":
+                    try:
+                        for note in _spx_gap(identity, day, opened, cutoff, journal):
+                            st.caption(note)
+                    except Exception:
+                        st.caption("SPX upload and cash history details are unavailable.")

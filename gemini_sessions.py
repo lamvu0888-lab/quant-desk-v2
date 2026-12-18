@@ -231,6 +231,24 @@ def overnight_context(now, webull, *, contracts=None):
     return result
 
 
+def prior_opening_levels(rows, start, step, levels):
+    """Additional observed cash prices, only after verifying the entire prior session."""
+    prices = set(levels.values())
+    added = {}
+    for minutes in (15, 60):
+        if len(prices) >= 3:
+            break
+        window = summarize(rows, start, start + minutes * MINUTE, step)
+        if window["bars"] != window["expected"]:
+            return {}
+        for field_name in ("high", "low", "close"):
+            price = window[field_name]
+            if price not in prices:
+                added[f"Prior {minutes}m {field_name}"] = price
+                prices.add(price)
+    return added
+
+
 def session_context(symbol, now, webull, schwab):
     day = now.astimezone(ET).date()
     prior = calendar().previous_session(str(day)).date()
@@ -246,6 +264,7 @@ def session_context(symbol, now, webull, schwab):
     webull_cooldown = False
     for name, (start, end) in windows.items():
         stats = {}
+        cash_rows, cash_step = (), MINUTE
         attempts = {}
         source = "Webull"
         if name == "RTH" and schwab:
@@ -258,6 +277,7 @@ def session_context(symbol, now, webull, schwab):
                                              "loading" if feed.loading else "unavailable")
                 if obs["bars"] > 0 and obs["bars"] == obs["expected"]:
                     stats, source = obs, "Schwab"
+                    cash_rows = feed.obj["candles"]
             except Exception:
                 pass  # An unavailable primary must not suppress exact Webull data.
         if not stats and _production_webull(webull) and not webull_cooldown:
@@ -272,6 +292,7 @@ def session_context(symbol, now, webull, schwab):
                 if _symbol_in_payload(raw, symbol) and (delay == 0 or (delay is None and symbol != "SPX")):
                     rows = [r for r in records(raw,symbol) if field(r,"trading_session","trading_sessions") in (None,name)]
                     stats = summarize(rows,start,end,FIVE)
+                    cash_rows, cash_step = rows, FIVE
                     attempt.update(bars=stats["bars"],status="verified" if delay == 0 else "delay unverified")
                     if name in ("OVN","PRE") and delay == 0:
                         stats["timeframes"] = timeframe_context(rows,start,end,FIVE)
@@ -289,6 +310,8 @@ def session_context(symbol, now, webull, schwab):
                              else "partial" if stats.get("bars") else "unavailable")
         if context[name]["coverage"] == "complete":
             levels.update({f"{name} {k}": stats[k] for k in ("open","high","low","close")})
+            if symbol == "SPX" and name == "RTH" and now < rth_bounds(day)[0] and len(set(levels.values())) < 3:
+                levels.update(prior_opening_levels(cash_rows, start, cash_step, levels))
     if symbol == "SPX" and now < rth_bounds(day)[0]:
         if not levels:
             reference = prior_cash_reference(schwab, symbol, prior, now)
