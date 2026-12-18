@@ -458,20 +458,22 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         .qd-pl table thead th {z-index:2}
         </style><div class="qd-brand">QUANT DESK &nbsp; / &nbsp; SIMULATION</div>
         <div class="qd-head" role="heading" aria-level="1">Paper Trading</div>""")
+        book_page = st.segmented_control("Paper market", ["Options","MES","MNQ"], default="Options", key="paper_market") or "Options"
         with st.container(horizontal=True, vertical_alignment="center"):
             paused = not st.toggle(
                 "Live updates",
                 value=not paused,
                 help="Update numbers every five seconds. Pause to hold this view.",
             )
-            is_demo = st.toggle(
+            is_demo = book_page == "Options" and st.toggle(
                 "Show demo data", value=not config("PAPER_HIDE_DEMO"), help="Displays a fixed sample ledger."
             )
             st.button("Refresh reports", help="Reload the ledger, research and saved reports.")
     else:
         st.subheader(f"{selected_symbol} Paper Trading")
         is_demo = preview
-    st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
+    if selected_symbol is not None or book_page == "Options":
+        st.caption("Simulated options · New York time · estimated $0.65 per contract per side")
     from live_updates import install
 
     install()
@@ -490,6 +492,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 dsn, connect_timeout=4, options="-c statement_timeout=4500 -c default_transaction_read_only=on"
             )
         return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+
+    if selected_symbol is None and book_page != "Options":
+        from futures_lab.control import public_book
+        @st.fragment(run_every=None if paused else 15)
+        def futures_report():
+            public_book(read_connection, book_page)
+        futures_report()
+        return
 
     from swing_leaps_view import paper_view
 

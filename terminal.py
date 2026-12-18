@@ -37,6 +37,8 @@ PAGES_LABEL = {
     "Learning": ("AI Learning Center", "Forward coverage, matured outcomes and research candidates.", "▤"),
     "Chart Matches": ("Chart matches", "Compare completed price patterns and market conditions across earlier sessions.", "≋"),
     "Futures Trading Lab": ("Futures Trading Lab", "MES/MNQ paper books, replay and data quality.", "◫"),
+    "Prop Firm Lab": ("Prop Firm Lab", "Virtual evaluations and account permissions.", "◫"),
+    "Universal Executor": ("Universal Executor", "Connection coverage and execution evidence.", "◫"),
     "Execution Lab": ("Execution Lab", "Mock execution and account research", "◫"),
     "Backtest Lab": ("Backtest Lab", "Historical research and paper evidence", "▤"),
     "Market Warnings": ("Market warnings", "Intraday pressure, conditional dates and historical replay.", "◉"),
@@ -57,7 +59,7 @@ PAGES_LABEL = {
     "Data Health": ("Data health", "Connection, permissions and source timing across the desk.", "⊙"),
 }
 NAV_LABELS = {"Overview": "Market Overview", "Movement Detector": "Movement Intelligence",
-              "Contracts": "Options Contract Intelligence", "Learning": "AI Learning", "Trade Plan": "Trade Plan",
+              "Contracts": "Options Contract Intelligence", "Learning": "AI Learning Center", "Trade Plan": "Trade Plan",
               "Options Flow": "Flow & Bubbles", "Positioning": "Dealer Positioning",
               "Volatility": "IV Decision Center", "Forecast": "Monte Carlo"}
 
@@ -152,7 +154,7 @@ def open_symbol():
 
 
 PRIMARY_PAGES = ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Contracts", "Positioning",
-                 "Forecast", "Swing & LEAPS", "Learning", "Backtest Lab", "Futures Trading Lab", "Execution Lab", "Data Health", "Learn")
+                 "Forecast", "Swing & LEAPS", "Learning", "Backtest Lab", "Futures Trading Lab", "Prop Firm Lab", "Universal Executor", "Execution Lab", "Data Health", "Learn")
 RESEARCH_TOOLS = ("Options Flow", "Volatility", "Scanner", "Money Map", "Dark Pool", "Signals", "TradingView")
 
 
@@ -305,7 +307,7 @@ def main():
                           type="primary" if symbol == ticker else "secondary")
         favorites_panel(ticker, schwab_store(local) if schwab_configured else None)
         mode = st.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
-        if page in ("Contracts", "Swing & LEAPS", "Backtest Lab", "Execution Lab", "Futures Trading Lab") or ticker in FUTURES:
+        if page in ("Contracts", "Swing & LEAPS", "Backtest Lab", "Execution Lab", "Futures Trading Lab", "Prop Firm Lab", "Universal Executor") or ticker in FUTURES:
             # The contract workspace selects an actual series from its own listed expirations.
             # Preserve the global scope selection for the other workspaces.
             st.session_state["desk_expiry_mode"] = st.session_state["desk_expiry_mode"]
@@ -356,6 +358,13 @@ def main():
         learn_page(go_to, NAV_LABELS, PAGES_LABEL)
         return
     header(page)
+    if page in ("Universal Executor", "Prop Firm Lab"):
+        from futures_lab.control import execution
+        from futures_lab.evaluation import panel
+        render_control = execution if page == "Universal Executor" else panel
+        render_control(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
+                                                             config_value(local, "MONITOR_JOURNAL_DSN")))
+        return
     if page == "Futures Trading Lab":
         from futures_lab.view import render
         render(None if preview else journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),

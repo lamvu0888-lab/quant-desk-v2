@@ -2,7 +2,7 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {readDxtradeContract,isDxtradeUrl,formatDxtradeSnapshot}=require("../executor-extension/dxtrade.js");
-const url="https://trade.vanquishtrader.com", code="SPXW261218C07000000";
+const url="https://trade.vanquishtrader.com", demo="https://demo-xt.dx.trade", code="SPXW261218C07000000";
 const cell=(innerText,hidden=false)=>({innerText,colSpan:1,rowSpan:1,getAttribute:()=>null,getClientRects:()=>hidden?[]:[{}],closest:()=>null});
 function fixture({rows=[[code,"1.20","1.25"]],headers=["Symbol","Bid","Ask"],login=false,origin=url,hidden=false}={}){
   global.location={origin};
@@ -27,4 +27,39 @@ for(const [name,opts,status] of [
   ["hidden",{hidden:true},"not_found"],
 ])test(name,()=>{fixture(opts);assert.equal(readDxtradeContract(code).status,status)});
 test("invalid input",()=>{fixture();assert.equal(readDxtradeContract("SPY").status,"invalid_contract")});
-test("no external route",()=>{const m=require("../executor-extension/manifest.json");assert.deepEqual(m.optional_host_permissions,[url+"/*"]);assert(!m.host_permissions);assert.equal(m.content_security_policy.extension_pages,"script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8769");const fs=require("node:fs");const s=fs.readFileSync(require.resolve("../executor-extension/dxtrade.js"),"utf8");assert.doesNotMatch(s,/\.click\(|\.submit\(|dispatchEvent\(|fetch\(|XMLHttpRequest|WebSocket\(|document\.cookie|localStorage|sessionStorage/);});
+test("no external route",()=>{const m=require("../executor-extension/manifest.json");assert.deepEqual(m.optional_host_permissions,[url+"/*",demo+"/*","https://trader.tradovate.com/*"]);assert(!m.host_permissions);assert.equal(m.content_security_policy.extension_pages,"script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8769");const fs=require("node:fs");const s=fs.readFileSync(require.resolve("../executor-extension/dxtrade.js"),"utf8");assert.doesNotMatch(s,/\.click\(|\.submit\(|dispatchEvent\(|fetch\(|XMLHttpRequest|WebSocket\(|document\.cookie|localStorage|sessionStorage/);});
+
+test("Devexperts demo reads an exact quote when explicitly selected",()=>{
+  fixture({origin:demo});
+  assert(isDxtradeUrl(demo+"/"));
+  assert.equal(readDxtradeContract(code,demo).status,"observed");
+});
+test("the selected host is verified inside the page reader",()=>{
+  fixture({origin:url});
+  assert.equal(readDxtradeContract(code,demo).status,"wrong_origin");
+  assert(!isDxtradeUrl("https://demo-xt.dx.trade.evil.test/"));
+  assert(!isDxtradeUrl("http://demo-xt.dx.trade/"));
+  assert(!isDxtradeUrl("https://demo-xt.dx.trade:8443/"));
+});
+test("the demo side-panel selection opens, grants and scans only the demo origin", async ()=>{
+  const vm=require("node:vm"), fs=require("node:fs");
+  const fields=Object.fromEntries(["dx-target","dx-open","dx-code","dx-scan","dx-reference","dx-result"].map(id=>[id,{}]));
+  fields["dx-target"].value="demo";
+  fields["dx-code"].value=code;
+  const calls=[];
+  const snapshot={status:"observed",code,bid:1.2,ask:1.25,capturedAt:0};
+  vm.runInNewContext(fs.readFileSync(require.resolve("../executor-extension/dxtrade.js"),"utf8"),{
+    Date, URL, location:{protocol:"chrome-extension:"}, document:{getElementById:id=>fields[id]},
+    chrome:{
+      permissions:{request:async ({origins})=>{calls.push(["grant",...origins]);return true}},
+      tabs:{create:({url})=>calls.push(["open",url]),
+        query:async ({url})=>{calls.push(["query",url]);return [{id:7,url:demo+"/"},{id:8,url:url.replace("/*",".evil.test/")}]},
+        get:async ()=>({url:demo+"/"})},
+      scripting:{executeScript:async ({target,args})=>{calls.push(["scan",target.tabId,...args]);return [{result:snapshot}]}}
+    }
+  });
+  fields["dx-open"].onclick();
+  await fields["dx-scan"].onclick();
+  assert.deepEqual(calls,[["open",demo+"/"],["grant",demo+"/*"],["query",demo+"/*"],["scan",7,code,demo]]);
+  assert.match(fields["dx-result"].textContent,/Bid 1.20.*not eligible for execution/);
+});
