@@ -169,6 +169,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
     tape = None
     futures_stream = None
+    futures_pool = futures_task = None
+    next_futures = 0.0
     if (not once and getattr(getattr(schwab,"client",None),"supports_futures_proxy",False) is True
             and config("QD_SCHWAB_FUTURES_STREAM","true").lower() in ("1","true","yes")):
         from schwab_stream import FuturesStream
@@ -247,8 +249,17 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
             except Exception as exc:
                 print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
+        if not once and journal.dsn and config("QD_FUTURES_LAB", "1").strip().lower() in ("1","true","yes"):
+            from futures_lab.worker import cycle as futures_cycle
+            futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="futures-paper-lab")
+            print("Futures Lab MES/MNQ enabled; independent PAPER ONLY books.", flush=True)
         while not stopping.is_set():
             assert_lock()
+            if futures_pool and (futures_task is None or futures_task.done()) and time.monotonic() >= next_futures:
+                if futures_task is not None and futures_task.exception() is not None:
+                    print(f"Futures Lab cycle failed ({type(futures_task.exception()).__name__}).", flush=True)
+                next_futures = time.monotonic() + 15
+                futures_task = futures_pool.submit(futures_cycle,journal,webull,schwab,clock(),assert_lock,stopping)
             if (watch_pool and (watch_task is None or watch_task.done()) and time.monotonic() >= watchlist.next_attempt):
                 watch_task = watch_pool.submit(watchlist.refresh, clock)
             if swing_pool and (swing_task is None or swing_task.done()) and time.monotonic() >= next_swing:
@@ -354,6 +365,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 return
             _wait_for_poll(stopping, entry_ready, retry_entry, next_warm)
     finally:
+        if futures_pool:
+            futures_pool.shutdown(wait=True, cancel_futures=True)
         if tape:
             tape.close()
         if futures_stream:
