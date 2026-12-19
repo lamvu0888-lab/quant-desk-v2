@@ -1,0 +1,20 @@
+name: Compile native Chrome mock
+on:
+  push:
+    branches: [experiment/native-chrome-mock]
+    paths: ['chrome-phase/ChromeMock.cs','.github/workflows/verify-native-chrome.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: |
+          set "FX=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319"
+          "%FX%\csc.exe" /nologo /platform:x64 /target:exe /out:QDChromeMock.exe /r:"%FX%\WPF\UIAutomationClient.dll" /r:"%FX%\WPF\UIAutomationTypes.dll" /r:"%FX%\WPF\WindowsBase.dll" /r:System.Core.dll chrome-phase\ChromeMock.cs
