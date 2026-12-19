@@ -21,6 +21,10 @@ class Static(BaseHTTPRequestHandler):
             "dxtrade.js",
             "link.js",
             "style.css",
+            "studio.css",
+            "studio.js",
+            "flow.js",
+            "inspect.js",
         ):
             self.send_error(404)
             return

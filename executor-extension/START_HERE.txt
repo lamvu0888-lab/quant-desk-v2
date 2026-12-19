@@ -1,0 +1,69 @@
+QUANT DESK EXECUTOR 2.3.0
+Workflow Studio | Exact Vanquish quotes | Paper Mirror Observer
+Vanquish ticket entry stays manual | External and real orders locked
+
+START HERE
+
+This is a verification build. The original signed-in Windows session was unavailable during development. Leave One-Click Trading as you found it. Do not click quote cells, ticket or confirmation controls for testing.
+
+1. Choose Demo mode in the header. In Demo testing leave Local simulation selected. Try Test Buy Call, the put, close and futures presets, then Replay Last Demo Signal. Each deliberate run gets a new demo ID. No gateway connection is needed. Simulation execution allows a separate in-memory lifecycle test with a complete verified local ticket.
+2. To check actual displayed prices, return to Dashboard. Use Check site on the active Vanquish tab. Select one exact contract in Executor. In Demo testing choose Vanquish · Read displayed quotes, then Use visible selection. Review the side, quantity and limit. Use Custom Demo Signal to keep the selected right. Compare the exact OCC code, both prices and ET read time to the site. Repeat with the other right. The displayed expiry may be historical. An observation time cannot establish exchange freshness.
+3. Scrolling is off by default. If you opt in, only a verifiable row in an already expanded expiration can be revealed. Wrong series, missing, virtualized, stale or ambiguous rows stop the test. Open a different instrument or expiration manually before running a new check. No automatic website search entry, dropdown edits, bid or ask clicks, native ticket edits, or submission.
+4. Inspector mode needs Check site in the same active tab. Choose Inspector, then Inspect element and hover for one second without clicking. Try a labelled chain search field. Test selector, highlight it and save the verified definition. Only approved fields are supported. Do not enter account or other private information.
+5. Choose Learning and Workflows. Start recording only for safe navigation controls. Pause, resume or stop, review the variable steps, give the workflow a generic name and save. Avoid all trade controls. The recorder ignores private input and submission events. Stop within 85 seconds. Use Demo mode to test a step or replay. Website edits become readback checks and request your intervention when state differs. Local simulation can exercise synthetic field edits. Edit and save creates a revision. Up to four revisions are kept per item. Choose New workflow to clear the active replay selection.
+6. For Paper Mirror leave the gateway in Observer. Choose the website Observer mode to read automatically with Follow signals. Assisted execution adds an optional saved verification workflow and exact scrolling on a fresh signal. Test the workflow first. Select it in Workflows and explicitly opt in on Dashboard. Site edits stay locked. Never assume a match means an order or fill.
+7. Diagnostics separates local, website demo and paper timings. The worker keeps the latest 200 rows and up to 2,048 digests for duplicate protection. First matches and mismatches can outlive expiry. Export creates a local download link, with no automatic upload. Emergency stop cancels pending workflows, persists the lock, and requests a local mock halt if connected. It cannot cancel external orders. Return to Observer is explicit.
+
+PREVIOUS DEMO AND PAPER TOOLS
+
+Demo alerts read actual prices shown for the exact contract you choose in Executor. They simulate one contract in panel memory only. The buttons work without a gateway, pairing key or Paper Mirror. They do not create a Quant Desk paper event, modify your position, select anything on Vanquish or test whether a broker would execute an order.
+
+Follow signals listens for new Paper Mirror events and selects the exact visible option in Executor's own contract picker. It checks the panel draft against the signal, shows eight fields, and compares readable Vanquish ticket terms. You must still enter the order yourself if you decide to proceed. No Vanquish account is authorized.
+
+The only automatic ticket writer is an isolated test fixture. This package has no Vanquish writer. It cannot click quote cells, edit a native ticket, change an account, confirm, submit or cancel an order. No broker login or API access is needed for installation. Existing optional website access is unchanged.
+
+WINDOWS UPDATE
+
+1. At chrome://extensions locate Quant Desk Executor. Note its ID, version and unpacked folder. Close the panel. Back up all files in that folder elsewhere. Leave the TradingView extension alone.
+2. In the folder with the download, run the following in PowerShell.
+
+   Get-FileHash .\Quant_Desk_Executor_2.3.0.zip -Algorithm SHA256
+
+   Compare the entire hash with the separate .sha256 file. Stop if different.
+3. Extract the ZIP into a temporary folder. Copy all extracted files into the same unpacked Executor folder, replacing the previous files. Keep manifest.json at its original path. Never place tests in that folder.
+4. Click Reload on the existing Executor at chrome://extensions. Verify version 2.3.0, the same extension ID and REAL ORDERS LOCKED. Do not load a second copy. The existing gateway and local pairing protocol remain in place. Chrome can clear temporary session storage on reload. Use the existing private local pairing flow if needed. Do not share a key.
+5. You can use Demo alerts while disconnected. Leave Paper Mirror in Observer mode if connected. No changes to Vanquish, One-Click Trading, accounts, gateway permissions or risk settings are needed.
+
+TRY A VANQUISH DEMO
+
+1. Keep your existing signed-in Vanquish tab active. Make the exact expiration, option row and both prices visible. Use the side panel in that same window. Do not select a price on the website.
+2. In DXtrade XT · Quote check, choose Vanquish DXtrade XT and press Check site. This clears earlier observations and stops Follow signals. Grant access only to this existing optional host if Chrome prompts. Select the precise expiration, strike and Call or Put in Executor's dropdown. Check the OCC code in the panel. A typed symbol alone cannot arm a demo.
+3. Click Full Cycle once. The panel reads the ask for an illustrative buy, waits two seconds, then reads the same contract again for an illustrative sale at the bid. Compare both displayed sides at each read against the page. For a manual exercise use Test Buy Call or Test Buy Put, then Test Sell to Close. Only the chosen right is enabled. There is never a short sale. Stop demo or Clear demo discards the local exercise.
+4. Each leg shows its own observed bid, ask, ET time and duration from the local button or timer to the verified read. The two-second wait is excluded. The change is (second bid minus first ask) times 100 before fees and slippage. This measures display reads only. It provides no exchange timestamp, fill, broker latency or evidence of a Quant Desk signal.
+5. Save demo reads downloads only the local exercise as Vanquish-demo-2.3.0.json. It includes OCC, simulated side, price, both displayed prices, UTC times, read duration and a ticket comparison label. No account values, credentials, ticket terms, document IDs, page text or URLs. Save before changing selection, running another demo or leaving the panel. The original demo exercise has no background history. The separate Demo testing tab has a timing journal.
+6. The ticket comparison checks the exact contract if its summary is readable. An empty, occupied or unknown ticket never supplies a quote or an account authorization. A different ticket stays untouched. When no account label can be read, only the public contract fields are compared. No destination is inferred.
+7. A prior expiration can be replayed from a still-visible display and is labeled accordingly. Quotes can be delayed or frozen at any time. Freshness remains unverified. An unchanged price is possible on both reads. The demo has no synthetic fallback. A missing bid, crossed quote, wrong contract, changed context, or read longer than 2.5 seconds stops that leg. A failed close has no closing price or total. Restore the exact view, then run Check site again.
+8. To resume normal Paper Mirror use, press Check site, leave the dropdown blank and follow the instructions below. Demo alerts never enter the real signal stream.
+
+FIRST READ-ONLY CHECK
+
+Leave the existing Vanquish tab active and show a visible options chain with one unambiguous selected account label. In Executor choose Vanquish DXtrade XT and press Check site. If asked, allow only the existing site permission. A new site check clears any current panel draft and stops following.
+
+Open Vanquish ticket controls in Executor. Save ticket diagnostic downloads a separate local report even without a fresh signal on supported layouts. It records field/control types, whether a native confirmation button is disabled, one-click hints, ticket state and account label comparison. It omits account IDs, ticket values, credentials, page text, URLs and label digests. The separate chain sample contains option quotes. Neither export is sent to a service.
+
+An empty row and a disabled button can support an empty-ticket diagnosis. Only matching, visible, unambiguous controls count. A marker alone gives no occupancy proof. The report cannot establish the outcome of an edit, verify one-click trading is off or establish account ownership. Do not click a quote or trade control to test it.
+
+USING FOLLOW SIGNALS
+
+1. Keep the paper account selector on the single Paper Mirror target. Stop the separate automatic quote checks. Use Check site. Leave the contract picker blank so a manual choice will never be replaced.
+2. Click Follow signals once. Keep the panel and tab visible. Preview next signal remains available for one signal at a time when following is off.
+3. Watch for a new event. Earlier fills are never replayed. Paper Mirror is downstream of the paper journal. A fresh event may not arrive before expiry. A new matched signal selects only the exact listed contract in Executor. SPX and SPXW stay distinct. An off-screen contract, an unverified account label or a changed page can block selection. A saved Assisted workflow can scroll to an exact strike only when explicitly enabled. No fallback to a nearby strike.
+4. Review the contract, side, quantity, order type, limit and before-fee estimate. Market exits have no limit. A displayed quote is observational, with exchange freshness unverified. An outside-limit warning never causes repricing. The displayed selected account must still be checked personally.
+5. Copy OCC copies an identifier for reference. Whether Vanquish accepts that format is unverified. Copy beside a field copies only that field. Each action rechecks the context. If the clipboard is unavailable the panel selects the text for Ctrl+C. Copying never pastes a value. Windows may retain previously copied text.
+6. The original freshness window still applies. The earliest of signal expiry, configured age limits, five seconds from creation and 2.5 seconds from the paper quote wins. Do not rush. On expiry the automatic selection clears. The remaining card is historical. A new signal supersedes the previous card. Duplicate IDs, sequence gaps, overlapping reads, mismatches, connection and context changes can stop following. Check the displayed reason. Stop following also clears the local selection.
+7. Compare ticket reads only what is visible. A historical comparison cannot restore freshness. Match, Differs and Unknown apply to each field. An occupied or conflicting ticket is never edited. Displayed account labels agreeing does not link a paper account to a Vanquish account. A match cannot prove submission or a fill. No automatic action follows any comparison.
+8. A separate read-only status lookup requires an exact user-entered order ID and a visible matching Orders row. Signed-in compatibility has not been established.
+
+ROLLBACK
+
+Close the panel. Move the entire candidate directory aside. Restore your complete prior Executor folder at its original path, including manifest.json. Reload the existing entry at chrome://extensions. Verify the prior version, the same extension ID, REAL ORDERS LOCKED and Observer mode. Reconnect privately only if needed. Prior builds do not enforce this version's workflow lock, and do not display its local journal. Export any needed diagnostics before rolling back.

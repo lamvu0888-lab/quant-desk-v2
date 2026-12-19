@@ -1,0 +1,340 @@
+/* Side panel additions for Executor 2.3. The original terminal uses its own nav and account mode. */
+:root {
+  color-scheme: dark;
+  --qd-ink: #e9f2fb;
+  --qd-soft: #b3c6db;
+  --qd-accent: #74e1cc;
+  --qd-amber: #ffd28d;
+  --qd-border: #2a3d51;
+  --qd-bg: #09121e;
+  --qd-panel: #101c2c;
+  --qd-gap: 8px;
+  --qd-side: clamp(9px, 3.1vw, 20px);
+  scroll-padding-block: 110px 18px;
+}
+
+[hidden] { display: none !important }
+body { background: var(--qd-bg); color: var(--qd-ink); font-size: 13px; line-height: 1.5 }
+main, header { padding: 10px var(--qd-side); overflow-wrap: anywhere }
+main { padding-top: 8px }
+:where(button, select, input, textarea) { min-width: 0 }
+:where(button, select, input, textarea, a, summary, [tabindex]):focus-visible {
+  outline: 2px solid #8ff5ed;
+  outline-offset: 2px;
+}
+button, a, summary { touch-action: manipulation }
+button:disabled { cursor: not-allowed }
+[inert] :is(button, input, select) { opacity: .6 }
+button { overflow-wrap: anywhere }
+button, input, select { min-height: 34px }
+summary { cursor: pointer; color: #9cdfd7; font-weight: 550; padding-block: 5px }
+button:not(:disabled):active { box-shadow: inset 0 0 0 1px var(--qd-accent) }
+a { color: #9dece0; text-underline-offset: 3px }
+a:hover { color: #d7fcfc }
+p { margin-block: 8px; color: var(--qd-soft) }
+small { color: var(--qd-soft); font-size: 12px; line-height: 1.4 }
+h2 { margin: 0 0 6px; font-size: 17px; letter-spacing: -.015em; line-height: 1.35 }
+h3 { margin: 14px 0 6px; color: #c4d6eb; font-weight: 650; font-size: 13px }
+section, section#pair {
+  background: var(--qd-panel);
+  border-color: var(--qd-border);
+  padding: clamp(10px, 3.6vw, 17px);
+  margin: 10px 0;
+}
+section#pair { max-width: none }
+#qd-gateway #key { width: min(67%, 300px); margin-right: 5px }
+#qd-gateway #connect { padding-inline: 9px }
+#qd-gateway :is(#banner, #notice) { overflow-wrap: anywhere }
+#qd-gateway .line > * { min-width: 0 }
+#qd-gateway canvas { max-width: 100% }
+#qd-gateway .card { overflow-wrap: anywhere }
+header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  background: var(--qd-bg);
+  border-color: var(--qd-border);
+  box-shadow: 0 5px 14px #03070c30;
+}
+.qd-brand, .qd-brand h1, .qd-brand small, .qd-controls, .qd-titlebar, .qd-flex {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--qd-gap);
+  min-width: 0;
+}
+.qd-brand, .qd-titlebar { justify-content: space-between }
+.qd-brand { row-gap: 2px }
+.qd-brand h1 { font-size: 13px; font-weight: 500; line-height: 1.25; margin: 0; gap: 5px }
+.qd-brand h1 svg { color: var(--qd-accent); margin-right: 2px }
+.qd-brand h1 b { color: var(--qd-accent); font-size: 12px; letter-spacing: .09em }
+.qd-brand h1 span { color: #d1dded }
+.qd-brand small {
+  gap: 4px;
+  margin: 0;
+  color: var(--qd-amber);
+  font-size: 10px;
+  line-height: 1.4;
+  font-weight: 700;
+  letter-spacing: .045em;
+}
+.qd-mode { display: flex; flex: 1 1 120px; gap: 6px; align-items: center; margin: 0 }
+#qd-mode { flex: 1; font-weight: 650; border-color: #3b546d; color: #dbf6f4; padding: 6px; font-size: 12px }
+#qd-lock, #qd-unlock { padding: 7px 10px; font-size: 12px; font-weight: 650 }
+#qd-lock { border-color: #8f4455; background: #3b1f2b; color: #ffbcc3 }
+#qd-lock:hover:enabled { background: #592736; border-color: #ffb3bb }
+#qd-unlock { flex: 1 1 auto; color: var(--qd-accent) }
+.qd-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  border: 1px solid #24394d;
+  background: #0e1b2a;
+  border-radius: 10px;
+  gap: 3px;
+}
+.qd-tabs button {
+  font-size: 12px;
+  background: transparent;
+  color: var(--qd-soft);
+  border: 1px solid transparent;
+  padding: 5px 2px;
+  border-radius: 7px;
+  line-height: 1.3;
+  font-weight: 550;
+}
+.qd-tabs button:hover, .qd-tabs button:focus-visible { background: #1a3043; color: var(--qd-ink) }
+.qd-tabs button[aria-pressed=true] {
+  background: #153c3d;
+  color: #9cf5df;
+  border-color: #33756a;
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 #5bd6b8;
+}
+#qd-status {
+  margin: 8px 3px 0;
+  color: #c1d6e9;
+  font-size: 12px;
+  line-height: 1.45;
+}
+#qd-status:empty, .qd-output:empty, .qd-list:empty { display: none }
+#qd-status[data-tone=error], .qd-panel [data-tone=error] { color: #ffb7b9 }
+#qd-status[data-tone=ok], .qd-panel [data-tone=ok] { color: var(--qd-accent) }
+.qd-titlebar { margin-bottom: 7px }
+.qd-titlebar h2 { margin: 0 }
+.qd-titlebar a { font-size: 12px; font-weight: 550 }
+.qd-tag { color: var(--qd-accent); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 4px }
+.qd-panel { overflow-wrap: anywhere }
+.qd-panel > p:first-of-type { margin-top: 5px }
+.qd-panel :is(select, input:not([type=checkbox], [type=radio]), textarea) {
+  display: block;
+  color: var(--qd-ink);
+  width: 100%;
+  font: 500 13px/1.45 system-ui, sans-serif;
+  padding: 7px 8px;
+  background: #0c1725;
+  border-color: #3a526d;
+}
+.qd-panel :is(input, textarea)::placeholder { color: #94a9bf }
+.qd-panel input[type=checkbox], .qd-panel input[type=radio] {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 1px 0;
+  height: 16px;
+  width: 16px;
+  accent-color: #6adecc;
+}
+.qd-panel label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  margin: 8px 0;
+  min-width: 0;
+  color: #c1d2e4;
+  font-weight: 550;
+  font-size: 12px;
+}
+.qd-panel label.qd-check, .qd-panel label:has(> input:is([type=checkbox], [type=radio])) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.qd-panel small { display: block; margin: 7px 0 0 }
+.qd-panel > details { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--qd-border); font-size: 12px }
+.qd-panel > details p { margin-bottom: 0 }
+.qd-grid, .qd-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--qd-gap);
+  align-items: stretch;
+}
+.qd-form { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); margin: 8px 0 }
+.qd-form label { margin: 0 }
+.qd-grid, .qd-flex { margin: 7px 0 }
+.qd-panel > :last-child { margin-bottom: 0 }
+.qd-panel button {
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 8px 7px;
+  min-height: 36px;
+}
+.qd-panel button.go { background: #73e4cf; color: #06191b; border-color: #73e4cf; font-weight: 700 }
+.qd-panel button.go:hover:enabled { background: #9bf6df }
+.qd-panel button.qd-remove { color: #ffc2bc; border-color: #774653; background: #251c27 }
+.qd-panel :disabled, #qd-mode:disabled {
+  background: #121f2e;
+  color: #90a5bd;
+  border-color: #2b4054;
+  cursor: not-allowed;
+  opacity: 1;
+}
+.qd-panel button.go:disabled { background: #142d35; color: #96b6bc; border-color: #2a4550 }
+.qd-wide { grid-column: 1 / -1; width: 100% }
+.qd-flex button { flex: 1 1 auto }
+.qd-flex > * { min-width: 0; max-width: 100% }
+.qd-panel .qd-warning {
+  margin-block: 10px 12px;
+  padding: 7px 9px;
+  color: var(--qd-amber);
+  border-inline-start: 2px solid #e4b56c;
+  background: #282420;
+  border-radius: 2px 6px 6px 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.qd-note { font-size: 12px; color: #b7dedc }
+.qd-output, .qd-list {
+  margin: 9px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.qd-output {
+  padding: 10px;
+  border-radius: 8px;
+  background: #091421;
+  color: #cfe0ef;
+}
+.qd-output :is(pre, code), .qd-list :is(pre, code) {
+  white-space: pre-wrap;
+  word-break: normal;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  margin: 0;
+}
+.qd-panel :is(ol, ul) { margin: 0; padding-inline-start: 18px }
+.qd-panel :is(ol, ul) > li + li { margin-top: 6px }
+.qd-panel :is(dl, dd) { margin: 0 }
+.qd-panel dl { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.3fr); gap: 6px }
+.qd-panel dt { color: #a0b8cf }
+.qd-panel dd { color: var(--qd-ink); font-weight: 550 }
+.qd-panel :is(b, strong) { color: #e2edf7 }
+.qd-list > :is(div, article, section, details) {
+  padding: 8px;
+  border: 1px solid var(--qd-border);
+  border-radius: 8px;
+  background: #0d1724;
+  margin: 7px 0;
+}
+.qd-list button { margin-top: 5px; margin-inline-end: 5px; min-height: 30px; padding: 5px 8px }
+.qd-list button:last-child { margin-inline-end: 0 }
+#qd-summary, #qd-metrics { font-variant-numeric: tabular-nums }
+#qd-metrics .qd-item + .qd-item { padding-top: 12px; margin-top: 10px; border-top: 2px solid #2a4051 }
+.qd-stat {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: minmax(0, .84fr) minmax(0, 1.3fr);
+  gap: 8px;
+  padding: 5px 0;
+  line-height: 1.4;
+}
+.qd-stat + .qd-stat { border-top: 1px solid #1e3042 }
+.qd-stat:first-child { padding-top: 0 }
+.qd-stat:last-child { padding-bottom: 0 }
+.qd-stat > small { margin: 0; color: #aac0d7 }
+.qd-stat > strong { justify-self: stretch; text-align: end; white-space: pre-line }
+.qd-stat > *, .qd-row > *, .qd-item > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere }
+.qd-panel .qd-item > :first-child { margin-top: 0 }
+.qd-panel .qd-item > :last-child { margin-bottom: 0 }
+.qd-panel .qd-item :is(h3, p) { margin-block: 4px }
+.qd-panel .qd-item h3 { color: #e2f0fb }
+.qd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.qd-row:has(input[type=radio]:checked) { border-color: #509b8d; background: #102729 }
+.qd-row > :is(b,span,strong,label) { flex: 1 1 105px; line-height: 1.4 }
+.qd-row > label { margin: 1px 0 }
+.qd-row > details { flex: 1 1 100%; min-width: 0 }
+.qd-row > details[open] { padding-bottom: 4px }
+.qd-row > details > summary { border-top: 1px solid #223648; margin-top: 2px }
+.qd-panel .qd-row > button { margin: 0; padding-inline: 7px; min-height: 29px }
+.qd-panel .qd-row label > :is(select,input) { max-width: 100% }
+.qd-panel .qd-bad, #qd-status.qd-bad { color: #ffbcb8 }
+.qd-panel .qd-good, #qd-status.qd-good { color: #82e9d0 }
+#qd-element, #qd-trace, #qd-demo-result, #qd-events, #qd-metrics, #qd-suggestions { overflow-wrap: anywhere; word-break: normal }
+#qd-element :is(code, pre), #qd-demo-result :is(code, pre) { user-select: text }
+#qd-steps, #qd-demo-history, #qd-events { white-space: normal }
+#qd-steps .qd-item, #qd-demo-history .qd-item, #qd-events .qd-item { white-space: pre-line }
+#qd-steps button[aria-pressed=true], #qd-steps [data-selected=true] { border-color: var(--qd-accent); color: var(--qd-accent) }
+#dxtrade button { padding: 7px 10px }
+#dxtrade :is(input, select) { padding: 7px 8px; font-size: 13px }
+#dxtrade label { white-space: normal; margin: 8px 0 }
+#dxtrade > small, #dx-paper > small, #dx-preview > small:last-of-type { display: block; margin: 6px 0 }
+#dxtrade #dx-result { font-size: 12px; margin: 7px 0 0; padding: 8px 9px }
+#dxtrade > a, #dx-demo .demo-tools a { display: inline-block; margin-top: 5px }
+#pv-card button { min-height: 26px }
+#pv-card .pv-title { flex-wrap: wrap }
+#pv-card .pv-title b { overflow-wrap: anywhere }
+#qd-gateway .scroll { overscroll-behavior-inline: contain }
+footer { text-align: center; margin: 16px 0; font-size: 11px }
+@media (min-width: 610px) {
+  .qd-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)) }
+  .qd-brand { flex: 1 1 auto }
+  header { display: flex; justify-content: space-between; gap: 18px }
+  header .qd-controls { flex: 0 1 350px }
+  .qd-grid, .qd-flex { max-width: 610px }
+  .qd-form { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .qd-panel button.qd-wide { max-width: 610px }
+  [data-pane]:not([data-pane=dashboard]) { max-width: 750px; margin: 0 auto }
+}
+@media (max-width: 375px) {
+  .qd-mode { min-width: 0 }
+  .qd-mode span { display: none }
+}
+@media (max-width: 345px) {
+  :root { --qd-gap: 6px }
+  .qd-brand h1 { font-size: 12px; gap: 4px }
+  .qd-brand h1 b { font-size: 11px }
+  .qd-brand small { font-size: 9px }
+  .qd-brand h1 svg { width: 17px }
+  #qd-lock, #qd-unlock { font-size: 11px; padding-inline: 8px }
+  #qd-mode { font-size: 11px; padding-inline: 4px }
+  .qd-tabs button { font-size: 11px; letter-spacing: -.015em }
+  .qd-panel input[type=date] { font-size: 12px; padding-inline: 4px }
+  #qd-gateway .cards { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@media (max-width: 310px) {
+  .qd-brand h1 span { display: none }
+}
+@media (max-width: 285px) {
+  .qd-grid, .qd-form { grid-template-columns: minmax(0, 1fr) }
+  .qd-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  #qd-gateway #key, #qd-gateway #connect { display: block; width: 100%; margin: 5px 0 }
+}
+@media (max-height: 420px) {
+  header { padding-block: 5px; gap: 4px }
+  .qd-brand h1 span { display: none }
+}
+@media (forced-colors: active) {
+  .qd-tabs button[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -3px }
+}

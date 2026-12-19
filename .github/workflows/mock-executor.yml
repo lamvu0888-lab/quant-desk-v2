@@ -21,6 +21,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium --no-shell
+      - run: python tests/executor_chromium_230.py
       - run: python tools/mock_browser.py --extensions
       - run: QD_CHROMIUM_PATH=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path)') python -m pytest -q tests/test_paper_universal.py tests/test_session_evidence.py
       - run: for t in tradingview_extension/test*.mjs; do node "$t"; done
