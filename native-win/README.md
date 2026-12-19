@@ -1,0 +1,13 @@
+# Quant Desk Native Executor • Windows x64 mock preview
+
+This portable WinForms app owns the synthetic quote grid and ten draft controls. It has no order submission method, remote feed, external window control, Chrome connection, credentials or network calls. The user selects the simulated root, right, side and positive two-decimal limit. The app generates a rolling seven-day expiry and a fixed sample strike per root. Each single run or batch uses fresh IDs. Quantity is one. BUY TO OPEN targets ASK and SELL TO CLOSE targets BID for calls and puts.
+
+## Dot and Vu • original PC
+
+1. Keep all brokerage tabs closed. Leave PAD, the companion, existing Executor and TradingView unchanged. Use a new user-owned empty folder and extract the entire package. Review source and checksums before running. Do not override security warnings or change policy.
+2. On x64 Windows with .NET Framework 4.8, open Command Prompt in the extracted folder. Run build.cmd if the executable is absent or to build from source. The script uses the installed Framework64 compiler and runs the logic self-test. No elevation or downloads. Stop on any compiler error, missing compiler or test failure. Confirm selftest.txt reports 300 successes and 903 rejection checks. These are logic timings only.
+3. Launch QDNativeMock.exe. Vu must keep the window active. First run SPY CALL BUY TO OPEN with limit 1.20, verify ASK 1.26, draft 1.20. Run SELL TO CLOSE with 1.20, verify BID 1.23. Repeat for PUT with ASK 2.10 and BID 2.07. Check 1.2 is rejected. Try Esc and switching away during a separate batch, confirm stop. Do not restart an uncertain test without inspection.
+4. Select 300 trials in a fresh attended run. The batch cycles SPY, QQQ, SPX, SPXW, both rights, both sides and ten different prices. Keep it foreground. Stop on incorrect selection, price, or exception. Open results folder after completion. Preserve the per-run CSV in LocalAppData/QuantDeskNativeMock. Return the batch CSV, Windows version, self-test summary, observed results and stop checks. No credentials, account data or screenshots needed.
+5. Report completed count, failures, mean, P50, P90, P95, P99 and max. Stopwatch starts at in-process signal generation and ends after draft refresh and exact readback. The 25 ms gap, CSV writes and batch summary are outside the timer. Click means WinForms PerformClick, edit means selection replacement inside this process. The result excludes network publication, browser, physical mouse/keyboard and order routing latency. Do not compare directly with PAD or browser benchmarks.
+
+Rollback by closing the app and removing only the new extracted folder. Retain the results separately. No setup service, startup entry, or previous app changes.
