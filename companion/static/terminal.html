@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Quant Desk | Isolated Bid Lab</title>
+<link rel="stylesheet" href="terminal.css">
+</head>
+<body data-stage="idle">
+<main>
+<header>
+  <div><span class="kicker">QUANT DESK &nbsp;/&nbsp; LOCAL TEST</span><h1>Bid rehearsal</h1></div>
+  <div class="right"><b class="pill">MOCK ONLY</b><output id="status">Awaiting connection</output></div>
+</header>
+<div class="bar">
+  <strong id="stage" role="status">Idle</strong>
+  <div class="instructions"><b id="instructions">Waiting for a demo signal</b><span id="reason"></span></div>
+  <button type="button" id="stop">Stop</button>
+  <button type="button" id="reset">Reset</button>
+</div>
+<div class="signal">
+ <div><span>Requested contract</span><b id="request">—</b></div>
+ <div><span>Instruction</span><b id="instruction">—</b></div>
+ <div><span>Signal ID</span><b id="signal-id">—</b></div>
+</div>
+<div class="grid">
+ <section>
+  <div class="head"><h2>Option chain</h2><span id="root">SPY</span></div>
+  <div id="chain" tabindex="0" aria-label="Synthetic option chain"></div>
+  <footer>Simulated quotes · Scroll to inspect the second expiration. The book stops if the selected row moves out of view.</footer>
+ </section>
+ <section>
+  <div class="head"><h2>Draft readback</h2><span>Fixed limit</span></div>
+  <div id="ticket"></div>
+  <footer id="notice">Only the Limit Price can be edited. No broker connection or submission control.</footer>
+ </section>
+</div>
+<section id="setup">
+ <div class="head"><h2>Fixture settings</h2><span>Set before a new signal</span></div>
+ <div class="controls">
+  <label>Bid opens<select id="behavior"><option>SELL TO CLOSE</option><option>BUY TO OPEN</option><option>SELL TO OPEN</option></select></label>
+  <label>Fixture case<select id="fault"></select></label>
+  <label class="check"><input type="checkbox" id="strict" checked>Require trusted input</label>
+  <label class="check"><input type="checkbox" id="switch" aria-label="One-Click Trading">One-click simulation</label>
+ </div>
+ <details><summary>Disconnected confirmation test</summary>
+   <p>Separate synthetic counter. Available only when idle. No draft data or network activity.</p>
+   <button id="simulate" type="button">Open mock dialog</button> <output id="count">0 mock confirmations</output>
+ </details>
+</section>
+<section><div class="head"><h2>Interaction evidence</h2><span id="elapsed">—</span></div>
+ <div id="trace">Pointer, focus and editing events appear here. No key values are recorded.</div>
+</section>
+<dialog id="popup"><h2 id="dialog-title">Mock confirmation</h2><p id="dialog-note"></p>
+<button type="button" id="cancel">Dismiss</button> <button type="button" id="accept" hidden>Confirm simulation</button></dialog>
+</main>
+<script src="terminal.js"></script>
+<script src="bridge.js"></script>
+</body>
+</html>

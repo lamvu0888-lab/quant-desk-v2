@@ -1,0 +1,5 @@
+launch.cmd
+com.quantdesk.padlab.json
+*.key
+*.sqlite3*
+__pycache__/

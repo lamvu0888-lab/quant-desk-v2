@@ -1,3 +1,10 @@
+# Executor 2.4.0 · 2026-12-19 · Experimental PAD lab
+
+- Adds the compact default mock lab. Original tools remain accessible through Executor tools.
+- Adds optional Native Messaging with an installed per-user test host. No trading host access was added. The Windows bridge requires its own setup and validation.
+- Adds one-shot synthetic and Observer projection gates, explicit terminal readback, isolated result charts and an emergency stop. The previous website readers, session connection, worker, rules and route locks remain in place.
+- The separate mock opens one contract. It stops on unknown state, mismatch or missing input evidence. A submission is outside every lab workflow. No Windows deployment is implied.
+
 # Executor 2.3.3 · 2026-12-19 · Test candidate
 
 - Adds Test Bid and Test Ask for a selected option. The demo reads a quote for the exact contract and preserves the user-entered limit. The two price buttons in the result rerun a read with the displayed terms.

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Quant Desk Executor",
-  "version": "2.3.3",
-  "description": "Verify displayed quotes and workflows against demo or Paper Mirror signals. Website order entry stays manual.",
+  "name": "Quant Desk Executor \u2022 PAD Lab",
+  "version": "2.4.0",
+  "description": "Isolated Bid rehearsal, local attended diagnostics and existing Executor tools. Live and funded routes locked.",
   "incognito": "not_allowed",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -27,5 +27,8 @@
     "https://trade.vanquishtrader.com/*",
     "https://demo-xt.dx.trade/*",
     "https://trader.tradovate.com/*"
+  ],
+  "optional_permissions": [
+    "nativeMessaging"
   ]
 }

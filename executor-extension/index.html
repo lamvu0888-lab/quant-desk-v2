@@ -6,6 +6,7 @@
     <title>Quant Desk Executor</title>
     <link rel="stylesheet" href="style.css" />
     <link rel="stylesheet" href="studio.css" />
+    <link id="pad-css" rel="stylesheet" href="pad-ui.css" disabled />
   </head>
   <body>
     <header>
@@ -24,6 +25,7 @@
         </small>
       </div>
       <div class="qd-controls">
+        <button type="button" id="pad-switch" aria-controls="pad-classic pad-lab" hidden>Executor tools</button>
         <label class="qd-studio qd-mode" hidden><span>Mode</span>
           <select id="qd-mode" aria-label="Website workflow mode">
             <option value="observer">Observer</option>
@@ -39,6 +41,108 @@
       </div>
     </header>
     <main>
+      <div id="pad-lab" hidden>
+        <div class="pad-head">
+          <h2 id="pad-heading" tabindex="-1">Hybrid lab</h2>
+          <span class="pad-tag">C · Mock only</span>
+        </div>
+        <p class="pad-hint">Power Automate Desktop · Isolated Bid test</p>
+        <section class="pad-box" aria-label="Session and connections">
+          <dl class="pad-health">
+            <div><dt>Chrome</dt><dd id="pad-chrome">Checking</dd></div>
+            <div><dt>Companion</dt><dd id="pad-host">Offline</dd></div>
+            <div><dt>PAD</dt><dd id="pad-flow">Offline</dd></div>
+            <div><dt>Terminal</dt><dd id="pad-terminal">Offline</dd></div>
+          </dl>
+          <div class="pad-line">
+            <span id="pad-stage">Disconnected</span>
+            <span id="pad-queue">Queue —</span>
+          </div>
+          <p id="pad-status" role="status" aria-atomic="true">Checking the extension…</p>
+          <div class="pad-actions">
+            <button type="button" id="pad-connect" class="go" disabled>Connect companion</button>
+            <button type="button" id="pad-open" class="go" hidden>Open mock terminal</button>
+            <button type="button" id="pad-disconnect" hidden>Disconnect</button>
+          </div>
+          <details id="pad-guide">
+            <summary>How to start</summary>
+            <ol>
+              <li>Use a separate Chrome test profile with trading tabs closed. Set up the Windows companion for this extension ID.</li>
+              <li>Connect the companion. Chrome may ask to communicate with native applications.</li>
+              <li>Open the mock terminal and run the attended desktop flow. Keep the mock window in front.</li>
+              <li>Run one demo. Review the draft, then reset it in the mock terminal before another test.</li>
+            </ol>
+            <p>For the original simulator, choose Executor tools. Direct PAD runs separately in Windows.</p>
+          </details>
+        </section>
+        <section class="pad-box" aria-labelledby="pad-bid">
+          <div class="pad-head">
+            <h3 id="pad-bid">Test a Bid</h3>
+            <span class="pad-quote">Reference $1.23 / $1.26</span>
+          </div>
+          <div id="pad-form">
+            <label>Root<select id="pad-symbol">
+              <option>SPY</option><option>QQQ</option><option>SPX</option><option>SPXW</option>
+            </select></label>
+            <label>Expiration<input id="pad-expiration" type="date" value="2027-01-15" required></label>
+            <label>Strike<input id="pad-strike" type="number" min="0.001" max="99999.999" step="0.001" value="722" inputmode="decimal" required></label>
+            <label>Option<select id="pad-right">
+              <option value="CALL">Call</option><option value="PUT">Put</option>
+            </select></label>
+            <label>Quantity<select id="pad-quantity"><option>1</option><option>2</option></select></label>
+            <label>Side<select id="pad-side">
+              <option value="SELL TO CLOSE">Sell to close</option><option value="BUY TO OPEN">Buy to open</option>
+            </select></label>
+            <label>Limit ($)<input id="pad-limit" type="number" step="0.01" min="0.01" value="1.20" inputmode="decimal" required></label>
+            <button type="button" id="pad-demo" aria-describedby="pad-tip" class="go" disabled>Run one demo</button>
+          </div>
+          <p id="pad-tip">The mock Bid defaults to Sell to close × 1. A different side or quantity stops the test before the limit edit.</p>
+          <div class="pad-line">
+            <span id="pad-mirror">Mirror offline</span>
+            <button type="button" id="pad-arm" aria-describedby="pad-arm-tip" aria-pressed="false" disabled>Use next paper signal</button>
+          </div>
+          <p class="pad-hint" id="pad-arm-tip">Pair in Executor tools and select Observer. One eligible signal goes to the mock only.</p>
+        </section>
+        <section class="pad-box" aria-labelledby="pad-activity">
+          <div class="pad-head">
+            <h3 id="pad-activity">Latest result</h3>
+            <span id="pad-outcome">No trials</span>
+          </div>
+          <dl class="pad-list">
+            <div><dt>Last signal</dt><dd id="pad-id">—</dd></div>
+            <div><dt>Requested</dt><dd id="pad-request">—</dd></div>
+            <div><dt>Read back</dt><dd id="pad-read">—</dd></div>
+            <div><dt>Last verified</dt><dd id="pad-verified">—</dd></div>
+            <div><dt>Last error</dt><dd id="pad-error">—</dd></div>
+          </dl>
+        </section>
+        <section class="pad-box" aria-labelledby="pad-latency">
+          <div class="pad-head">
+            <h3 id="pad-latency">Latency</h3>
+            <span id="pad-samples">No samples</span>
+          </div>
+          <p class="pad-hint">Verified trials only · Milliseconds by path</p>
+          <div id="pad-charts"></div>
+          <details><summary>How to read these charts</summary>
+            <p>Up to 300 local and 300 imported results, shown separately. The bars share a scale and show the median, P95 and P99. Only verified trials with recorded times count toward latency.</p>
+            <p>Use the source report for the Executor baseline. Direct PAD measures processing start to verification. Hybrid starts at local receipt. Compare only matching intervals.</p>
+          </details>
+          <h3 class="pad-local">Local results</h3>
+          <dl class="pad-list" id="pad-stats">
+            <div><dt>Verified / failed</dt><dd id="pad-count">—</dd></div>
+            <div><dt>Wrong target blocked</dt><dd id="pad-target">—</dd></div>
+            <div><dt>Duplicates blocked</dt><dd id="pad-duplicates">—</dd></div>
+          </dl>
+          <div class="pad-actions">
+            <button type="button" id="pad-export" disabled>Export log</button>
+            <button type="button" id="pad-pick">Import results</button>
+            <input type="file" id="pad-import" accept=".json,application/json" aria-label="Local results JSON" hidden>
+          </div>
+          <small id="pad-info" role="status">Local research only. Imported results cannot start a test.</small>
+        </section>
+        <footer>Quant Desk Executor 2.4.0 · Mock lab<br>Live and funded routing locked</footer>
+      </div>
+      <div id="pad-classic">
       <div class="qd-studio qd-tabs" hidden role="navigation" aria-label="Executor views">
         <button type="button" data-view="dashboard" aria-controls="pane-dashboard" aria-pressed="true">Dashboard</button>
         <button type="button" data-view="profiles" aria-controls="pane-profiles" aria-pressed="false">Profiles</button>
@@ -440,9 +544,10 @@
         </section>
       </div>
       <footer>
-        Quant Desk Executor 2.3.3 &nbsp; · &nbsp; Read-only observers &nbsp; ·
+        Quant Desk Executor 2.4.0 &nbsp; · &nbsp; Read-only observers &nbsp; ·
         &nbsp; External routing locked
       </footer>
+      </div>
     </main>
     <script src="tradovate.js"></script>
     <script src="dxtrade.js"></script>
@@ -451,5 +556,8 @@
     <script src="flow.js"></script>
     <script src="inspect.js"></script>
     <script src="studio.js"></script>
+    <script src="pad-intent.js"></script>
+    <script src="pad.js"></script>
+    <script src="pad-ui.js"></script>
   </body>
 </html>

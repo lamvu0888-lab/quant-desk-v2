@@ -1,0 +1,91 @@
+/* Only the new lab uses these rules. The existing simulator owns nav and the studio tabs. */
+#pad-switch {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 650;
+  background: transparent;
+  border-color: var(--qd-border);
+  color: #9dece0;
+}
+#pad-switch:hover:enabled { background: #152d39; border-color: #66d9cc }
+body.pad-active .qd-mode { display: none }
+body.pad-active #pad-switch { margin-inline-end: auto }
+body:not(.pad-active) #pad-switch { padding-inline: 8px }
+#pad-lab { max-width: 650px; margin: auto; padding-top: 5px; font-size: 12px; color: var(--qd-soft) }
+#pad-lab :is(h2,h3,dl,dt,dd,label) { margin: 0 }
+#pad-lab :is(h2,h3) { color: var(--qd-ink) }
+#pad-lab h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.02em }
+#pad-lab h3 { font-size: 15px; line-height: 1.4 }
+#pad-lab p { margin: 6px 0 9px }
+#pad-lab .pad-hint { margin: 3px 0 0; color: #a6bdd3 }
+#pad-lab .pad-tag {
+  color: #90eedb; background: #11322f; border: 1px solid #21594f;
+  border-radius: 20px; font-weight: 650; font-size: 11px; padding: 2px 8px
+}
+#pad-lab .pad-box { margin: 10px 0; padding: clamp(10px, 3.3vw, 16px); border-radius: 10px }
+#pad-lab :is(.pad-line,.pad-actions,.pad-head) {
+  display: flex; align-items: center; gap: 6px 9px; justify-content: space-between; flex-wrap: wrap;
+}
+#pad-lab .pad-line { border-top: 1px solid var(--qd-border); margin-top: 10px; padding-top: 9px; font-weight: 600 }
+#pad-lab .pad-actions { gap: 6px }
+#pad-lab .pad-actions button { flex: 1 0 98px }
+#pad-lab .pad-actions button:not(.go) { padding-block: 5px }
+#pad-lab button { font-size: 12px; line-height: 1.35; font-weight: 650; padding: 8px 9px }
+#pad-lab .go { font-weight: 700; background: var(--qd-accent); border-color: var(--qd-accent); color: #061f21 }
+#pad-lab .go:enabled:hover { background: #9bf6df }
+#pad-lab button:disabled, #pad-lab :is(input,select):disabled {
+  opacity: 1; background: #142233; color: #8ba1ba; border-color: #2f4358; cursor: not-allowed;
+}
+#pad-lab :where(button,input,select) { border-radius: 7px; min-height: 35px }
+#pad-lab button[aria-pressed=true] { border-color: var(--qd-amber); color: var(--qd-amber) }
+#pad-lab [data-tone="ready"] { color: #84e8d2 }
+#pad-lab [data-tone="warn"] { color: #ffcf86 }
+#pad-lab [data-tone="error"] { color: #ffb3b8 }
+#pad-lab .pad-health { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px }
+#pad-lab .pad-health div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 1px 6px }
+#pad-lab .pad-health dd { font-weight: 650; font-size: 11px; display: flex; align-items: center; gap: 4px }
+#pad-lab .pad-health dd::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+#pad-lab summary { margin: 7px 0 -3px; min-height: 28px }
+#pad-lab ol { padding-left: 19px; margin: 6px 0 }
+#pad-lab li + li { margin-top: 5px }
+#pad-form { display: grid; grid-template-columns: minmax(0,.85fr) minmax(0,1.15fr); gap: 7px 8px; margin: 9px 0; align-items: end }
+#pad-form label { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px; min-width: 0; color: #bcd0e5; font-weight: 550 }
+#pad-form :is(select,input) {
+  background: #0c1726; color: var(--qd-ink); padding: 5px 6px; font-weight: 500;
+  border-color: #3c566f; width: 100%; font-size: 13px; line-height: 1.4
+}
+#pad-lab .pad-quote { font-variant-numeric: tabular-nums; color: #b4cfe6 }
+#pad-lab .pad-list { margin: 10px 0 0; display: grid; gap: 4px }
+#pad-lab .pad-list > div { display: grid; grid-template-columns: minmax(74px, auto) minmax(0,1fr); gap: 8px }
+#pad-lab .pad-list dd { text-align: end; font-weight: 550; color: #e0ecf9 }
+#pad-lab #pad-stats { margin: 6px 0 12px }
+#pad-lab .pad-local { margin-top: 12px; font-size: 13px }
+#pad-lab small { display: block; line-height: 1.45; margin-top: 8px; color: #a6bdd3 }
+#pad-lab .pad-plot { margin: 8px 0 0; padding: 9px 10px; border-radius: 7px; background: #0b1623 }
+#pad-lab .pad-plot strong { font-size: 12px; color: var(--qd-ink) }
+#pad-lab .pad-plot .pad-head { gap: 2px 6px; font-size: 11px }
+#pad-lab .pad-plot .pad-scale { height: 7px; border-radius: 6px; overflow: hidden; margin: 7px 0 5px; background: #203448; display: flex }
+#pad-lab .pad-plot .pad-scale i:nth-child(1) { background: var(--pad-color) }
+#pad-lab .pad-plot .pad-scale i:nth-child(2) { background: var(--pad-color); opacity: .65 }
+#pad-lab .pad-plot .pad-scale i:nth-child(3) { background: var(--pad-color); opacity: .37 }
+#pad-lab .pad-plot[data-mode=A] { --pad-color: #98bfff }
+#pad-lab .pad-plot[data-mode=B] { --pad-color: #d4b4fc }
+#pad-lab .pad-plot[data-mode=C] { --pad-color: #70e0cc }
+#pad-lab .pad-values { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 5px; font-size: 11px }
+#pad-lab .pad-values b { color: #e0ecf9; font-size: 12px; font-weight: 600 }
+@media (min-width: 530px) {
+  #pad-form { grid-template-columns: minmax(0,.85fr) minmax(0,1.3fr) minmax(0,.95fr) minmax(0,1.1fr) }
+}
+@media (max-width: 350px) {
+  #pad-lab .pad-health { gap: 4px 8px }
+  #pad-lab .pad-health div { flex-direction: column; align-items: start }
+  #pad-form :is(input,select) { font-size: 12px; padding-inline: 4px }
+  #pad-lab .pad-quote { font-size: 11px }
+}
+@media (max-width: 270px) {
+  #pad-form, #pad-lab .pad-list > div { grid-template-columns: minmax(0,1fr); gap: 3px }
+  #pad-lab .pad-list dd { text-align: start }
+}
+@media (forced-colors: active) {
+  #pad-lab .pad-plot .pad-scale i { background: CanvasText; border-right: 1px solid Canvas }
+}

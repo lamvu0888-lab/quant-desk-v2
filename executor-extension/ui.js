@@ -68,6 +68,7 @@ let send,
   attempts = 0,
   localEpoch = 0;
 function offline() {
+  if (ext) globalThis.PAD?.observe(null);
   if (ext) {globalThis.QDStudio?.frame(null);updateDxtradeSignals(null);}
   state = null;
   $("pair").hidden = false;
@@ -78,7 +79,10 @@ function offline() {
 function bind() {
   port = chrome.runtime.connect({ name: "mock-panel" });
   send = (m) => port.postMessage(m);
-  port.onMessage.addListener(update);
+  port.onMessage.addListener(frame => {
+    globalThis.PAD?.observe(frame);
+    update(frame);
+  });
   port.onDisconnect.addListener(() => {
     offline();
     setTimeout(bind, 1200);
