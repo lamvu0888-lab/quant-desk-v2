@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quant Desk Executor",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Verify displayed quotes and workflows against demo or Paper Mirror signals. Website order entry stays manual.",
   "incognito": "not_allowed",
   "minimum_chrome_version": "116",

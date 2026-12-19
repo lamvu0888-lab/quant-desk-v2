@@ -51,12 +51,71 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
   const chainSelector=".optionChainNew__wrapper";
   const wrappers=expectedOrigin===allowed[0] && document.body?.querySelectorAll ?
     [...document.querySelectorAll(chainSelector)].filter(visible) : [];
-  function chainRoots(wrapper) {
+  // Both injected functions are serialized independently by Chrome. Use the
+  // same widget checks in both, without page state or a shared global.
+  function widgetEvidence(chain) {
+    const widget=chain?.closest(".widgetNew__container");
+    if (!widget) return null; // Compatible older layouts have an inline title.
+    // Legacy single-title layouts may use the same outer shell. A partial
+    // modern toolbar must never fall back to guessing from a nearby title.
+    if (!widget.querySelector(".widget-tab__container_active,.multiasset-suggest__container,.optionChainNew__upperTable")) return null;
+    const invalid={root:"",nodes:[]};
+    function rendered(el) {
+      if (!el.getClientRects().length || el.closest('[hidden],[inert],[aria-hidden=true],[aria-busy=true]')) return false;
+      for (let p=el;p;p=p.parentElement) {
+        const style=getComputedStyle(p);
+        if (style.display==="none" || style.visibility!=="visible" ||
+            style.contentVisibility==="hidden" || +style.opacity===0) return false;
+      }
+      const r=el.getBoundingClientRect();
+      return r.width>0 && r.height>0;
+    }
+    function single(selector) {
+      const hits=[...widget.querySelectorAll(selector)].filter(n=>n.closest(".widgetNew__container")===widget && rendered(n));
+      return hits.length===1 ? hits[0] : null;
+    }
+    const tab=single(".widgetNew__header .widget-tab__container_active");
+    const search=single(".widgetNew__header .multiasset-suggest__container input");
+    const heading=single(".optionChainNew__upperTable .optionChainNew__grid-header");
+    const symbol=single(".optionChainNew__upperTable .aggregationBlock__symbol");
+    if (single(".optionChainNew__wrapper")!==chain || !tab || !search || !heading || !symbol ||
+        tab.innerText.trim()!=="Option Chain" || heading.innerText.trim()!=="Underlying" ||
+        !tab.closest(".widgetNew__header").contains(search) ||
+        heading.closest(".optionChainNew__upperTable")!==symbol.closest(".optionChainNew__upperTable") ||
+        !symbol.closest("table.table--main") || chain.contains(symbol) || chain.contains(search) ||
+        search.type!=="text" || search.placeholder!=="Add Symbol..." ||
+        search.matches(':disabled,[readonly],[aria-labelledby]') ||
+        /passw|token|secret|account|login|email|credential|auth/i.test(search.id+" "+search.name) ||
+        !["","off","on"].includes(search.autocomplete) ||
+        !["","Add Symbol","Add Symbol...","Search symbol"].includes(search.getAttribute("aria-label")||"") ||
+        search.closest('form,table,[aria-expanded=true],[aria-disabled=true],[role=dialog],[role=menu],[data-private],[data-sensitive],[data-secret],[contenteditable=true]')) return invalid;
+    const nodes=[tab,search,heading,symbol];
+    for (const el of nodes) {
+      const r=el.getBoundingClientRect();
+      if (!el.contains(el.getRootNode().elementFromPoint(r.left+r.width/2,r.top+r.height/2))) return invalid;
+    }
+    const root=symbol.innerText.trim().toUpperCase();
+    if (!/^(SPY|QQQ|SPXW?)$/.test(root) || search.value.trim().toUpperCase()!==root) return invalid;
+    // Ignore other widgets, including inactive symbol tabs. A conflicting
+    // inline title inside this chain invalidates the whole association.
+    for (const n of chain.querySelectorAll("div,span,label,h1,h2,h3,h4,[role=heading]")) {
+      if (n.closest("table") || n.childElementCount>4 || n.textContent.length>64 ||
+          !/option chain/i.test(n.textContent) || !rendered(n)) continue;
+      const m=/^option chain\s*[•·:|–-]\s*(SPXW?|SPY|QQQ)$/i.exec(n.innerText.trim());
+      if (m && m[1].toUpperCase()!==root) return invalid;
+    }
+    return {root,search,nodes};
+  }
+  function chainRoots(wrapper,proof=widgetEvidence(wrapper)) {
+    if (proof) return proof.root ? [proof.root] : [];
     const roots=[];
+    const owner=wrapper.closest(".widgetNew__container");
     for (let p=wrapper;p;p=p.parentElement) {
+      if (owner && !owner.contains(p)) break;
       if (p!==wrapper && p.querySelectorAll(chainSelector).length!==1) break;
       for (const el of p.querySelectorAll("div,span,label,h1,h2,h3,h4,[role=heading]")) {
-        if (el.childElementCount>4 || el.closest("table") || !visible(el) || el.textContent.length>64) continue;
+        if (el.childElementCount>4 || el.closest("table") || !visible(el) || el.textContent.length>64 ||
+            el.closest(".widgetNew__container")!==owner) continue;
         const m=/^option chain\s*[•·:|–-]\s*(SPXW?|SPY|QQQ)$/i.exec(text(el));
         if (m) roots.push(normalize(m[1]));
       }
@@ -147,7 +206,8 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
       const state=[];
       for (const wrapper of document.querySelectorAll(chainSelector)) {
         if (!visible(wrapper)) continue;
-        state.push(wrapper,chainRoots(wrapper).join(","));
+        const proof=widgetEvidence(wrapper);
+        state.push(wrapper,chainRoots(wrapper,proof).join(","),...(proof?.nodes || []));
         for (const el of wrapper.querySelectorAll(
           ".optionChainNewHeadline__datesValue,.optionChainNew__headers th,.optionChainNew__gridsContainer tr[data-row-id]")) {
           if (!visible(el)) continue;
@@ -712,7 +772,9 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
           if (!expiry || isNaN(Date.parse(expiry)) || new Date(expiry).toISOString().slice(0,10)!==expiry) return "missing or invalid expanded expiration";
           trace.expiration=expiry;
           if (!box || within(box,"table.table--main").length!==3) return columnError;
-          const roots=chainRoots(wrapper);
+          const proof=widgetEvidence(wrapper);
+          if (proof && !proof.root) return "unverified chain symbol · show one active Option Chain with matching Add Symbol and Underlying";
+          const roots=chainRoots(wrapper,proof);
           const trio=[],aliases=new Map();
           for (const [name,side] of roles) {
             const cls=".optionChainNew__grid_"+name;
@@ -811,9 +873,10 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
         // These numeric IDs are local to a single expanded expiration. A zero-
         // or one-based slot sequence is not independent evidence of identity.
         const keys=[...center.byKey.keys()];
+        const normalizedIds=new Set(keys.map(strikeValue).filter(Boolean));
         const numericKeys=center.group && keys.length>1 && keys.every(k=>/^\d+$/.test(k)) &&
           !keys.every(k=>+k>=0 && +k<=keys.length) &&
-          !keys.some(k=>strikeValue(k)===strikeValue(text(cells(center.byKey.get(k))[center.strike])));
+          !keys.some(k=>normalizedIds.has(strikeValue(text(cells(center.byKey.get(k))[center.strike]))));
         const heights=new Set();
         for (const [key,row] of center.byKey) {
           const cell=cells(row)[center.strike], strike=strikeValue(text(cell));
@@ -2141,7 +2204,7 @@ function bindVanquishDemo(read, selectedOrigin, review) {
     }
     dropFile();
     // Only allowlisted fields leave the panel, by explicit local download.
-    const report={schema:"vanquish-demo-1",executor:"2.3.0",source:"Vanquish display",
+    const report={schema:"vanquish-demo-1",executor:"2.3.1",source:"Vanquish display",
       quoteTimeVerified:false,submitted:false,contract:selection.code,quantity:1,legs};
     const blob=new Blob([JSON.stringify(report,null,2)],{type:"application/json"});
     file=save.href=URL.createObjectURL(blob);

@@ -162,6 +162,14 @@ function qdInspect(req) {
       if (el.classList.contains("optionChainNew__putsCol") && /^puts$/i.test(short(el))) value="PUT";
       if (!value) return null;
       field="option_type";text=name=short(el);context=".optionChainNew__upperHeader";
+    } else if (el.matches(".widgetNew__header .multiasset-suggest__container input")) {
+      const widget=el.closest(".widgetNew__container");
+      const hosts=[...(widget?.querySelectorAll(wrapper)||[])].filter(e=>
+        e.closest(".widgetNew__container")===widget && visible(e,true));
+      const proof=hosts.length===1 && widgetEvidence(hosts[0]);
+      if (!proof?.root || proof.search!==el) return null;
+      field="symbol";name="Add Symbol...";context=".widgetNew__header .multiasset-suggest__container input";
+      if (readFilters) value=proof.root;
     } else if (el.matches("input,select,[role=combobox]")) {
       const ticketHeading=controlScope(el);
       const ticket=el.closest('[aria-label="Order Entry" i],[aria-label="Order ticket" i]');
@@ -205,7 +213,7 @@ function qdInspect(req) {
     if (parentTag!=="container") selectors.push(parentTag+" > "+tag);
     selectors.push(tag);
     const enabled=!el.matches(":disabled,[readonly]") && !el.closest('[aria-disabled="true"]');
-    const behavior=scope!=="ticket" && field!=="quote" && field!=="option_type" &&
+    const behavior=scope!=="ticket" && field!=="quote" && field!=="option_type" && name!=="Add Symbol..." &&
       !el.closest("form") ? "scroll" : "observe";
     const element={schema:1,version:1,field,tag,text,name,role,id,classes,data,type,enabled,visible:true,
       parent:[parentTag,...parentClasses].join("."),frame:"top",shadow:el.getRootNode()===document?"none":"open",
@@ -298,7 +306,7 @@ function qdInspect(req) {
           element.name=element.text="$expiration";
         } else return;
       } else if (scope==="chain") {
-        if (field==="symbol") action="enter";
+        if (field==="symbol") action=element.behavior==="observe"?"verify":"enter";
         else if (el.localName==="select") action="select";
         else return;
       }
@@ -345,13 +353,72 @@ function qdInspect(req) {
     }
     return list;
   }
-  function rootOf(container) {
+  // Both injected functions are serialized independently by Chrome. Use the
+  // same widget checks in both, without page state or a shared global.
+  function widgetEvidence(chain) {
+    const widget=chain?.closest(".widgetNew__container");
+    if (!widget) return null; // Compatible older layouts have an inline title.
+    // Legacy single-title layouts may use the same outer shell. A partial
+    // modern toolbar must never fall back to guessing from a nearby title.
+    if (!widget.querySelector(".widget-tab__container_active,.multiasset-suggest__container,.optionChainNew__upperTable")) return null;
+    const invalid={root:"",nodes:[]};
+    function rendered(el) {
+      if (!el.getClientRects().length || el.closest('[hidden],[inert],[aria-hidden=true],[aria-busy=true]')) return false;
+      for (let p=el;p;p=p.parentElement) {
+        const style=getComputedStyle(p);
+        if (style.display==="none" || style.visibility!=="visible" ||
+            style.contentVisibility==="hidden" || +style.opacity===0) return false;
+      }
+      const r=el.getBoundingClientRect();
+      return r.width>0 && r.height>0;
+    }
+    function single(selector) {
+      const hits=[...widget.querySelectorAll(selector)].filter(n=>n.closest(".widgetNew__container")===widget && rendered(n));
+      return hits.length===1 ? hits[0] : null;
+    }
+    const tab=single(".widgetNew__header .widget-tab__container_active");
+    const search=single(".widgetNew__header .multiasset-suggest__container input");
+    const heading=single(".optionChainNew__upperTable .optionChainNew__grid-header");
+    const symbol=single(".optionChainNew__upperTable .aggregationBlock__symbol");
+    if (single(".optionChainNew__wrapper")!==chain || !tab || !search || !heading || !symbol ||
+        tab.innerText.trim()!=="Option Chain" || heading.innerText.trim()!=="Underlying" ||
+        !tab.closest(".widgetNew__header").contains(search) ||
+        heading.closest(".optionChainNew__upperTable")!==symbol.closest(".optionChainNew__upperTable") ||
+        !symbol.closest("table.table--main") || chain.contains(symbol) || chain.contains(search) ||
+        search.type!=="text" || search.placeholder!=="Add Symbol..." ||
+        search.matches(':disabled,[readonly],[aria-labelledby]') ||
+        /passw|token|secret|account|login|email|credential|auth/i.test(search.id+" "+search.name) ||
+        !["","off","on"].includes(search.autocomplete) ||
+        !["","Add Symbol","Add Symbol...","Search symbol"].includes(search.getAttribute("aria-label")||"") ||
+        search.closest('form,table,[aria-expanded=true],[aria-disabled=true],[role=dialog],[role=menu],[data-private],[data-sensitive],[data-secret],[contenteditable=true]')) return invalid;
+    const nodes=[tab,search,heading,symbol];
+    for (const el of nodes) {
+      const r=el.getBoundingClientRect();
+      if (!el.contains(el.getRootNode().elementFromPoint(r.left+r.width/2,r.top+r.height/2))) return invalid;
+    }
+    const root=symbol.innerText.trim().toUpperCase();
+    if (!/^(SPY|QQQ|SPXW?)$/.test(root) || search.value.trim().toUpperCase()!==root) return invalid;
+    // Ignore other widgets, including inactive symbol tabs. A conflicting
+    // inline title inside this chain invalidates the whole association.
+    for (const n of chain.querySelectorAll("div,span,label,h1,h2,h3,h4,[role=heading]")) {
+      if (n.closest("table") || n.childElementCount>4 || n.textContent.length>64 ||
+          !/option chain/i.test(n.textContent) || !rendered(n)) continue;
+      const m=/^option chain\s*[•·:|–-]\s*(SPXW?|SPY|QQQ)$/i.exec(n.innerText.trim());
+      if (m && m[1].toUpperCase()!==root) return invalid;
+    }
+    return {root,search,nodes};
+  }
+  function rootOf(container,proof=widgetEvidence(container)) {
     if (!container) return "";
+    if (proof) return proof.root;
+    const owner=container.closest(".widgetNew__container");
     for(let n=container;n;n=n.parentElement) {
+      if (owner && !owner.contains(n)) break;
       if(n!==container && n.querySelectorAll(wrapper).length!==1) break;
       const candidates=new Set();
       for (const el of n.querySelectorAll("div,span,label,h1,h2,h3,h4,[role=heading]")) {
-        if (el.childElementCount>4 || el.closest("table") || el.textContent.length>60) continue;
+        if (el.childElementCount>4 || el.closest("table") || el.textContent.length>60 ||
+            el.closest(".widgetNew__container")!==owner) continue;
         const m=/^option chain\s*[•·:|–-]\s*(SPXW?|SPY|QQQ)$/i.exec(short(el));
         if (m && visible(el)) candidates.add(m[1].toUpperCase());
       }
@@ -364,7 +431,9 @@ function qdInspect(req) {
     const chains=views.flatMap(v=>[...v.querySelectorAll(wrapper)]).filter(el=>visible(el,true));
     if (chains.length!==1) return fail("Show one unambiguous option chain.");
     const el=chains[0];
-    const titles=rootOf(el);
+    const proof=widgetEvidence(el);
+    if (proof && !proof.root) return fail("Check the active Option Chain, Add Symbol and Underlying.");
+    const titles=rootOf(el,proof);
     if (!titles) return fail("Show one visible option chain title.");
     if (titles!==vars.symbol) return fail("Displayed chain symbol differs. Search manually.");
     const filters=[...el.querySelectorAll("input")].map(e=>describe(e,false,true))
@@ -400,7 +469,9 @@ function qdInspect(req) {
         if (!chains.length) return bad("NO_CHAIN","No split chain. Check the full contract code.");
         const chain=chains[0];
         check(chains.length===1 && visible(chain,true) && !chain.closest("form"));
-        const title=rootOf(chain);
+        const proof=widgetEvidence(chain);
+        check(!proof || proof.root,"AMBIGUOUS","Check the active Option Chain, Add Symbol and Underlying.");
+        const title=rootOf(chain,proof);
         check(title===symbol || (title==="SPX" && symbol==="SPXW"),
           "MISMATCH","Wrong underlying. Open the requested chain.");
         check(!chain.querySelector('[data-virtualized=true],[data-placeholder=true],[aria-busy=true]'),
@@ -417,7 +488,7 @@ function qdInspect(req) {
         const owner=expanded[0], body=one(owner,".optionChainNew__gridsContainer");
         const heads=one(chain,".optionChainNew__headers");
         check(body.querySelectorAll("table.table--main").length===3 && !body.closest("[data-virtualized=true]"));
-        const nodes=[chain,owner,body], keys=[], targets=[];
+        const nodes=[chain,owner,body,...(proof?.nodes||[])], keys=[], targets=[];
         let rootProof=title!=="SPX";
         const metadata=(el,side="",applies=!side || side===right || side==="STRIKE")=>{
           for (const k of ["data-root","data-option-root"]) if (el.hasAttribute(k)) {
@@ -475,6 +546,11 @@ function qdInspect(req) {
           if (pane==="strike") {
             check(center,"MISSING","Exact strike is absent from the expanded series.");
             check(![...map.keys()].every(id=>+id<=rows.length),"AMBIGUOUS","Row numbers cannot identify strikes.");
+            // A permutation of strike IDs can have zero positional matches.
+            if ([...map.keys()].some(id=>strikes.has(strike(id)))) {
+              check([...map].every(([id,row])=>strike(id)===strike(short(row.cells[0]))),
+                    "AMBIGUOUS","Strike and row ID disagree.");
+            }
             keys.push(...map.keys());
           }
           check(keys.length===map.size && keys.every(id=>map.has(id)));
@@ -592,6 +668,7 @@ function qdInspect(req) {
         if (!title.ok) return title;
         found.value=title.value;
       }
+      if (d.field==="symbol" && d.name==="Add Symbol..." && vars.symbol && found.value!==vars.symbol) continue;
       if (vars.symbol && d.scope==="chain" && (d.field!=="symbol" || op==="navigate")) {
         const owner=el.closest(wrapper);
         const specified=el.closest(group)?.getAttribute("data-option-root");

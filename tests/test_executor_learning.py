@@ -161,3 +161,8 @@ def test_cli_redacts_input(tmp_path, capsys):
     path = save(tmp_path, package(paper()))
     assert main([str(path)]) == 0
     assert json.loads(capsys.readouterr().out)["reports"][0]["rows"] == 1
+
+
+def test_widget_patch_exports_are_supported(tmp_path):
+    report = learn(save(tmp_path, dict(package(paper()), version="2.3.1")))
+    assert report["reports"][0]["rows"] == 1 and report["inserted"] == 0

@@ -148,3 +148,66 @@ def test_paper_arrival_and_resolution_persist_after_expiry(rig,missing):
     assert p.evaluate("mem['qd-journal-v1'].rows[0].outcome")==r['outcome']
     assert not p.evaluate("JSON.stringify(mem).includes('MOCK-001')")
     assert s.evaluate("initial===document.body.innerHTML")
+
+@pytest.mark.parametrize("symbol",["SPY","QQQ"])
+def test_widget_panel_both_rights_and_mismatch(rig,symbol):
+    from test_vanquish_widget import widget, CALL as widget_call
+    code=widget_call.replace("SPY",symbol)
+    p,s=start(rig,widget(symbol),code=code)
+    mode(p,"demo")
+    view(p,"demo")
+    p.select_option("#qd-env","vanquish")
+    p.locator("#qd-sample").click()
+    p.locator("#qd-reveal").check()
+    result=p.locator("#qd-demo-result")
+    for action,id_,bid,ask in [
+            ("custom",code,"5.27","5.49"),
+            ("put",code.replace("C00722","P00722"),"0.01","0.02")]:
+        p.locator("[data-demo="+action+"]").click()
+        expect(result).to_contain_text(id_)
+        expect(result).to_contain_text(bid)
+        expect(result).to_contain_text(ask)
+        expect(result).to_contain_text("freshness unverified")
+        expect(result).to_contain_text("Native prefill blocked")
+    assert s.evaluate("initial===document.body.innerHTML && touches.length===0")
+    s.evaluate("document.querySelector('.multiasset-suggest__container input').value='SPX'")
+    p.locator("[data-demo=custom]").click()
+    expect(result).to_contain_text("Stopped")
+    assert s.evaluate("touches.length===0")
+
+def test_widget_read_only_record_save_and_replay(rig):
+    from test_vanquish_widget import widget, CALL as widget_call, SEARCH
+    p,s=start(rig,widget(),code=widget_call)
+    mode(p,"inspector")
+    view(p,"inspector")
+    p.locator('#qd-pick').click()
+    p.wait_for_function("ops.some(x=>x[0]==='qdInspect'&&x[1].op==='pick')")
+    s.locator(SEARCH).hover()
+    expect(p.locator('#qd-element')).to_contain_text("Add Symbol...")
+    p.locator('#qd-test-element').click()
+    p.locator('#qd-save-element').click()
+    expect(p.locator('#qd-inspect-note')).to_contain_text("Saved")
+    mode(p,"learning")
+    view(p,"builder")
+    p.locator('#qd-record').click()
+    expect(p.locator('#qd-pause')).to_be_enabled()
+    # Test operator only. The intermediate symbol is never confirmed.
+    for symbol in ["QQQ","SPY"]:
+        s.locator(SEARCH).fill(symbol)
+        s.locator(SEARCH).blur()
+    p.locator('#qd-stop-record').click()
+    expect(p.locator('#qd-steps .qd-row')).to_have_count(1)
+    expect(p.locator('#qd-steps')).to_contain_text('$symbol')
+    p.fill('#qd-title','Active widget')
+    p.locator('#qd-save-flow').click()
+    expect(p.locator('#qd-edit')).to_be_enabled()
+    assert not p.evaluate("['SPY','QQQ'].some(x=>JSON.stringify(mem).includes(x))")
+    s.evaluate('touches.splice(0)')
+    mode(p,'demo')
+    view(p,'demo')
+    p.select_option('#qd-env','vanquish')
+    p.locator('#qd-sample').click()
+    view(p,'builder')
+    p.locator('#qd-replay').click()
+    expect(p.locator('#qd-trace')).to_contain_text('Exact contract matched')
+    assert s.evaluate("initial===document.body.innerHTML && !touches.length")
