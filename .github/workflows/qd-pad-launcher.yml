@@ -1,0 +1,27 @@
+name: PAD mock launcher regression
+'on':
+  push:
+    branches: [experiment/executor-pad-mock-240]
+    paths:
+      - 'companion/register.py'
+      - 'companion/host.py'
+      - 'companion/core.py'
+      - 'tests/test_windows_launcher.py'
+      - '.github/workflows/qd-pad-launcher.yml'
+permissions:
+  contents: read
+jobs:
+  launcher:
+    if: github.event.repository.private == false
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            companion
+            tests/test_windows_launcher.py
+          sparse-checkout-cone-mode: false
+      - name: Run temporary cmd.exe shim and framed status-only tests
+        run: python -B tests/test_windows_launcher.py

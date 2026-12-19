@@ -4,6 +4,18 @@ import re
 import json
 from pathlib import Path
 
+def launcher_bytes(py, root):
+    """Generate the Chrome-only shim without touching host registration."""
+    if any(c in str(root)+str(py) for c in '%!&^|<>\n\r"') or not (str(py)+str(root)).isascii():
+        sys.exit('Use a local ASCII-only folder and interpreter path without shell metacharacters.')
+    if any(str(x).startswith('\\\\') for x in (py,root)): sys.exit('Use local folders only.')
+    # cmd splits unquoted '=' when expanding positional parameters. In
+    # particular %~2 can lose the handle in --parent-window=0. Keep the
+    # original tail, including quotes. host.py validates the entire argv.
+    launch = f'"{py}" -E -s -B "{root / "host.py"}" %*'
+    return ('@echo off\r\n' + launch + '\r\n').encode('ascii')
+
+
 def install():
     if sys.platform!='win32': sys.exit('Registration is Windows only.')
     import winreg
@@ -24,12 +36,7 @@ def install():
     if current or cmd.exists() or target.exists(): sys.exit('Existing registration or generated files. Review before replacing.')
     if len(args)!=1 or not re.fullmatch('[a-p]{32}',args[0]): sys.exit('Supply the test extension ID from chrome://extensions.')
     py=Path(sys.executable).resolve()
-    if any(c in str(root)+str(py) for c in '%!&^|<>\n\r"') or not (str(py)+str(root)).isascii():
-        sys.exit('Use a local ASCII-only folder and interpreter path without shell metacharacters.')
-    if any(str(x).startswith('\\\\') for x in (py,root)): sys.exit('Use local folders only.')
-    # Chrome supplies the extension origin and a numeric parent handle.
-    launch='"'+str(py)+'" -E -s -B "'+str(root/'host.py')+'" "%~1"'
-    cmd.write_bytes(('@echo off\r\nif "%~2"=="" (\r\n  '+launch+'\r\n) else (\r\n  '+launch+' "%~2"\r\n)\r\n').encode('ascii'))
+    cmd.write_bytes(launcher_bytes(py, root))
     target.write_text(json.dumps(dict(name=name,description='Quant Desk local draft rehearsal',type='stdio',
         path=str(cmd),allowed_origins=['chrome-extension://'+args[0]+'/']),indent=2),encoding='utf8')
     winreg.SetValue(winreg.HKEY_CURRENT_USER,reg,winreg.REG_SZ,str(target))
