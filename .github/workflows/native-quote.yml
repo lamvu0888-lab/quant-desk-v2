@@ -1,0 +1,23 @@
+name: Native mock verification
+on:
+  push:
+    branches: [experiment/native-quote-mock]
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.event.repository.private == false
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: native-win\build.cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QDNativeMock
+          path: |
+            native-win/QDNativeMock.exe
+            native-win/selftest.txt
