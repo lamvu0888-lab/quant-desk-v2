@@ -392,6 +392,18 @@ def test_security():
         and m["permissions"] == ["sidePanel", "storage", "alarms", "scripting"]
     )
     for p in root.glob("*.js"):
+        if p.name in {"inspect.js","studio.js","flow.js","ledger.js"}:
+            source = p.read_text()
+            for token in (".click(", ".submit(", "dispatchEvent(", "fetch(", "XMLHttpRequest",
+                          "WebSocket(", "document.cookie", "localStorage", "sessionStorage", "eval("):
+                assert token not in source
+            assert source.count("https://") == int(p.name=="inspect.js")
+            if p.name=="inspect.js":
+                assert '"https://trade.vanquishtrader.com"' in source
+                assert "chrome." not in source
+            n = 2 if p.name=="studio.js" else 0
+            assert source.count("scripting.") == source.count("func:qdInspect,") == n
+            continue
         if p.name in {"dxtrade.js","tradovate.js"}:
             source = p.read_text()
             for forbidden in (".click(", ".submit(", "dispatchEvent(", "fetch(", "XMLHttpRequest", "WebSocket(", "document.cookie", "localStorage", "sessionStorage", "chrome.runtime.sendMessage"):

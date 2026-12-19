@@ -75,6 +75,27 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual(scan(self.page, '<input type=password>', url=DEMO, expected=DEMO)["status"], "login_required")
         self.assertEqual(scan(self.page, table(row()), url=DEMO)["status"], "wrong_origin")
         self.assertEqual(scan(self.page, table(row()), url=URL, expected=DEMO)["status"], "wrong_origin")
+    def test_check_without_code(self):
+        self.assertEqual(scan(self.page, '<input type=password>', None)["status"], "login_required")
+        grid = table(row()+row(".SPXW261218C7000")+row(".SPY261218P719.5")+row("ACCOUNT"))
+        r = scan(self.page, grid, None)
+        self.assertEqual(r, dict(status="checked", grids=1, supported=1, duplicates=1,
+                                 codes=["SPY261218P00719500"], count=1))
+        self.assertEqual(scan(self.page, grid, CODE)["status"], "ambiguous")
+        self.assertEqual(scan(self.page, '<canvas></canvas>', None)["count"], 0)
+
+    def test_decimal_symbols_and_explicit_option_fields(self):
+        grid = table(row(".SPXW261218C7000")).replace("Symbol","Instrument").replace(">Bid<",">Bid Price<")
+        self.assertEqual(scan(self.page, grid)["code"], CODE)
+        self.assertEqual(scan(self.page, table(row()), ".SPXW261218C7000")["code"], CODE)
+        for invalid in (".SPX261218C7000", ".SPXW261218C7000:OTHER", ".SPXW260230C7000"):
+            self.assertEqual(scan(self.page, table(row(invalid)))["status"], "not_found")
+        split = """<table><tr><th>Option root</th><th>Expiry</th><th>Right</th>
+        <th>Strike</th><th>Bid</th><th>Ask</th></tr><tr><td>SPXW</td><td>2026-12-18</td>
+        <td>Call</td><td>7000</td><td>1.2</td><td>1.25</td></tr></table>"""
+        self.assertEqual(scan(self.page, split)["code"], CODE)
+        self.assertEqual(scan(self.page, split.replace("Option root","Underlying"))["status"], "not_found")
+        self.assertEqual(scan(self.page, split.replace("Call","Put"))["status"], "not_found")
     def test_manifest_boundary(self):
         test_manifest_boundary()
 

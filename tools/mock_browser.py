@@ -77,7 +77,9 @@ async def test(extensions=False):
                         f + "/chrome",
                         channel="chromium",
                         headless=True,
-                        executable_path=os.getenv("QD_CHROME"),
+                        executable_path=os.getenv("QD_CHROME") or (
+                            os.getenv("QD_CHROMIUM_PATH") if "--worker-fixture" in sys.argv else None
+                        ),
                         args=flags,
                     )
                     page = await ctx.new_page()
@@ -118,49 +120,44 @@ async def test(extensions=False):
                         await tv.close()
                     else:
                         if "--worker-fixture" in sys.argv:
-                            # Shim only extension-only APIs. Run the shipping MV3 logic in a separate closure.
-                            worker = (
-                                (ROOT / "worker.js")
-                                .read_text()
-                                .replace(
-                                    'importScripts("link.js");',
-                                    (ROOT / "link.js").read_text(),
-                                )
-                            )
-                            api = (
-                                (ROOT.parent / "tests" / "mock_worker_fixture.js")
-                                .read_text()
-                                .split('importScripts("worker.js")')[0]
-                                .replace("self.chrome=", "const chrome=")
-                            )
-                            bridge = """const clients=[];
-       window.chrome=window.chrome||{};
-       window.chrome.runtime={connect:()=>{
-       let cb,emit;
-       onPort({name:"mock-panel",sender:{id:"lab-test"},postMessage:v=>queueMicrotask(()=>emit(v)),onDisconnect:{addListener:()=>{}},onMessage:{addListener:f=>cb=f}});
-       return {postMessage:m=>cb(m),onMessage:{addListener:f=>emit=f},onDisconnect:{addListener:()=>{}}}
-       }};"""
+                            # The shipping worker is unchanged. Inline its packaged
+                            # imports in the isolated test closure only.
+                            worker = (ROOT / "worker.js").read_text()
+                            for script in ("link.js", "ledger.js"):
+                                directive = f'importScripts("{script}");'
+                                assert worker.count(directive) == 1
+                                worker = worker.replace(directive, (ROOT / script).read_text())
+                            api = (ROOT.parent / "tests" / "mock_worker_fixture.js").read_text()
                             await page.add_init_script(
-                                "(()=>{" + api + worker + bridge + "})();"
+                                '(() => {"use strict";\n' + api + worker + "\n})();"
                             )
-                            ui = (
-                                (ROOT / "ui.js")
-                                .read_text()
-                                .replace(
-                                    'location.protocol==="chrome-extension:"', "true"
+
+                            async def panel_script(route):
+                                name = route.request.url.rsplit("/", 1)[-1]
+                                source = (ROOT / name).read_text()
+                                condition, value = {
+                                    "ui.js": ('location.protocol === "chrome-extension:"', "true"),
+                                    "studio.js": ('location.protocol!=="chrome-extension:"', "false"),
+                                }[name]
+                                assert source.count(condition) == 1
+                                await route.fulfill(
+                                    status=200, body=source.replace(condition, value),
+                                    content_type="text/javascript",
                                 )
-                                .replace(
-                                    'location.protocol === "chrome-extension:"', "true"
-                                )
-                            )
-                            await ctx.route(
-                                "**/ui.js",
-                                lambda route: route.fulfill(
-                                    status=200, body=ui, content_type="text/javascript"
-                                ),
-                            )
+
+                            for script in ("ui.js", "studio.js"):
+                                await ctx.route("http://127.0.0.1:8770/" + script, panel_script)
                         await page.goto("http://127.0.0.1:8770/")
+                    if "--worker-fixture" in sys.argv and not extensions:
+                        await expect(page.locator("#qd-mode")).to_be_enabled()
+                        await page.get_by_role("link", name="Paper Mirror", exact=True).click()
                     await exercise(page, key)
+                    if "--worker-fixture" in sys.argv and not extensions:
+                        status = await page.evaluate(
+                            "() => chrome.runtime.sendMessage({v:1,channel:'qd-ledger',op:'read'})"
+                        )
+                        assert status["ok"] and status["locked"] and status["rows"] == []
+                        await expect(page.locator("#qd-unlock")).to_be_visible()
                     await ctx.close()
                     await asyncio.sleep(0.4)
                     history = h.log.tail()

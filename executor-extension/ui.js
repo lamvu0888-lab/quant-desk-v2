@@ -68,6 +68,7 @@ let send,
   attempts = 0,
   localEpoch = 0;
 function offline() {
+  if (ext) {globalThis.QDStudio?.frame(null);updateDxtradeSignals(null);}
   state = null;
   $("pair").hidden = false;
   $("app").hidden = true;
@@ -261,6 +262,7 @@ function chain(keep = false) {
 }
 function update(s) {
   if (s.offline) return offline();
+  if (ext) {globalThis.QDStudio?.frame(s);updateDxtradeSignals(s);}
   const first = !state;
   state = s;
   $("pair").hidden = true;

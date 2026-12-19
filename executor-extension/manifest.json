@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Quant Desk Executor",
-  "version": "2.0.1",
-  "description": "Universal Executor • local mock trading and opt-in DXtrade XT and Tradovate diagnostics. External orders locked.",
+  "version": "2.3.0",
+  "description": "Verify displayed quotes and workflows against demo or Paper Mirror signals. Website order entry stays manual.",
+  "incognito": "not_allowed",
   "minimum_chrome_version": "116",
   "permissions": [
     "sidePanel",

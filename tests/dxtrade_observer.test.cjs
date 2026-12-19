@@ -63,3 +63,58 @@ test("the demo side-panel selection opens, grants and scans only the demo origin
   assert.deepEqual(calls,[["open",demo+"/"],["grant",demo+"/*"],["query",demo+"/*"],["scan",7,code,demo]]);
   assert.match(fields["dx-result"].textContent,/Bid 1.20.*not eligible for execution/);
 });
+
+test("check site finds an unambiguous symbol before pairing, then rescans on demand", async ()=>{
+  const vm=require("node:vm"), fs=require("node:fs");
+  const fields=Object.fromEntries(["dx-target","dx-open","dx-check","dx-picker","dx-code","dx-scan","dx-reference","dx-result"].map(id=>[id,{value:""}]));
+  fields["dx-target"].value="demo";
+  fields["dx-picker"].replaceChildren=function(...items){this.items=items;this.value=""};
+  const calls=[];
+  let onUpdate;
+  vm.runInNewContext(fs.readFileSync(require.resolve("../executor-extension/dxtrade.js"),"utf8"),{
+    Date, URL, Option:class{constructor(text,value){this.value=value}},
+    location:{protocol:"chrome-extension:"},document:{getElementById:id=>fields[id]},
+    chrome:{
+      permissions:{request:async ({origins})=>origins[0]===demo+"/*"},
+      tabs:{
+        onUpdated:{addListener:f=>{onUpdate=f}},
+        query:async()=>[{id:5,url:demo+"/"},{id:7,active:true,url:demo+"/"}],
+        get:async()=>({url:demo+"/"})},
+      scripting:{executeScript:async ({target,args})=>{
+        calls.push([target.tabId,...args]);
+        return [{result:args[0]===null?{status:"checked",grids:1,supported:1,codes:[code],count:1,duplicates:0}:
+          {status:"observed",code,bid:1.20,ask:1.25,capturedAt:0}}]
+      }}
+    }
+  });
+  await fields["dx-check"].onclick();
+  assert.equal(fields["dx-picker"].items[1].value,code);
+  fields["dx-picker"].value=code;
+  fields["dx-picker"].onchange();
+  assert.equal(fields["dx-code"].value,code);
+  await fields["dx-scan"].onclick();
+  assert.deepEqual(calls,[[7,null,demo],[7,code,demo]]);
+  assert.match(fields["dx-result"].textContent,/Bid 1.20/);
+  onUpdate(7,{status:"loading"});
+  assert.equal(fields["dx-picker"].hidden,true);
+  assert.doesNotMatch(fields["dx-result"].textContent,/Bid 1.20/);
+});
+
+test("automatic paper checks reject conflicting contract, action, permissions and stale reference",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../executor-extension/dxtrade.js"),"utf8");
+  const review=require("node:vm").runInNewContext(src+"\npaperReview",{});
+  const t=Date.now();
+  const s={instrument_id:code,schema_version:"1.0",environment:"MOCK",execution_mode:"MOCK",
+    source:"Paper snapshot",signal_id:"paper-case-0",quantity:1,permissions:["MOCK_LONG"],
+    contract:{root:"SPXW",option_type:"CALL",expiration:"2026-12-18",settlement:"PM",strike:7000,multiplier:100},
+    underlying:"SPX",action:"ENTER_CALL",created:t,market_time:t-50,signal_validity_seconds:5,
+    reference_bid:1.2,reference_ask:1.25,maximum_entry_price:1.25};
+  assert.equal(review(s,t),"");
+  for (const patch of [{root:"SPX"},{strike:7001},{expiration:"2026-12-21"},{option_type:"PUT"},{settlement:"AM"}])
+    assert.ok(review({...s,contract:{...s.contract,...patch}},t));
+  for (const patch of [{environment:"LIVE"},{execution_mode:"LIVE"},{action:"ENTER_PUT"},{action:"WAIT"},
+    {quantity:3},{source:"Synthetic"},{permissions:[]},{reference_ask:1},{market_time:t-3000}])
+    assert.ok(review({...s,...patch},t));
+  assert.ok(review(s,t+6000));
+  assert.equal(review({...s,action:"SELL_TO_CLOSE"},t),"");
+});
