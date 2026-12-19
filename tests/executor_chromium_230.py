@@ -78,7 +78,7 @@ def open_panel(ctx, identifier, version, errors):
     assert not page.evaluate(
         "() => chrome.permissions.contains({origins:['https://trade.vanquishtrader.com/*']})"
     )
-    if version == "2.3.1":
+    if version == "2.3.2":
         expect(page.locator("#qd-mode")).to_be_visible()
         assert page.locator("#qd-mode option").evaluate_all(
             "opts=>opts.map(o=>o.value).sort()"
@@ -143,7 +143,7 @@ def smoke(root, executable, baseline):
     manifest = json.loads((root / "manifest.json").read_text())
     version = manifest["version"]
     assert manifest["manifest_version"] == 3
-    assert version == ("2.2.1" if baseline else "2.3.1")
+    assert version == ("2.2.1" if baseline else "2.3.2")
     event("build", version=version, tree_sha256=digest(root))
     with tempfile.TemporaryDirectory(prefix="qd-executor-test-") as profile, sync_playwright() as pw:
         errors = []

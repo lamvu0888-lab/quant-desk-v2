@@ -211,3 +211,36 @@ def test_widget_read_only_record_save_and_replay(rig):
     p.locator('#qd-replay').click()
     expect(p.locator('#qd-trace')).to_contain_text('Exact contract matched')
     assert s.evaluate("initial===document.body.innerHTML && !touches.length")
+
+
+def test_widget_adaptive_panel_quote_and_conflict(rig):
+    import json
+    from test_vanquish_adaptive import adaptive, ACTIVE
+    from test_vanquish_widget import CALL as exact
+    p,s=start(rig,adaptive(),code=exact)
+    mode(p,'demo')
+    view(p,'demo')
+    p.select_option('#qd-env','vanquish')
+    p.locator('#qd-sample').click()
+    for action,code,bid,ask in [('custom',exact,'5.27','5.49'),
+                               ('put',exact.replace('C00722','P00722'),'0.01','0.02')]:
+        p.locator('[data-demo='+action+']').click()
+        for value in [code,bid,ask,'freshness unverified','Native prefill blocked']:
+            expect(p.locator('#qd-demo-result')).to_contain_text(value)
+    assert s.evaluate('initial===document.body.innerHTML && touches.length===0')
+    # Fixture-only change. Keep the outer SPY marker and move the kit marker to QQQ.
+    s.evaluate("""active=>{
+        const labels=document.querySelectorAll('.widget-tab__container > div');
+        labels[0].classList.remove(active); labels[2].classList.add(active);
+        window.snapshot=document.body.innerHTML;
+    }""",ACTIVE)
+    view(p,'dashboard')
+    p.locator('#dx-check').click()
+    expect(p.locator('#dx-result')).to_contain_text("outer and inner active tabs")
+    expect(p.locator('#dx-picker')).to_be_hidden()
+    expect(p.locator('#dx-code')).to_have_value("")
+    expect(p.locator('#dx-save')).to_be_visible()
+    sample=p.evaluate("async()=>await (await fetch(document.getElementById('dx-save').href)).json()")
+    assert sample['groups'][0]['widget']['reason']=="innerActive" and sample['quotes']==[]
+    assert all(k not in json.dumps(sample) for k in ('SPY','QQQ','SIM01',ACTIVE))
+    assert s.evaluate("snapshot===document.body.innerHTML && !touches.length && document.querySelectorAll('input')[1].value===''")
