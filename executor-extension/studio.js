@@ -480,8 +480,8 @@
     }));
   }
   bind("export",()=>{
-    const file={schema:"qd-workflow-1",version:"2.3.1",rows:cleanRows()};
-    const a=node("a");a.download="Executor-diagnostics-2.3.1.json";a.textContent="Download diagnostics";
+    const file={schema:"qd-workflow-1",version:"2.3.2",rows:cleanRows()};
+    const a=node("a");a.download="Executor-diagnostics-2.3.2.json";a.textContent="Download diagnostics";
     a.href=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:"application/json"}));
     q("events").prepend(a);a.focus();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},30000);
   });

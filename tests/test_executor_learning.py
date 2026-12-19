@@ -163,6 +163,7 @@ def test_cli_redacts_input(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["reports"][0]["rows"] == 1
 
 
-def test_widget_patch_exports_are_supported(tmp_path):
-    report = learn(save(tmp_path, dict(package(paper()), version="2.3.1")))
+@pytest.mark.parametrize("version", ["2.3.1", "2.3.2"])
+def test_widget_patch_exports_are_supported(tmp_path, version):
+    report = learn(save(tmp_path, dict(package(paper()), version=version)))
     assert report["reports"][0]["rows"] == 1 and report["inserted"] == 0

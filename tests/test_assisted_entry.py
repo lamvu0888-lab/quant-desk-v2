@@ -222,7 +222,7 @@ def test_no_copy_from_historical_comparison(page):
 
 def test_no_route_manifest_and_worker():
     m=json.loads((ROOT/'manifest.json').read_text())
-    assert m['version']=='2.3.1'
+    assert m['version']=='2.3.2'
     assert m['permissions']==['sidePanel','storage','alarms','scripting']
     assert not any(p in m for p in ['content_scripts','host_permissions','externally_connectable'])
     assert 'clipboardRead' not in m['permissions'] and 'clipboardWrite' not in m['permissions']
