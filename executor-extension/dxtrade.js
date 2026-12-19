@@ -1,7 +1,7 @@
 "use strict";
 // Injected quote reader. No event dispatch, input, network, storage or broker API.
 // Contract identity must be recoverable from the displayed chain or exact-symbol grid.
-function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquishtrader.com", salt = null, demoRead = false) {
+function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquishtrader.com", salt = null, demoRead = false, inspectPlus = false) {
   // Runs in the tab and cannot inherit the side panel scope. Fail closed on navigation.
   const allowed = ["https://trade.vanquishtrader.com", "https://demo-xt.dx.trade"];
   const normalize = (s) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
@@ -46,6 +46,9 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
   };
   const code = contractId(requested);
   if (!discover && !code) return result("invalid_contract");
+  // An opt-in demo may describe a control next to the strike. Keep references
+  // local to this single read and separate from contract / price validation.
+  const firstControls=demoRead===true && inspectPlus===true ? new WeakMap() : null;
   const price = (s) => /^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,4})?$/.test(s) ?
     Number(s.replace(/[$,]/g, "")) : NaN;
   const chainSelector=".optionChainNew__wrapper";
@@ -365,13 +368,17 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
   if (wrappers.length) {
     // Compare identities over two observations. Keep raw IDs local to this
     // injection. Changing bid/ask values are expected and read on pass two.
-    function stamp() {
+    function stamp(initial=false) {
       const state=[];
       widgetProofs.clear();
       for (const wrapper of document.querySelectorAll(chainSelector)) {
         if (!visible(wrapper)) continue;
         const proof=widgetEvidence(wrapper);
         widgetProofs.set(wrapper,proof);
+        if (initial && firstControls) {
+          for (const e of wrapper.querySelectorAll("tr[data-row-id] button.optionChainNew__spreadButton, tr[data-row-id] button.button-value"))
+            firstControls.set(e,e.closest("td"));
+        }
         state.push(wrapper,chainRoots(wrapper,proof).join(","),proof?.info.reason,...(proof?.nodes || []));
         for (const el of wrapper.querySelectorAll(
           ".optionChainNewHeadline__datesValue,.optionChainNew__headers th,.optionChainNew__gridsContainer tr[data-row-id]")) {
@@ -383,7 +390,7 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
       }
       return state;
     }
-    const first=stamp();
+    const first=stamp(true);
     return new Promise(resolve=>setTimeout(resolve,120)).then(()=>{
       if (location.origin!==expectedOrigin) return result("wrong_origin");
       if ([...document.querySelectorAll("#submitLogin, input[type=password]")].some(visible)) return result("login_required");
@@ -404,11 +411,12 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
     const selector = "table,[role=grid],[role=table]";
     const tables = [...document.querySelectorAll(selector)].filter(visible);
     const quotes = new Map(), splitTables = new Set(), blocked = new Set();
+    let strikeControl, priceControls;
     let supported = 0, ambiguous = 0, empty = false, orderPreview=null, oneClick;
     // A separate, opt-in layout report. No scraped strings or values go
     // into this object. A positive hint can never enable a site writer.
     const survey=track && discover ? {schema:"vanquish-ticket-1",observedAt:new Date().toISOString(),
-      layout:"unknown",fields:{},confirm:"unknown",oneClickHint:"unknown",
+      layout:"unknown",fields:{},confirm:"unknown",entryMode:"unknown",oneClickHint:"unknown",
       ticketState:"unknown",accountVerified:false,draftPathVerified:false} : null;
     const reasons = new Set(), samples = [];
     const valid = ({bid, ask}) => Number.isFinite(bid) && Number.isFinite(ask) &&
@@ -480,6 +488,9 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
             !e.validity.badInput && e.value===e.value.trim()) return e.value;
         return null;
       }
+      const entryHeads=["spread","symbol","account","side","quantity","order type",
+        "limit price","stop price","duration"];
+      const legHeads=["spread","symbol","account","side","quantity","expiration","strike","type","order type","limit price"];
       function surveyRow(heads,cells,pattern,layout) {
         if (!survey || heads.length!==pattern.length || cells.length!==pattern.length ||
             heads.some((h,i)=>!h.matches("th,[role=columnheader]") || header(text(h))!==pattern[i]) ||
@@ -493,10 +504,53 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
             e.matches("[role=combobox]")?"combobox":e.matches("[role=spinbutton]")?"spinbutton":"other";
           survey.fields[pattern[i]]=controls.length?[...controls].slice(0,6).map(kind):[text(cell)?"display":"blank"];
         });
+        return true;
+      }
+      // Check site only. Describe the visible form even when no Confirm button
+      // exists. A PLANNED label describes analysis, never permission to edit.
+      function surveyEntryMode() {
+        const grids=tables.filter(g=>{
+          if (!g.matches("table") || g.closest(chainSelector)) return false;
+          const names=[...(g.rows[0]?.cells||[])].filter(h=>h.matches("th,[role=columnheader]"))
+            .map(h=>header(text(h)));
+          return names.includes("symbol") && names.includes("order type");
+        });
+        if (grids.length!==1) return grids.length?"ambiguous":"unknown";
+        const grid=grids[0];
+        if (grid.rows.length!==2 || grid.closest("[aria-busy=true]") ||
+            grid.querySelector("table,[aria-busy=true]")) return "unknown";
+        const scope='section,form,[role=region],.widgetNew__container,[aria-label="Order Entry" i]';
+        const panel=grid.closest(scope);
+        if (!panel || panel.closest(chainSelector)) return "unknown";
+        const local=e=>e.closest(scope)===panel && !e.closest(chainSelector+",table");
+        const labels=[...panel.querySelectorAll("span,div,strong,label,p,h1,h2,h3,h4,[role=heading]")]
+          .filter(e=>!e.childElementCount && local(e) && !e.closest("button,[role=button]") &&
+            /^(?:(?:hide )?order entry|planned)$/i.test(text(e)) && exposed(e)).map(e=>header(text(e)));
+        const direct=[...panel.childNodes].some(n=>n.nodeType===3 && /^(?:hide )?order entry$/i.test(n.textContent.trim()));
+        if (!direct && !labels.some(l=>/^(?:hide )?order entry$/.test(l)) &&
+            !panel.matches('[aria-label="Order Entry" i]')) return "unknown";
+        const heads=[...grid.rows[0].cells], cells=[...grid.rows[1].cells];
+        if (!surveyRow(heads,cells,entryHeads,"entry") &&
+            !surveyRow(heads,cells,legHeads,"single-leg")) return "unknown";
+        const actions=[...panel.querySelectorAll("button,[role=button],input[type=submit],input[type=image]")]
+          .filter(e=>local(e) && exposed(e));
+        const competing=/\b(?:replace|submit|send|place order)\b/i;
+        for (const action of actions) {
+          const label=header(text(action)), aria=header(action.getAttribute("aria-label")||"");
+          if (action.matches("input") || (competing.test(label) && label!=="confirm and send") ||
+              (aria && aria!==label && (competing.test(aria) || ["analyze","confirm and send"].includes(label))))
+            return "ambiguous";
+        }
+        const named=name=>actions.filter(e=>header(text(e))===name &&
+          !e.matches("[aria-pressed],[aria-checked],[aria-labelledby],[role]:not([role=button])"));
+        const confirm=named("confirm and send"), analyze=named("analyze");
+        const planned=labels.filter(l=>l==="planned").length;
+        if (planned>1 || confirm.length+analyze.length>1 || (planned && confirm.length)) return "ambiguous";
+        if (confirm[0]?.matches("button")) return "standard";
+        return planned && analyze[0]?.matches("button") ? "planned" : "unknown";
       }
       function entryRow(panel,marker) {
-        const labels=["spread","symbol","account","side","quantity","order type",
-          "limit price","stop price","duration"];
+        const labels=entryHeads;
         const grids=[...panel.querySelectorAll("table")].filter(grid=>
           !grid.closest(chainSelector) && [...grid.querySelectorAll("th,[role=columnheader]")]
             .some(h=>header(text(h))==="symbol"));
@@ -507,7 +561,7 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
         const heads=[...grid.rows[0].cells], cells=[...grid.rows[1].cells];
         // A fully rendered single-leg row can corroborate the summary.
         // Never infer a value from input defaults, position or chart labels.
-        const full=["spread","symbol","account","side","quantity","expiration","strike","type","order type","limit price"];
+        const full=legHeads;
         surveyRow(heads,cells,labels,"entry");
         surveyRow(heads,cells,full,"single-leg");
         if (heads.length===full.length && cells.length===full.length &&
@@ -672,6 +726,7 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
             ["true","false"].includes(flags[0])) oneClick=flags[0]==="true"?"on":"off";
       }
       if (survey) {
+        survey.entryMode=surveyEntryMode();
         survey.oneClickHint=oneClick||"unknown";
         survey.namedSwitches=Math.min(switches.length,2);
         survey.ticketState=orderPreview?.status==="empty"?"empty":
@@ -1089,6 +1144,63 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
         }
         return true;
       }
+      // Report the hit target under each visible price, without a pointer event.
+      // Never expose nodes, coordinates, page text or a callable action.
+      function priceControl(cell,row,g,anchor,id,info) {
+        if (!g.group || !g.detached) return "unknown";
+        const matches=cell.querySelectorAll("button.button-value");
+        if (!matches.length) return "unknown";
+        if (matches.length!==1) return "ambiguous";
+        const btn=matches[0];
+        if (firstControls.get(btn)!==cell || btn.closest("tr")!==row ||
+            !btn.closest(".optionChainNew__buttons") || btn.matches(".optionChainNew__spreadButton") ||
+            btn.closest("form,[form],[aria-busy=true],[inert]") || btn.form ||
+            btn.matches('[type]:not([type="button"])') || !exposed(btn)) return "unknown";
+        if (btn.closest(":disabled,[aria-disabled=true]")) return "disabled";
+        if (attrs(btn,["data-option-root","data-root"]).some(v=>normalize(v)!==info.root) ||
+            attrs(btn,["data-option-type","data-right","data-side"]).some(v=>sideOf(v)!==g.side) ||
+            attrs(btn,["data-expiration","data-expiry","data-expiration-date"]).some(v=>expiryOf(v)!==info.expiry) ||
+            attrs(btn,["data-strike","data-strike-price"]).some(v=>strikeValue(v)!==anchor.strike) ||
+            attrs(btn,["data-contract","data-option-symbol","data-symbol","data-instrument","data-occ"])
+              .some(v=>contractId(v)!==id) || price(text(btn))!==price(text(cell))) return "ambiguous";
+        const b=btn.getBoundingClientRect(), c=cell.getBoundingClientRect();
+        if (b.left<c.left-1 || b.right>c.right+1 || b.top<c.top-1 || b.bottom>c.bottom+1) return "ambiguous";
+        return "button";
+      }
+      // The shared strike alone cannot identify a contract. Inspect only
+      // within a proven, keyed side row. Column association is observational.
+      function inspectStrikeControl(g,row,b,a,anchor,id,info) {
+        const unknown={status:"unknown"}, conflict={status:"conflict"};
+        if (!g.group || !g.detached || !["C","P"].includes(g.side)) return unknown;
+        const call=g.side==="C", near=call?a:b, far=call?b:a;
+        const selector=".optionChainNew__spreadButton";
+        const inside=near.querySelectorAll(selector), outside=far.querySelectorAll(selector);
+        if (inside.length>1 || outside.length>1 ||
+            row.querySelectorAll(selector).length!==inside.length+outside.length)
+          return {status:"ambiguous"};
+        const button=inside[0], priceButtons=near.querySelectorAll("button.button-value");
+        if (!button || priceButtons.length!==1 || firstControls.get(button)!==near ||
+            button.closest("tr")!==row || button.parentElement!==priceButtons[0].parentElement ||
+            !button.parentElement.matches(".optionChainNew__buttons") ||
+            button.matches(".button-value") || !onScreen(button) || !exposed(priceButtons[0])) return unknown;
+        if (button.closest(":disabled,[aria-disabled=true],[inert]")) return {status:"disabled"};
+        if (near.querySelectorAll("button,[role=button]").length!==2 || button.form ||
+            button.matches('[type]:not([type="button"]),[form]') || button.closest("form,[aria-busy=true]")) return unknown;
+        if (attrs(button,["data-option-root","data-root"]).some(v=>normalize(v)!==info.root) ||
+            attrs(button,["data-option-type","data-right","data-side"]).some(v=>sideOf(v)!==g.side) ||
+            attrs(button,["data-expiration","data-expiry","data-expiration-date"]).some(v=>expiryOf(v)!==info.expiry) ||
+            attrs(button,["data-strike","data-strike-price"]).some(v=>strikeValue(v)!==anchor.strike) ||
+            attrs(button,["data-contract","data-option-symbol","data-symbol","data-instrument","data-occ"])
+              .some(v=>contractId(v)!==id)) return conflict;
+        const box=button.getBoundingClientRect(), value=priceButtons[0].getBoundingClientRect();
+        const strike=anchor.cell.getBoundingClientRect(), peer=far.getBoundingClientRect(), host=near.getBoundingClientRect();
+        if (box.top<host.top-1 || box.bottom>host.bottom+1 || box.left<host.left-1 || box.right>host.right+1 ||
+            (call ? peer.right>value.left || value.right>box.left || box.right>strike.left :
+              peer.left<value.right || value.left<box.right || box.left<strike.right)) return conflict;
+        if (!exposed(button)) return unknown;
+        return {status:"observed",column:call?"ask":"bid",bothColumns:outside.length===1 && exposed(outside[0]),
+          explicitButton:button.matches('[type="button"]')};
+      }
       for (const center of grids.filter(g => g.side === "S")) {
         let group = center.box || center.table.parentElement, trio;
         while (group) {
@@ -1183,6 +1295,10 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
             const id = make(g.side,anchor.strike);
             if (!id || explicit.some(v=>v!==id) || verified.has(id)) {unsafe=true;break;}
             if (demoRead && id===code && ![b,a,anchor.cell].every(uncovered)) blocked.add(id);
+            if (firstControls && id===code && !blocked.has(id)) {
+              strikeControl=inspectStrikeControl(g,row,b,a,anchor,id,info);
+              priceControls={bid:priceControl(b,row,g,anchor,id,info),ask:priceControl(a,row,g,anchor,id,info)};
+            }
             verified.set(id,[price(text(b)),price(text(a))]);
           }
           if (unsafe || unknown) {
@@ -1278,6 +1394,8 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
     if (!valid(matches[0])) return result("invalid_quote");
     // Captured time is NOT exchange quote time. Do not mark as fresh or executable.
     const snapshot={code,bid,ask,capturedAt:Date.now(),quoteTimeVerified:false};
+    if (firstControls && strikeControl) snapshot.strikeControl=strikeControl;
+    if (firstControls && priceControls) snapshot.priceControls=priceControls;
     if (oneClick) snapshot.oneClick=oneClick;
     if (orderPreview) snapshot.ticket=orderPreview;
     if (summary.fixture) {
@@ -2385,7 +2503,7 @@ function bindVanquishDemo(read, selectedOrigin, review) {
     }
     dropFile();
     // Only allowlisted fields leave the panel, by explicit local download.
-    const report={schema:"vanquish-demo-1",executor:"2.3.2",source:"Vanquish display",
+    const report={schema:"vanquish-demo-1",executor:"2.3.3",source:"Vanquish display",
       quoteTimeVerified:false,submitted:false,contract:selection.code,quantity:1,legs};
     const blob=new Blob([JSON.stringify(report,null,2)],{type:"application/json"});
     file=save.href=URL.createObjectURL(blob);
@@ -2494,8 +2612,11 @@ function bindDxtradePanel() {
     reportLink.href=surveyURL=URL.createObjectURL(file);
     const label=info.ticketLabel==="same"?"displayed labels agree":info.ticketLabel==="different"?
       "displayed labels differ":"ticket account unknown";
+    const mode=info.entryMode==="standard"?"Confirm and Send visible":
+      info.entryMode==="planned"?"PLANNED and Analyze visible":
+      info.entryMode==="ambiguous"?"Conflicting order controls":"Mode unknown";
     el("dx-survey-result").textContent="At site check · "+info.ticketState+" ticket · "+info.layout+
-      " layout\nOne-click hint · "+info.oneClickHint+"\nAccount · "+label+
+      " layout\nOrder Entry · "+mode+"\nOne-click hint · "+info.oneClickHint+"\nAccount · "+label+
       "\nDraft-only behavior unverified. No site edits.";
     survey.hidden=false;
   }
@@ -2513,13 +2634,14 @@ function bindDxtradePanel() {
     save.hidden = false;
   }
   let salt=null;
-  const read = (tabId,requested,origin,lookup=false,demoRead=false) => {
+  const read = (tabId,requested,origin,lookup=false,demoRead=false,inspectPlus=false) => {
     const args=[requested,origin];
     if (!lookup && origin===DXTRADE_TARGETS.vanquish && el("pv-copy-state")) {
       if (requested===null) salt=globalThis.crypto?.randomUUID?.()||null;
       if (salt) args.push(salt);
     }
     if (demoRead) { args[2]=salt; args[3]=true; }
+    if (demoRead && !lookup && inspectPlus===true) args[4]=true;
     return chrome.scripting.executeScript({
       target:{tabId},func:lookup?readDisplayedOrder:readDxtradeContract,args
     });

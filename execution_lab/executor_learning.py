@@ -107,7 +107,7 @@ def _read(path):
     except (ValueError, RecursionError):
         raise ValueError("Invalid workflow export") from None
     _check(isinstance(packet, dict) and packet.keys() == {"schema", "version", "rows"})
-    _check(packet["schema"] == "qd-workflow-1" and packet["version"] in ("2.3.0", "2.3.1", "2.3.2"))
+    _check(packet["schema"] == "qd-workflow-1" and packet["version"] in ("2.3.0", "2.3.1", "2.3.2", "2.3.3"))
     _check(isinstance(packet["rows"], list) and len(packet["rows"]) <= 5000)
     return [_row(row) for row in packet["rows"]]
 

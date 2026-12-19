@@ -21,7 +21,7 @@
   let store=empty(), mode="observer", locked=true, ready=false, view="dashboard";
   let pin=null, job=null, inspect=null, recorder=null, recordExpiry, definition=null, tested=false;
   let steps=[],stepIndex=0, rows=[], progress="Idle", latest=null, connected="Disconnected", match="No match yet";
-  let lastDemo=null, simulator=null, demoHistory=[], activeFlow="", lastSignal=null, state=null;
+  let lastDemo=null, simulator=null, demoHistory=[], activeFlow="", lastSignal=null, state=null, priceTimer;
   const platform=()=>q("platform").value;
   const active=()=>ready && !locked;
   const error=message=>Object.assign(new Error(message),{name:"WorkflowError"});
@@ -102,7 +102,10 @@
     enable("forget clear-history",idle);
     enable("export",ready&&rows.length);
     for (const b of all("[data-demo]")) b.disabled=!demo || b.dataset.demo==="last" && !lastDemo ||
-      !local && /^(mes|mnq)/.test(b.dataset.demo);
+      !local && /^(mes|mnq)/.test(b.dataset.demo) ||
+      (["bid","ask"].includes(b.dataset.demo) && (!local && !pin?.checked ||
+        /^(MES|MNQ)$/i.test(q("symbol").value.trim())));
+    for(const input of all("#pane-demo .qd-form input,#pane-demo .qd-form select")) input.disabled=!!job;
     for (const b of all("#qd-steps button,#qd-steps select,#qd-steps input")) b.disabled=!builder && b.type!=="radio";
     for (const id of ["pair","mode","account","expand","panel","live"]) if(el(id)) el(id).inert=locked;
     for(const nav of all("#qd-gateway nav")) nav.inert=locked;
@@ -138,6 +141,7 @@
   });
   function cancel(reason) {
     job?.abort();job=null;
+    clearPrice();
     for(const x of [inspect,recorder]) if(x?.tab) clean(x);
     inspect=recorder=simulator=null;
     clearTimeout(recordExpiry);
@@ -194,10 +198,13 @@
   }
   q("mode").onchange=modeChanged;
   q("platform").onchange=()=>{resetSite();cancel(profiles[platform()][1]);renderProfiles();};
-  q("env").onchange=()=>{q("reveal").checked=false;simulator=null;controls();};
+  q("env").onchange=()=>{q("reveal").checked=false;simulator=null;clearPrice();controls();};
+  for (const input of all("#pane-demo .qd-form input,#pane-demo .qd-form select")) {
+    input.addEventListener("input",()=>{clearPrice();simulator=null;controls();});
+  }
   document.addEventListener("visibilitychange",()=>{if(document.hidden)resetSite();});
   window.addEventListener("pagehide",()=>cancel());
-  el("dx-picker").addEventListener("change",()=>setTimeout(controls,0));
+  el("dx-picker").addEventListener("change",()=>{clearPrice();setTimeout(controls,0);});
   el("dx-target").addEventListener("change",()=>setTimeout(controls,0));
   // User-configured profiles are versioned data, never JS or arbitrary CSS queries.
   const currentFlow=()=>store.flows.find(x=>x.id===activeFlow);
@@ -480,8 +487,8 @@
     }));
   }
   bind("export",()=>{
-    const file={schema:"qd-workflow-1",version:"2.3.2",rows:cleanRows()};
-    const a=node("a");a.download="Executor-diagnostics-2.3.2.json";a.textContent="Download diagnostics";
+    const file={schema:"qd-workflow-1",version:"2.3.3",rows:cleanRows()};
+    const a=node("a");a.download="Executor-diagnostics-2.3.3.json";a.textContent="Download diagnostics";
     a.href=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:"application/json"}));
     q("events").prepend(a);a.focus();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},30000);
   });
@@ -498,7 +505,7 @@
     loadSteps();status("Removed saved profiles and workflows. Timings are managed separately.");
   });
   function trace(area,results) {
-    const list=node("details"), heading=node("summary",results.length+" steps · "+results.filter(r=>r.ok).length+" verified");
+    const list=node("details"), heading=node("summary",results.length+(results.length===1?" step":" steps")+" · "+results.filter(r=>r.ok).length+" verified");
     list.append(heading);
     for(const r of results)list.append(line((r.index+1)+". "+r.action+" $"+r.field+" · "+et(r.endedAt),
       (r.ok?r.recovered?"Recovered":"OK":r.error)+" · "+r.durationMs+" ms · "+r.attempts+" attempts"));
@@ -525,7 +532,7 @@
     task.signal.addEventListener("abort",()=>{if(site)clean(session);},{once:true});
     async function quote() {
       if (!acceptable()||await context()!==site||!acceptable()||Date.now()>=s.expires) return {ok:false,code:"CONTEXT"};
-      const frames=await site.read(site.id,s.code,VQ,false,true);
+      const frames=await site.read(site.id,s.code,VQ,false,true,s.demo===true);
       if(!acceptable()||await context()!==site || frames.length!==1 ||
         frames[0].documentId!==site.documentId || (frames[0].frameId??0)!==0) return {ok:false,code:"CONTEXT"};
       const r=frames[0].result;
@@ -586,13 +593,70 @@
       return {ok:true,value,recovered:!!result.recovered,confidence:result.confidence};
     };
   }
-  function reportResult(s,facts,run,local,individual) {
+  function clearPrice(){
+    clearTimeout(priceTimer);
+    if(q("price-preview"))show("demo-result","Run another test to refresh the displayed quote.");
+  }
+  function pricePair(s,quote) {
+    const pair=node("div",null,"qd-grid qd-price-tests");
+    pair.setAttribute("role","group");
+    pair.setAttribute("aria-label","Retest the same displayed option in Executor");
+    for(const side of ["bid","ask"]) {
+      const label=side==="bid"?"Bid":"Ask";
+      const b=button("",()=>{
+        requireState(pair.isConnected && !job && active() && mode==="demo" &&
+          q("env").value==="vanquish" && pin?.checked && Date.now()<s.expires,
+          "Price test expired or context changed. Run the test again.");
+        return demoRun(side,false,{signal:s,price:quote[side]});
+      });
+      b.dataset.priceSide=side;
+      b.append(node("strong",label+" "+format(quote[side])),node("span",side==="bid"?"Retest sell":"Retest buy"));
+      pair.append(b);
+    }
+    priceTimer=setTimeout(()=>{
+      if(!pair.isConnected)return;
+      for(const b of pair.children)b.disabled=true;
+      pair.after(node("small","Test expired. Run a new test above."));
+    },Math.max(0,s.expires-Date.now()));
+    // Short-lived view only. Results are snapshots and cannot arm an order.
+    return pair;
+  }
+  // A panel-only observation. Never use the spread button or the option
+  // right to infer buy/sell. Each test has its own signal and fresh read.
+  function pricePreview(s,quote,local,frame,previous) {
+    const buy=s.order_side==="BUY TO OPEN", field=buy?"ask":"bid", label=buy?"Ask":"Bid";
+    const price=quote[field], box=node("div",null,"qd-price-card");
+    box.id="qd-price-preview";
+    const heading=node("div",null,"qd-price-top");
+    heading.append(node("strong",s.symbol+" "+s.strike+" "+s.option_type),
+      node("span",s.expiration));
+    const focus=node("div",null,"qd-price-focus");
+    focus.append(node("b",label+" "+format(price)),node("span",buy?"Buy to open":"Sell to close"));
+    const within=!quote.outsideLimit;
+    const diff=within?"Within limit":buy?"Ask above limit":"Bid below limit";
+    box.append(heading,focus,line("Limit kept",format(s.limit_price)),
+      line("Quantity",s.quantity),node("strong",diff,within?"qd-good":"qd-bad"));
+    if(!local) {
+      const evidence=frame?.priceControls?.[field];
+      const note=evidence==="button"?"Price button visible":evidence==="disabled"?"Price button disabled":
+        evidence==="ambiguous"?"Price control ambiguous":"Price control unverified";
+      if(previous && previous.price!==price)
+        box.append(node("small",label+" changed from "+format(previous.price)+" to "+format(price)+"."));
+      box.append(line("Observed",et(quote.capturedAt)),node("small",note+" · Read only. No website click."),
+        pricePair(s,quote),node("small","Tap a price to recheck this contract in Executor. Quantity and limit stay the same."));
+    }
+    box.append(node("small","DEMO · No order or fill. "+(local?"Synthetic quote.":"Quote freshness unverified.")));
+    return box;
+  }
+  function reportResult(s,facts,run,local,individual,priceOnly,previous) {
     const quote=facts.quote, area=q("demo-result");
     const title="DEMO · "+(local?"Local simulation":"Vanquish display");
     const msg=s.order_side+" "+s.quantity+" × "+s.code+" · "+s.order_type+" "+format(s.limit_price)+" · "+s.time_in_force;
     area.replaceChildren(node("strong",title),node("p",msg));
     if(s.historical)area.append(node("small","Historical expiration · display exercise only."));
-    if(quote)area.append(line("Bid / ask",format(quote.bid)+" / "+format(quote.ask)),
+    if(priceOnly && run.ok && quote?.code===s.code && !individual && s.kind==="option")
+      area.append(pricePreview(s,quote,local,facts.frames?.[0]?.result,previous));
+    if(quote && (!priceOnly || local))area.append(line("Bid / ask",format(quote.bid)+" / "+format(quote.ask)),
       line("Observed",et(quote.capturedAt)),node("p",latest.quote));
     if(!run.ok)area.append(node("p","Stopped · "+(facts.detail||run.error),"qd-bad"));
     else if(local) {
@@ -601,7 +665,17 @@
       if(book.verified)area.append(line("Readback",book.ticket.code+" · "+book.ticket.order_side+" × "+book.ticket.quantity+
         " · "+book.ticket.order_type+" "+format(book.ticket.limit_price)+" · "+book.ticket.time_in_force));
     }else{
-      area.append(node("p",individual?"Step verified.":"Exact displayed contract verified. Quote freshness unverified.","qd-good"));
+      if(!priceOnly)area.append(node("p",individual?"Step verified.":"Exact displayed contract verified. Quote freshness unverified.","qd-good"));
+      const observed=facts.frames?.[0]?.result, edge=observed?.strikeControl;
+      if (!priceOnly && !individual && observed?.code===s.code && edge) {
+        const call=s.option_type==="CALL", column=call?"ask":"bid";
+        const message=edge.status==="observed" && edge.column===column ?
+          (call?"Call · Ask":"Put · Bid") + (edge.bothColumns?" · both columns have controls":"") :
+          edge.status==="ambiguous"?"Multiple controls in one row":
+          edge.status==="disabled"?"Disabled":edge.status==="conflict"?"Conflicting row evidence":"Unverified";
+        area.append(line("Spread control near strike",message),
+          node("small","Display only. Action unverified. No control clicked."));
+      }
       area.append(node("p",ticketReview(facts.frames?.[0]?.result?.ticket,s)),
         node("small","Native prefill blocked. No verified draft path or one-click OFF state."));
     }
@@ -610,7 +684,7 @@
     demoHistory=demoHistory.slice(0,10);
     q("demo-history").replaceChildren(...demoHistory.map(t=>node("p",t)));
   }
-  async function processSignal(raw,{demo,host,program,individual=false,check,source,automated=false}) {
+  async function processSignal(raw,{demo,host,program,individual=false,check,source,automated=false,priceOnly=false,previous=null}) {
     requireState(active() && !job && !recorder && !inspect,"Another operation is active or Executor is locked.");
     const start=Date.now(), task=new AbortController();task.check=check;task.assisted=automated;task.seq=raw.seq;job=task;
     const id=demo?raw.id:raw.signal_id, kind=demo?"demo":"paper";
@@ -651,7 +725,7 @@
         const seed=await F.run(F.plan(s),s,{perform:local.perform,signal:task.signal});
         requireState(seed.ok && current(),"Local setup failed.");
       }
-      if(!local && (automated || (demo&&q("reveal").checked))) {
+      if(!local && !priceOnly && (automated || (demo&&q("reveal").checked))) {
         const session={token:crypto.randomUUID(),tab:pin,abort:task.signal};
         task.signal.addEventListener("abort",()=>clean(session),{once:true});
         session.current=current;
@@ -707,7 +781,7 @@
       recorded=saved.ok;
       requireState(recorded && current(),"Workflow stopped. Verify the local timing log.");
       if(demo){
-        reportResult(s,facts,run,local,individual);
+        reportResult(s,facts,run,local,individual,priceOnly,previous);
         q("trace").replaceChildren(node("p",match));trace(q("trace"),run.results);
         if(local && !program?.length && mode==="simulation" && run.ok && local.snapshot().verified)
           simulator={local,expires:s.expires};
@@ -724,9 +798,19 @@
   // Explicit demos have a new ID on replay. They cannot enter the gateway.
   const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/New_York"});
   q("expiry").value=day.format(Date.now()+7*86400000);
-  function demoInput(action) {
+  function demoInput(action,previous=null) {
     const now=Date.now();
     const common={id:"demo-"+crypto.randomUUID(),demo:true,created:now,expires:now+90000};
+    if(previous) {
+      const s=previous.signal;
+      requireState(["ask","bid"].includes(action) && s.demo && s.platform==="vanquish" &&
+        s.kind==="option" && s.order_type==="LIMIT" && s.created<=now && now<s.expires,
+        "Retest expired. Run a new test.");
+      return {...common,strategy:s.strategy,symbol:s.symbol,kind:s.kind,code:s.code,
+        expiration:s.expiration,strike:s.strike,option_type:s.option_type,
+        order_side:action==="ask"?"BUY TO OPEN":"SELL TO CLOSE",quantity:s.quantity,
+        limit_price:s.limit_price,order_type:s.order_type,time_in_force:s.time_in_force};
+    }
     if(action==="last"){
       requireState(lastDemo && lastDemo.host===q("env").value,"Replay must use the original environment.");
       return {...lastDemo.raw,...common};
@@ -734,8 +818,8 @@
     const future=/^(mes|mnq)-(long|short)$/.test(action);
     const symbol=future?action.split("-")[0].toUpperCase():q("symbol").value.trim().toUpperCase();
     const futures=["MES","MNQ"].includes(symbol);
-    const side=future?action.split("-")[1].toUpperCase():action==="sell"?"SELL TO CLOSE":
-      ["put","call"].includes(action)?"BUY TO OPEN":q("side").value;
+    const side=future?action.split("-")[1].toUpperCase():["sell","bid"].includes(action)?"SELL TO CLOSE":
+      ["put","call","ask"].includes(action)?"BUY TO OPEN":q("side").value;
     const right=action==="call"?"CALL":action==="put"?"PUT":q("right").value;
     requireState(!futures || future || ["custom","workflow"].includes(action),"Choose an option symbol first.");
     return {...common,strategy:"Panel demo",symbol,kind:futures?"future":"option",
@@ -743,17 +827,22 @@
       option_type:futures?null:right,order_side:side,quantity:Number(q("qty").value),
       limit_price:Number(q("limit").value),order_type:"LIMIT",time_in_force:"DAY"};
   }
-  async function demoRun(action,individual=false){
+  async function demoRun(action,individual=false,previous=null){
     const host=q("env").value;
     requireState(mode==="demo"||mode==="simulation"&&host==="local","Choose Demo or local Simulation mode.");
-    const raw=demoInput(action);
-    const program=action==="workflow"?(individual?[steps[stepIndex]]:steps):
+    clearPrice();
+    const priceOnly=["bid","ask"].includes(action) || (action==="last" && !!lastDemo?.priceOnly);
+    const raw=demoInput(action,previous);
+    if(priceOnly && action!=="last" && !previous) q("side").value=raw.order_side;
+    // These two tests and their replays read only the currently visible quote.
+    // Skip saved navigation and optional scrolling, even when enabled elsewhere.
+    const program=priceOnly?null:action==="workflow"?(individual?[steps[stepIndex]]:steps):
       host==="vanquish"&&activeFlow?currentFlow().versions.at(-1).steps:null;
     const area=action==="workflow"?"trace":"demo-result";
     show(area,"DEMO · Checking "+raw.symbol+"…");
-    const r=await processSignal(raw,{demo:true,host,program,individual,automated:false});
+    const r=await processSignal(raw,{demo:true,host,program,individual,automated:false,priceOnly,previous});
     if(!active())return;
-    if(r.ok){lastDemo={raw,host};status("DEMO · "+match+". No order sent.");}
+    if(r.ok){lastDemo={raw,host,priceOnly};status("DEMO · "+match+". No order sent.");}
     else{show(area,"DEMO · Stopped · "+r.error,true);status("DEMO · "+r.error,true);}
     controls();
     if(view===(area==="trace"?"builder":"demo"))q(area).scrollIntoView({block:"start"});
@@ -773,9 +862,11 @@
     const t=await context(),id=el("dx-picker").value;
     const m=/^(SPXW?|SPY|QQQ)(\d\d)(\d\d)(\d\d)([CP])(\d{8})$/.exec(id);
     requireState(m&&t.checked&&!el("dx-picker").dataset.signal&&el("dx-code").value===id,"Choose a visible contract on the Dashboard.");
+    clearPrice();simulator=null;
     q("symbol").value=m[1];q("expiry").value="20"+m[2]+"-"+m[3]+"-"+m[4];q("strike").value=Number(m[6])/1000;
     q("right").value=m[5]==="C"?"CALL":"PUT";
     status("Loaded "+id+". Side, quantity and limit are unchanged.");
+    controls();
   });
   function frame(next){
     state=next;

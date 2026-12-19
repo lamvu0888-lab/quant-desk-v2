@@ -1,3 +1,10 @@
+# Executor 2.3.3 · 2026-12-19 · Test candidate
+
+- Adds Test Bid and Test Ask for a selected option. The demo reads a quote for the exact contract and preserves the user-entered limit. The two price buttons in the result rerun a read with the displayed terms.
+- The side panel reports whether the chosen price button is separately visible. The spread button and ticket diagnostics describe the layout only. One-Click Trading cannot be verified from styling alone.
+- Website ticket editing and order submission remain disabled. Pairing, external routing locks and Chrome permissions are unchanged.
+- Diagnostic exports use version 2.3.3. The matching optional importer update is provided in the review materials. Older importers may reject that version.
+
 # Executor 2.3.2 · 2026-12-19
 
 - Supports the adaptive chain toolbar with no ARIA selection. Both the outer widget and inner tab kit markers must be unique and nested. The active ticker, chain field and Underlying row must agree. The Order Entry symbol field is excluded.

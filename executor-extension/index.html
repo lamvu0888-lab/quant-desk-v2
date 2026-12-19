@@ -93,11 +93,11 @@
         <button id="dx-scan">Scan displayed quote</button>
         <p id="dx-reference"></p>
         <p id="dx-result" role="status">Select Check site, then choose a contract to read its visible quote.</p>
-        <a id="dx-save" hidden download="Vanquish-chain-2.3.2.json">Save sanitized sample</a>
+        <a id="dx-save" hidden download="Vanquish-chain-2.3.3.json">Save sanitized sample</a>
         <details id="dx-survey" hidden>
           <summary>Vanquish ticket controls</summary>
           <p id="dx-survey-result"></p>
-          <a id="dx-survey-save" download="Vanquish-ticket-2.3.2.json">Save ticket diagnostic</a>
+          <a id="dx-survey-save" download="Vanquish-ticket-2.3.3.json">Save ticket diagnostic</a>
           <small>Control types and safety checks only. No account IDs, ticket values or page text.</small>
         </details>
       </section>
@@ -118,7 +118,7 @@
         <div id="demo-events" aria-live="polite"></div>
         <p id="demo-total" hidden></p>
         <div class="demo-tools">
-          <a id="demo-save" hidden download="Vanquish-demo-2.3.2.json">Save demo reads</a>
+          <a id="demo-save" hidden download="Vanquish-demo-2.3.3.json">Save demo reads</a>
           <button type="button" id="demo-clear" hidden>Clear demo</button>
         </div>
         <small>1 contract · Ask to buy, bid to close. Each leg reads the page again. Quote freshness unverified. No order or ticket changes.</small>
@@ -380,7 +380,17 @@
             </label>
           </div>
           <small>Use 1 or 2 contracts. Enter option limits in $0.01 increments and futures limits in 0.25 increments.</small>
-          <h3>Options</h3>
+          <h3>Test the selected option</h3>
+          <div class="qd-grid qd-price-tests" role="group" aria-label="Demo bid and ask tests">
+            <button type="button" id="qd-test-bid" data-demo="bid" aria-describedby="qd-price-help" disabled>
+              <strong>Test Bid</strong><span>Sell to close</span>
+            </button>
+            <button type="button" id="qd-test-ask" data-demo="ask" aria-describedby="qd-price-help" disabled>
+              <strong>Test Ask</strong><span>Buy to open</span>
+            </button>
+          </div>
+          <small id="qd-price-help">Panel only. Reads the selected call or put again without clicking Vanquish or changing your limit.</small>
+          <h3>Option presets</h3>
           <div class="qd-grid">
             <button type="button" data-demo="call">Test Buy Call</button>
             <button type="button" data-demo="put">Test Buy Put</button>
@@ -430,7 +440,7 @@
         </section>
       </div>
       <footer>
-        Quant Desk Executor 2.3.2 &nbsp; · &nbsp; Read-only observers &nbsp; ·
+        Quant Desk Executor 2.3.3 &nbsp; · &nbsp; Read-only observers &nbsp; ·
         &nbsp; External routing locked
       </footer>
     </main>
