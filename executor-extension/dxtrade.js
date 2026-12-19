@@ -159,9 +159,9 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
         return reject("selectedTab","The active marker and selected tab disagree.");
       info.selection="agrees";
     }
-    if (tab.closest('[aria-disabled=true]') || semantic.closest('[aria-disabled=true]'))
-      return reject("disabledTab","The active tab is disabled.");
     const activeNodes=new Set([tab,semantic,...markers]);
+    if ([...activeNodes].some(el=>el.closest('[aria-disabled=true],[disabled]')))
+      return reject("disabledTab","The active tab is disabled.");
     const nodes=[widget,tabHeader,fieldHeader,upper,...activeNodes,...selected,search,heading,symbol];
     // Keep ARIA relationships local. Raw IDs never enter the result or export.
     function uniqueRef(id) {
@@ -188,13 +188,13 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
     // Only exact allowed captions. No free-form title or accessible text leaves this function.
     const caption=/^Option Chain(?:\s*[•·:|–-]\s*(SPXW?|SPY|QQQ)|\s+(SPXW?|SPY|QQQ))?$/i;
     let explicit=false;
-    function accepts(raw,short=false) {
+    function accepts(raw,short=false,requireTicker=false) {
       const value=raw.trim().replace(/\s+/g," ");
       const m=caption.exec(value);
       if (!m && !(short && /^(SPXW?|SPY|QQQ)$/i.test(value))) return false;
       const found=m?(m[1]||m[2]||""):value;
       if (found) explicit=true;
-      return !found || found.toUpperCase()===root;
+      return found ? found.toUpperCase()===root : !requireTicker;
     }
     // Some kit captions use two inline spans with a CSS gap and no text separator.
     // Only accept a literal pair of visible tokens within the active marker.
@@ -209,6 +209,9 @@ function readDxtradeContract(requested, expectedOrigin = "https://trade.vanquish
     }
     if (!accepts(captionText(tab))) return reject("tabText","The active title is unsupported or names another symbol.");
     info.titleHasSymbol=explicit;
+    // The matching ticker must be painted inside the active kit marker itself.
+    if (adaptive && !accepts(captionText(nested),true,true))
+      return reject("innerCaption","The active inner tab must display the matching ticker.");
     for (const el of activeNodes) {
       if (el!==tab && el.innerText.trim() && !accepts(captionText(el),true))
         return reject("tabText","The active tab has a conflicting caption.");

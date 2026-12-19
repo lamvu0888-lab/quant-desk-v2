@@ -8,7 +8,7 @@ The 2.3.1 reader required exact plain title text and a search field below the ac
 
 ## Contract
 
-The new reader and Inspector verify a single visible chain and its owner. For the adaptive toolbar, both the active widget class and the nested active kit class must agree on one tab. The caption must identify the exact ticker. Matching a field value alone cannot establish ownership. Explicit tab state, labels, panel links, Underlying and the scoped symbol field must agree. A hidden mirror can be ignored. A rendered duplicate outside the viewport is still ambiguous.
+The new reader and Inspector verify a single visible chain and its owner. For the adaptive toolbar, both the active widget class and the nested active kit class must agree on one enabled tab. The inner marker must display the ticker itself. The caption must identify the exact ticker. Matching a field value alone cannot establish ownership. Explicit tab state, labels, panel links, Underlying and the scoped symbol field must agree. A hidden mirror can be ignored. A rendered duplicate outside the viewport is still ambiguous.
 
 A failed modern widget blocks a fallback match from another grid. Standalone exact-symbol watchlists and prior supported layouts retain their own checks. SPX and SPXW require separate series evidence. The existing expiry, strike key, side, bid, ask, stability and freshness checks still apply. No order entry, account selection, quote clicks, routing, pairing, permissions, TradingView or paper worker changes are part of this repair.
 
@@ -32,8 +32,8 @@ For rollback, close the panel, restore the prior complete unpacked directory at 
 | Artifact | SHA-256 |
 | --- | --- |
 | Original 2.3.1 ZIP | 36491fe4965abd5f212c1024a412cd5617efa31c780d13a5a78fcb1660d59d42 |
-| Candidate 2.3.2 ZIP | f74067d96fdf73337f631caa20033e75a69dea66d2cd8c48ef4fea46b4494a06 |
-| Unpacked 2.3.2 Chrome smoke test digest | fae3ef511d26b5e5efada3420ba4cd12c4e0831f2e4716a922aa992696eeece4 |
+| Candidate 2.3.2 ZIP | 38b4cda7608d7ff9e8e74b3b059832c7721c07bca1a40a56bf6a184e87b713ee |
+| Unpacked 2.3.2 Chrome smoke test digest | 19a6721508e31b1ab6cfa09c7bc8ce0348af8b25e1244c5cebf452aa280f5836 |
 
 ```sh
 python -m pytest --noconftest -q tests/test_vanquish_multitab.py tests/test_vanquish_adaptive.py tests/test_vanquish_widget.py tests/test_executor_studio.py

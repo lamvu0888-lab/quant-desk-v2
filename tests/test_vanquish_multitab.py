@@ -222,3 +222,25 @@ def test_multitab_adaptive_index_still_requires_series(page):
         launch(page,series)
         assert call(page,"locate",variables={**CONTRACT,"symbol":root})["ok"]
         assert not call(page,"locate",variables={**CONTRACT,"symbol":other})["ok"]
+
+
+@pytest.mark.parametrize("change", ["disabled", "empty", "missing-ticker"])
+def test_multitab_adaptive_inner_must_attest_ticker(page,change):
+    from test_vanquish_adaptive import adaptive, ACTIVE
+    from test_vanquish_classes import read
+    html=adaptive()
+    caption="<span>Option Chain SPY</span>"
+    if change=="disabled":
+        html=html.replace(ACTIVE+'"', ACTIVE+'" aria-disabled="true"',1)
+    elif change=="empty":
+        html=html.replace(ACTIVE+'">'+caption+'</div>',
+                          ACTIVE+'" style="width:24px;height:14px"></div>'+caption,1)
+    else:
+        html=html.replace(caption+'</div>', '<span>Option Chain</span></div><span>SPY</span>',1)
+    assert html!=adaptive()
+    result=read(page,html,y=0)
+    assert result["status"]=="unsupported_layout" and not result["codes"]
+    launch(page,html)
+    assert not call(page,"index",variables=CONTRACT)["ok"]
+    assert not call(page,"locate",variables=CONTRACT,scroll=True)["ok"]
+    assert page.evaluate("original===document.body.innerHTML && !touches.length")
