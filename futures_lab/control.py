@@ -194,6 +194,8 @@ def public_book(connect, root):
         return
     if not record:
         st.info("No recorded "+root+" session yet. Collection requires verified bars and quotes during market hours.")
+        from .time_view import paper_panel
+        paper_panel(connect,root)
         return
     day, at, s = record
     st.caption(f"Trade date {day} · Updated {eastern(at)} · Historical snapshot")
@@ -226,6 +228,8 @@ def public_book(connect, root):
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
+    from .time_view import paper_panel
+    paper_panel(connect,root)
     _render_positions(st, connect, root, day, s, result.marks, now)
     st.caption("Selected session · Independent strategy results")
     rows=report(s,result.marks)
