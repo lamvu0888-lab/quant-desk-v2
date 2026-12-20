@@ -101,6 +101,25 @@ def execute_pending(root,s,book,now,opened,closed,*,path="scan-15s"):
             reject(s,"risk/price gate")
         del s["pending"][name]
 
+def execute_exits(root,s,book,now,opened,closed,*,path="scan-15s"):
+    """Same stop/target/time rules; only exact fresh executable prices."""
+    if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False:
+        raise ValueError("paper-only invariant")
+    if not opened<=now<closed or not book:
+        return
+    if not opened<=time_of(book["at"])<=now or now-time_of(book["at"])>timedelta(seconds=5):
+        return
+    for name,p in list(s["positions"].items()):
+        if not book or not same_contract(root,p["contract"],book["contract"]) or time_of(book["at"])<=time_of(p["filled_at"]): continue
+        px=book["bid"] if p["side"]==1 else book["ask"]
+        reason=("stop" if p["side"]*(px-p["stop"])<=0 else "target" if p["side"]*(px-p["target"])>=0 else
+                "time" if now>=closed-timedelta(minutes=5) or now-time_of(p["filled_at"])>=timedelta(minutes=30) else None)
+        if reason:
+            s["trades"][name].append(dict(**p,exit=px,exit_at=book["at"],exit_reason=reason,pnl=pnl(root,p,px),
+                exit_decided_at=now.isoformat(),exit_execution_path=path,
+                exit_quote_to_decision_ms=round((now-time_of(book["at"])).total_seconds()*1000)))
+            del s["positions"][name]
+
 def advance(root,s,bars,book,now,opened,closed,cash_open=None):
     """Never recreate missed entries; only a quote after observation may fill a pending signal."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False: raise ValueError("paper-only invariant")
@@ -110,14 +129,7 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None):
     if book and (not opened<=time_of(book["at"])<=now or now-time_of(book["at"])>timedelta(seconds=5)
                  or s.get("contract") and not same_contract(root,s["contract"],book["contract"])):
         book=None
-    for name,p in list(s["positions"].items()):
-        if not book or not same_contract(root,p["contract"],book["contract"]) or time_of(book["at"])<=time_of(p["filled_at"]): continue
-        px=book["bid"] if p["side"]==1 else book["ask"]
-        reason=("stop" if p["side"]*(px-p["stop"])<=0 else "target" if p["side"]*(px-p["target"])>=0 else
-                "time" if now>=closed-timedelta(minutes=5) or now-time_of(p["filled_at"])>=timedelta(minutes=30) else None)
-        if reason:
-            s["trades"][name].append(dict(**p,exit=px,exit_at=book["at"],exit_reason=reason,pnl=pnl(root,p,px)))
-            del s["positions"][name]
+    execute_exits(root,s,book,now,opened,closed)
     execute_pending(root,s,book,now,opened,closed)
     if not bars or bars[-1]["time"]==s["last_bar"]: return
     s["last_bar"]=bars[-1]["time"]
@@ -195,6 +207,9 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
     if now<closed and schwab:
         try: raw=schwab.client._get("/quotes",{"symbols":"/MES,/MNQ","fields":"quote,reference"})
         except Exception: pass
+    if coordinator and getattr(coordinator,"sampler",None) is not None and raw:
+        try:coordinator.sampler.ingest(raw,datetime.now(timezone.utc))
+        except Exception:pass
     for root in SPEC:
         if stopping and stopping.is_set(): return
         prior=j.records(root,KIND,scope=day,limit=1)
@@ -235,6 +250,24 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
             detail=str(exc) if str(exc) in ("Schwab book unavailable","stale bars","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
             s["status"]="data blocked: "+detail
             ready=False
+        # Read only previously committed options context outside the execution lock.
+        external={}
+        parity_enabled=bool(coordinator and getattr(coordinator,"parity",False))
+        if parity_enabled and ready and trading and s["bars"] and s["bars"][-1]["time"]!=(s.get("parity") or {}).get("last_bar"):
+            try:
+                from .parity import external_context
+                external=external_context(j,root,day,received,cash,s["bars"][-1]["time"])
+                if coordinator.sampler is not None:
+                    sampled=coordinator.sampler.features(root,s["contract"],s["bars"][-1]["time"],received)
+                    if sampled:external["_sampled_native"]=sampled
+            except Exception:
+                pass
+        # A prior unresolved research book must not silently restart; baseline is independent.
+        parity_prior_block=False
+        if parity_enabled and not prior:
+            previous=j.records(root,KIND,limit=1)
+            old=(previous[0]["payload"].get("parity") or {}) if previous else {}
+            parity_prior_block=bool(old.get("positions") or old.get("prior_unresolved"))
         # Network reads and bar normalization stay outside the execution lock.
         # The fast loop changes only pending/positions/ledger/decisions/quote.
         # Re-read the committed row, merge exclusively scan-owned fields,
@@ -250,7 +283,10 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                         raise RuntimeError("futures session identity changed during scan")
                     for field in ("opened","closed","bars","contract","bar_source","status",
                                   "quote","quote_check","webull_check"):
-                        if field in s: current[field]=s[field]
+                        if field in s:
+                            if field=="quote" and s[field] and current.get(field) and time_of(current[field]["at"])>time_of(s[field]["at"]):
+                                continue
+                            current[field]=s[field]
                     s=current
             if not trading:
                 if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
@@ -267,6 +303,42 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                     s["quote"]=None
                     if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
                 advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
+            # Research state is separate from the incumbent ledger and failure
+            # cannot prevent a valid baseline save. Never backfill old signals.
+            if parity_enabled or s.get("parity"):
+                from copy import deepcopy
+                from . import parity
+                p=s.get("parity")
+                try:
+                    if not p and parity_enabled and trading and (ready or parity_prior_block):
+                        p=parity.blank(day,s["contract"],at)
+                        if s["bars"]:p["initial_bar"]=p["last_bar"]=s["bars"][-1]["time"]
+                        if parity_prior_block: p["prior_unresolved"]=True
+                    if p:
+                        p=deepcopy(p)
+                        if p.get("prior_unresolved"):
+                            p["status"]="Prior research position unresolved · entries blocked"
+                        elif not trading:
+                            cancel_pending(root,p,received,"session closed")
+                            p["status"]="Closed · unresolved research positions" if p["positions"] else "Closed"
+                        elif not parity_enabled or not ready or not same_contract(root,p["contract"],s["contract"]):
+                            cancel_pending(root,p,at,"research disabled or feed blocked")
+                            execute_exits(root,p,book,at,opened,closed)
+                            p["status"]="Partial · research entries blocked"
+                            p["coverage_partial"]=True
+                        else:
+                            # Keep only as-of context; never attach later options observations.
+                            parity.advance(root,p,s["bars"],book,at,opened,closed,cash_open,external)
+                            p["status"]="Forward paper research"
+                        s["parity"]=p
+                except Exception as exc:
+                    # Drop pending research rather than authorize a stale candidate.
+                    if s.get("parity"):
+                        cancel_pending(root,s["parity"],at if trading else received,"research error")
+                        s["parity"]["status"]="Partial · "+type(exc).__name__
+                        s["parity"]["coverage_partial"]=True
+                    else:
+                        s["parity_issue"]="Research unavailable · "+type(exc).__name__
             if stopping and stopping.is_set(): return
             assert_lock()
             # In fast mode persist the actual revalidated receipt/upsert time.

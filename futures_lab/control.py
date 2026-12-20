@@ -258,6 +258,8 @@ def public_book(connect, root):
     from .time_view import paper_panel
     paper_panel(connect,root)
     _render_history(st, connect, root, day, s)
+    from .parity_view import panel
+    panel(st,s)
     st.caption("Selected session · Independent strategy results")
     rows=report(s,result.marks)
     active=[r for r in rows if r["Signals"] or r["Closed"] or r["Strategy"] in result.marks]

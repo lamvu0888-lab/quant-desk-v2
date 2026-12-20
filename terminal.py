@@ -321,7 +321,7 @@ def main():
                                     key="executor_view", label_visibility="collapsed") == "Mock & costs":
                 page = "Execution Lab"
         if page == "Learning":
-            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Time-of-Day Learning", "Options models"],
+            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Time-of-Day Learning", "Futures intelligence", "Options models"],
                                          key="learning_view")
         if page != "Learning" or learning_view != "Options models":
             # Preserve the global selections while hiding unrelated ticker and option controls.
@@ -353,6 +353,9 @@ def main():
             elif page == "Universal Executor":
                 from futures_lab.control import execution
                 execution(journal)
+            elif page == "Learning" and learning_view == "Futures intelligence":
+                from futures_lab.parity_view import learning
+                learning(journal)
             elif page == "Learning":
                 from futures_lab.view import learning
                 learning(journal, history=learning_view == "Strategy history")
