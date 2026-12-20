@@ -167,6 +167,12 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         return watchlist is not None and watchlist.allows(symbol, feature)
 
     worker = PaperWorker(ledger, webull, tradytics, schwab=schwab, permission_check=fresh_permission)
+    if not once:
+        try:
+            from paper_push import start
+            worker.push = start()
+        except Exception:
+            print("QD_PUSH inactive - initialization failed", flush=True)
     tape = None
     futures_stream = None
     futures_pool = futures_task = None
@@ -245,6 +251,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 swing_quotes = _swing_quote_reader(webull, schwab, clock)
                 swing = SwingWorker(journal, SwingMarketData(tradytics.client, schwab, webull), config,
                                     entry_option_quotes=swing_quotes, exit_option_quotes=swing_quotes)
+                swing.push = getattr(worker, "push", None)
                 swing_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="swing-leaps")
                 print("Swing & LEAPS scanner enabled; separate simulation only.", flush=True)
             except Exception as exc:
