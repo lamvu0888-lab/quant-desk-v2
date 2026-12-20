@@ -61,6 +61,24 @@ def latency(s):
 
 
 
+def decision_latency(s):
+    """Actual paper decision timestamps, not provider quote timestamps."""
+    from collections import defaultdict
+    from statistics import median
+    samples=defaultdict(list)
+    for t in [*s.get("positions",{}).values(), *(t for ts in s.get("trades",{}).values() for t in ts)]:
+        value=t.get("signal_to_decision_ms")
+        path=t.get("execution_path")
+        if path in ("fast-250ms","scan-15s") and isinstance(value,int) and value>=0:
+            samples[path].append(value)
+    rows=[]
+    for path,xs in sorted(samples.items()):
+        xs.sort()
+        rows.append({"Execution path":path,"Samples":len(xs),"Median ms":median(xs),
+                     "P95 ms":xs[ceil(len(xs)*.95)-1],"Worst ms":xs[-1]})
+    return rows
+
+
 def _display_time(value):
     try:
         return eastern(value)
@@ -232,6 +250,11 @@ def public_book(connect, root):
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
+    with st.expander("Paper entry latency"):
+        timing=decision_latency(s)
+        if timing:st.dataframe(timing,hide_index=True,width="stretch")
+        else:st.caption("Collecting measured signal-to-paper-decision timings.")
+        st.caption("Excludes market-data detection time and dashboard refresh. Legacy records without actual decision timing are not inferred.")
     from .time_view import paper_panel
     paper_panel(connect,root)
     _render_history(st, connect, root, day, s)
