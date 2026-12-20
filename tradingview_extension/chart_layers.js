@@ -121,6 +121,68 @@
     for(const [key,value] of Object.entries(attrs))n.setAttribute(key,String(value));
     parent.append(n);return n;
   }
+  // Keep direction/side semantics independent: color indicates inferred market
+  // direction, solid/hollow indicates buy/sell (or debit/credit for a spread).
+  function markerStyle(g) {
+    const attrs={fill:g.fill?g.color:"none","fill-opacity":g.fill?1:0,stroke:g.color,
+      "stroke-width":g.fill?1.4:2.2};
+    if(g.dotted)attrs["stroke-dasharray"]="2 2";
+    return attrs;
+  }
+  function futureGlyph(side) {
+    return {color:side==="buy"?"#00864f":side==="sell"?"#c73145":"#717c89",
+      fill:side==="buy",dotted:!["buy","sell"].includes(side)};
+  }
+  // Offset only visually colliding opposite fills, by at most 25 pixels.
+  // The actual timestamp/price are unchanged; a leader points to the exact
+  // anchor. Same-style prints keep their current density/hit cycling.
+  function separateMarkers(markers,width,height) {
+    const placed=[], grid=new Map(), cell=32;
+    const shape=m=>m.glyph.fill?"solid":"hollow";
+    const bucket=(x,y)=>Math.floor(x/cell)+"/"+Math.floor(y/cell);
+    function collision(m,x,y) {
+      const ix=Math.floor(x/cell),iy=Math.floor(y/cell);
+      for(let i=ix-1;i<=ix+1;i++)for(let j=iy-1;j<=iy+1;j++){
+        for(const p of grid.get(i+"/"+j)||[]){
+          if(shape(p)!==shape(m)&&Math.hypot(x-p.x,y-p.y)<m.radius+p.radius+2)return true;
+        }
+      }
+      return false;
+    }
+    // Draw solid markers first so a hollow ring is never unintentionally
+    // covered by a later solid marker. Maintain premium priority within shape.
+    for(const marker of [...markers].sort((a,b)=>Number(b.glyph.fill)-Number(a.glyph.fill)||b.radius-a.radius)){
+      const ax=marker.x,ay=marker.y,laneHeight=marker.timeOnly?Math.min(30,height):height;
+      let x=ax,y=ay;
+      if(collision(marker,x,y)){
+        outer:for(const distance of [12,18,25]){
+          for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1],[.707,.707],[-.707,.707],[.707,-.707],[-.707,-.707]]){
+            const nx=ax+distance*dx,ny=ay+distance*dy,rad=marker.radius+2;
+            if(nx<rad||nx>width-rad||ny<rad||ny>laneHeight-rad||collision(marker,nx,ny))continue;
+            x=nx;y=ny;break outer;
+          }
+        }
+      }
+      const p={...marker,x,y,anchorX:ax,anchorY:ay,offset:x!==ax||y!==ay};
+      placed.push(p);
+      const key=bucket(x,y);if(!grid.has(key))grid.set(key,[]);grid.get(key).push(p);
+    }
+    return placed;
+  }
+  function drawMarkers(layer,markers,r,hits) {
+    for(const p of separateMarkers(markers,r.width,r.height)){
+      if(p.offset){
+        svg(layer,"line",{x1:p.anchorX,y1:p.anchorY,x2:p.x,y2:p.y,stroke:p.glyph.color,
+          "stroke-width":1,"stroke-dasharray":"2 2","data-qd-bubble-leader":""});
+        svg(layer,"circle",{cx:p.anchorX,cy:p.anchorY,r:1.4,fill:p.glyph.color,"data-qd-anchor":""});
+      }
+      svg(layer,"circle",{cx:p.x,cy:p.y,r:p.radius,...markerStyle(p.glyph),
+        "data-qd-bubble-shape":p.glyph.fill?"solid":p.glyph.dotted?"unclear-or-spread":"hollow",
+        "data-qd-bubble-side":p.item.side??"unknown", "data-qd-bubble-id":p.item.id});
+      hits.push({item:p.item,x:r.left+p.x,y:r.top+p.y,r:p.radius,
+        anchorX:r.left+p.anchorX,anchorY:r.top+p.anchorY,offset:p.offset});
+    }
+  }
   function drawLevels(layer, levels, map) {
     const r=map.chartRect, entries=new Map();
     for(const item of levels) {
@@ -157,12 +219,12 @@
       n.setAttribute("aria-hidden","true");document.documentElement.append(n);
     }
     layer.style.zIndex="2147483645";
-    let hits=[], previousKey=null, lastResult=null, bubbleLayer=null;
+    let hits=[], previousKey=null, lastResult=null, bubbleLayers=[];
     function clear() {
       canvas.style.display=layer.style.display="none";hits=[];previousKey=null;
     }
     function setBubbleOpacity(percent) {
-      bubbleLayer?.style.setProperty("opacity",String(percent/100),"important");
+      for(const layer of bubbleLayers)layer.style.setProperty("opacity",String(percent/100),"important");
     }
     function draw(map,axis,snapshot,mode,depth,depthVersion,showBubbles,bubbleOpacity,heatOpacity,profile) {
       const r=map.chartRect, dpr=Math.min(window.devicePixelRatio||1,3);
@@ -182,14 +244,14 @@
       layer.setAttribute("viewBox","0 0 "+r.width+" "+r.height);
       const ctx=canvas.getContext("2d");
       ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,r.width,r.height);
-      layer.replaceChildren();hits=[];bubbleLayer=null;
+      layer.replaceChildren();hits=[];bubbleLayers=[];
       const visible=[], timeLane=[];
       for(const item of snapshot?.orders??[]) {
         const stamp=Date.parse(item.time)/1000;
         const bar=barAt(axis,stamp);
         if(!bar)continue;
         const x=bar[1]+(stamp-bar[0])/axis.seconds*(bar[2]-bar[1]);
-        if(!item.spot){timeLane.push({item,x,y:15,bar});continue;}
+        if(!item.spot){timeLane.push({item,x,y:15,bar,timeOnly:true});continue;}
         const y=map.at(item.spot);
         if(Number.isFinite(y)&&y>=0&&y<=r.height)visible.push({item,x,y,bar});
       }
@@ -210,17 +272,12 @@
           visible.push(...timeLane);
         }
         // Fade the composited group so overlapping prints cannot build up to full opacity.
-        bubbleLayer=svg(layer,"g",{"data-qd-bubbles":""});
+        const bubbleLayer=svg(layer,"g",{"data-qd-bubbles":""});
+        bubbleLayers.push(bubbleLayer);
         setBubbleOpacity(bubbleOpacity);
-        visible.sort((a,b)=>b.item.premium_usd-a.item.premium_usd);
-        for(const {item,x,y} of visible){
-          const radius=Math.min(11,3.5+2*Math.log2(Math.max(1,item.premium_usd/100000)));
-          const {color,fill,dotted}=glyph(item);
-          const attrs={cx:x,cy:y,r:radius,fill:fill?color:"none","fill-opacity":0.45,stroke:color,"stroke-width":1.3};
-          if(dotted)attrs["stroke-dasharray"]="2 2";
-          svg(bubbleLayer,"circle",attrs);
-          hits.push({item,x:r.left+x,y:r.top+y,r:radius});
-        }
+        drawMarkers(bubbleLayer,visible.map(p=>({...p,
+          radius:Math.min(11,3.5+2*Math.log2(Math.max(1,p.item.premium_usd/100000))),
+          glyph:glyph(p.item)})),r,hits);
       }
       if(showBubbles && timeLane.length){
         const label=svg(layer,"text",{x:5,y:11,fill:"#eef7ff",stroke:"#15293c","stroke-width":2.6,
@@ -228,16 +285,17 @@
         label.textContent="TIME ONLY · SPOT UNKNOWN";
       }
       if(showBubbles&&QDesk.isES(depth?.symbol)&&axis&&depth.prints?.length){
-        bubbleLayer=svg(layer,"g",{"data-qd-bubbles":"futures"});setBubbleOpacity(bubbleOpacity);
+        const bubbleLayer=svg(layer,"g",{"data-qd-bubbles":"futures"});
+        bubbleLayers.push(bubbleLayer);setBubbleOpacity(bubbleOpacity);
+        const markers=[];
         for(const trade of depth.prints){
           const bar=barAt(axis,trade.t),y=map.at(trade.price);
           if(!bar||!Number.isFinite(y)||y<0||y>r.height)continue;
           const x=timeX(axis,trade.t,r.width),radius=Math.min(10,2+Math.log2(1+trade.size));
-          const color=trade.side==="buy"?"#12a573":trade.side==="sell"?"#dc5366":"#838fa2";
-          svg(bubbleLayer,"circle",{cx:x,cy:y,r:radius,fill:color,"fill-opacity":.4,stroke:color});
           const item={...trade,id:"es/"+trade.t,label:"Observed ES trade",kind:"future",time:trade.t*1000};
-          hits.push({item,x:r.left+x,y:r.top+y,r:radius});
+          markers.push({item,x,y,radius,glyph:futureGlyph(trade.side)});
         }
+        drawMarkers(bubbleLayer,markers,r,hits);
       }
       lastResult={levels,prints:hits.length,cells,timeOnly:showBubbles?timeLane.length:0};return lastResult;
     }
@@ -248,5 +306,5 @@
     const byIds=ids=>{const byId=new Map(hits.map(hit=>[hit.item.id,hit]));return ids.map(id=>byId.get(id)).filter(Boolean);};
     return {draw,clear,near,byIds,setBubbleOpacity};
   }
-  globalThis.QDeskChart={create,chartTime,barAt};
+  globalThis.QDeskChart={create,chartTime,barAt,markerStyle,futureGlyph,separateMarkers};
 })();

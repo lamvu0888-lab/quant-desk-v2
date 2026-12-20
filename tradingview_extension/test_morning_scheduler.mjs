@@ -6,7 +6,7 @@ import {setImmediate as tick} from "node:timers/promises";
 
 const read=name=>fs.readFileSync(new URL(name,import.meta.url),"utf8");
 const manifest=JSON.parse(read("manifest.json"));
-assert.equal(manifest.version,"0.5.0");
+assert.equal(manifest.version,"0.5.1");
 assert.deepEqual(manifest.permissions,["storage","alarms","nativeMessaging"]);
 assert(!manifest.host_permissions.includes("<all_urls>"));
 assert(manifest.content_scripts.some(s=>s.js.includes("morning_canvas.js") && !s.all_frames && s.world!=="MAIN"));
