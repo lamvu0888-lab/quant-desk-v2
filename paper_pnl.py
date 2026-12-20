@@ -7,6 +7,7 @@ from html import escape
 from gemini_advisor import BASELINE, SHADOW
 from market_session import ET, calendar
 from paper_engine import EXECUTION_BOOKS, QUOTE_AGE, unrealized
+from paper_positions import open_positions
 from swing_leaps import VARIANTS
 from terminal_data import numeric, time_or_none
 
@@ -256,20 +257,6 @@ def panels(trades, now, swing=None, ticker="All"):
     auto = performance(chosen, now).books.get("Auto", Totals())
     selection = _table(headers, [line("Automatic picks", auto)] + [line(n, books[n]) for n in BOOKS])
     others = _table(headers, [line(n, b) for n, b in books.items() if n not in BOOKS])
-    active = [t for t in trades if t["state"] in ("OPEN", "PENDING", "UNRESOLVED")]
-    positions = (
-        _table(
-            ("Ticker", "Strategy", "State", "Contract", "Open P/L"),
-            (
-                f'<tr><th scope="row">{escape(t["symbol"])}</th><td>{escape(t.get("track") or BASELINE)}</td>'
-                f"<td>{escape(t['state'])}</td><td>{escape(t.get('contract') or '—')}</td>"
-                f"<td>{_usd(round(mark * 100) if (mark := unrealized(t, now)) is not None else None)}</td></tr>"
-                for t in reversed(active)
-            ),
-        )
-        if active
-        else ""
-    )
     notice = []
     if report.unpriced:
         notice.append("Awaiting verified bids or resolution for " + ", ".join(report.unpriced))
@@ -280,7 +267,7 @@ def panels(trades, now, swing=None, ticker="All"):
         days=f'<div class="qd-pl"><div class="history" tabindex="0" aria-label="Daily realized paper P/L">{history}</div></div>',
         strategy=f'<div class="qd-pl">{selection}</div>',
         other=f'<div class="qd-pl">{others}</div>',
-        positions=f'<div class="qd-pl">{positions}</div>' if positions else "",
+        positions=open_positions(trades, now, swing),
         notice=" · ".join(notice),
     )
 
