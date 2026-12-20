@@ -150,7 +150,7 @@ def history_dates(connect, root, limit=30):
         return [row[0] for row in db.execute(sql, (root, KIND, limit))]
 
 
-def _render_positions(st, connect, root, day, s, marks, now):
+def _render_positions(st, s, marks, now):
     st.subheader("Open positions")
     rows = open_position_rows(s, marks, now)
     if rows:
@@ -165,6 +165,9 @@ def _render_positions(st, connect, root, day, s, marks, now):
         st.dataframe(rows, hide_index=True, width="stretch")
     else:
         st.caption("No pending paper signals.")
+
+
+def _render_history(st, connect, root, day, s):
     st.subheader("Trade history")
     try:
         days = history_dates(connect, root)
@@ -216,6 +219,7 @@ def public_book(connect, root):
         st.warning("Open and total P/L unavailable until positions and a fresh matching quote are verified.")
     elif s["positions"]:
         st.caption(f'{len(s["positions"])} open · Marked {eastern(s["quote"]["at"])}')
+    _render_positions(st, s, result.marks, now)
     a,b,c = st.columns(3)
     a.metric("Closed bars",len(s["bars"]))
     b.metric("Signals",sum(s["evaluations"].values()))
@@ -230,7 +234,7 @@ def public_book(connect, root):
         st.info("No qualifying signals recorded.")
     from .time_view import paper_panel
     paper_panel(connect,root)
-    _render_positions(st, connect, root, day, s, result.marks, now)
+    _render_history(st, connect, root, day, s)
     st.caption("Selected session · Independent strategy results")
     rows=report(s,result.marks)
     active=[r for r in rows if r["Signals"] or r["Closed"] or r["Strategy"] in result.marks]
