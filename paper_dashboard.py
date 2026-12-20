@@ -589,6 +589,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
     def view():
         from paper_engine import KLI, INDEPENDENT_BOOKS
         from paper_pnl import panels
+        from paper_positions import open_positions
 
         show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
         if is_demo:
@@ -712,7 +713,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     notice.warning(data["notice"])
                 else:
                     notice.empty()
-                positions_panel.html(data["positions"])
+                positions_panel.html(open_positions(rows, stamp, multi))
             if warnings:
                 status.warning(" ".join(warnings))
             else:
