@@ -7,7 +7,6 @@ from html import escape
 from gemini_advisor import BASELINE, SHADOW
 from market_session import ET, calendar
 from paper_engine import EXECUTION_BOOKS, QUOTE_AGE, unrealized
-from paper_positions import open_positions
 from swing_leaps import VARIANTS
 from terminal_data import numeric, time_or_none
 
@@ -267,7 +266,6 @@ def panels(trades, now, swing=None, ticker="All"):
         days=f'<div class="qd-pl"><div class="history" tabindex="0" aria-label="Daily realized paper P/L">{history}</div></div>',
         strategy=f'<div class="qd-pl">{selection}</div>',
         other=f'<div class="qd-pl">{others}</div>',
-        positions=open_positions(trades, now, swing),
         notice=" · ".join(notice),
     )
 
