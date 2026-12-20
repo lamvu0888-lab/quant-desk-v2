@@ -981,6 +981,14 @@ class PaperWorker:
         self.ledger, self.webull, self.tradytics, self.get_now = ledger, webull, tradytics, get_now
         self.schwab = schwab
         self.permission_check = permission_check
+        self._qd8 = None
+        if os.getenv("QD8_ENABLE") == "PAPER_ONLY":
+            try:
+                from qd_mirror8.publisher import configured
+                self._qd8 = configured()
+                print("QD8 paper observation configured, regular sessions only", flush=True)
+            except Exception:
+                print("QD8 paper observation disabled", flush=True)
 
     def permits_entry(self, trade):
         if standalone_comparison(trade):
@@ -1004,11 +1012,15 @@ class PaperWorker:
         with book.journal.connection() as db:
             book.ingest(db)
             active = book.rows(db, "WHERE state IN ('OPEN','PENDING')")
+            if self._qd8 is not None:
+                primary = tuple(active)
             active.extend(book.rows(db, "WHERE state='OPEN'", trials=True))
             active.extend(book.rows(db, "WHERE state='OPEN'", budgets=True))
             holds = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_hold_trial WHERE state='OPEN'")]
             recent_closed = book.rows(db, "WHERE session=? AND state='CLOSED' AND updated>=?", str(day),
                                       stamp(now-timedelta(minutes=19)))
+        if self._qd8 is not None:
+            self._qd8.tick(primary, initial=True)
         settings = book.journal.records("DESK","watch_permissions",scope="watchlist",limit=1)
         config = settings[0]["payload"] if settings else None
         members = config.get("paper") if isinstance(config, dict) else None
@@ -1103,6 +1115,8 @@ class PaperWorker:
             for trade in open_rows:
                 book.save(db, trade, self.get_now())
             risk = ledger_risk(book, db, self.get_now())
+        if self._qd8 is not None:
+            self._qd8.tick(row for row in primary if row["state"] in ("OPEN", "CLOSED"))
 
         shadow_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == SHADOW}
         account_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track", BASELINE) in ACTIVE_BOOKS}
@@ -1193,6 +1207,8 @@ class PaperWorker:
                 trial = begin_exit_trial(book, db, trade, False, self.get_now(), risk=risk)
                 if trial and trial["state"] == "OPEN":
                     risk.include(trial, self.get_now())
+            if self._qd8 is not None:
+                self._qd8.tick((trade,))
         for trial in holds:
             try:
                 update_hold_trial(trial, desk(trial), quotes.get(trial["contract"]), False)
