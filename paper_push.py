@@ -37,7 +37,13 @@ def price(n):
 def notice(kind, t, now, window=90):
     """Return only fields intended for the phone, detached from mutable trade rows."""
     if kind == "TEST":
-        return ("TEST", "Quant Desk · PAPER TEST", "Latency check only", now, now+60)
+        title = "PAPER TEST · PENDING · SPY 675 CALL 12/21/26"
+        body = ("SIMULATED EXAMPLE — not a trade instruction\n"
+                f"Unfilled · ranked 2 @ $2.40 · valid until {et(now+60)}\n"
+                "Underlying target $677.00 / $679.00\n"
+                "EMA 9/21 trend pullback · Original\n"
+                "Latency check only")
+        return ("TEST", title, body, now, now+60)
     multi = kind.startswith("SWING_")
     plan = t.get("plan") or {}
     rec = plan.get("contract_recommendation") or {}
