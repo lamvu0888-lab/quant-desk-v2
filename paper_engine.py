@@ -527,7 +527,7 @@ def _profile_quote(row, code, now):
             and size and size.is_integer() and received and row["at"] <= received <= now)
 
 
-def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=None, available_contracts=2):
+def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=None, available_debit=None, available_contracts=2, pending_alert=None):
     plan, symbol, now = trade["plan"], trade["symbol"], ctx.now
     alert = time_or_none(trade["origin"])
     if getattr(ctx, "preview", False) or display_plan(plan):
@@ -616,6 +616,8 @@ def attempt_entry(trade, ctx, webull, halted, get_now=clock, *, remaining_risk=N
     spec, issue = approved_series(trade, now)
     if issue:
         return skip(trade, issue)
+    if pending_alert is not None:
+        pending_alert.emit("PENDING", trade, ENTRY_WINDOW)
     expiry = selected["expiry"]
     trade["reason"] = "Waiting for a fresh post-alert executable quote on the ranked contract"
     earliest = max(alert, time_or_none(ranking["origin"]))
@@ -977,6 +979,8 @@ def ranking_capacity(journal, now, track):
 
 
 class PaperWorker:
+    push = None
+
     def __init__(self, ledger, webull, tradytics, get_now=clock, *, schwab=None, permission_check=None):
         self.ledger, self.webull, self.tradytics, self.get_now = ledger, webull, tradytics, get_now
         self.schwab = schwab
@@ -1012,8 +1016,10 @@ class PaperWorker:
         with book.journal.connection() as db:
             book.ingest(db)
             active = book.rows(db, "WHERE state IN ('OPEN','PENDING')")
-            if self._qd8 is not None:
+            if self._qd8 is not None or self.push:
                 primary = tuple(active)
+            if self.push:
+                previous = {id(t): len(t.get("fills", ())) for t in primary if t["state"] == "OPEN"}
             active.extend(book.rows(db, "WHERE state='OPEN'", trials=True))
             active.extend(book.rows(db, "WHERE state='OPEN'", budgets=True))
             holds = [json.loads(row[0]) for row in db.execute("SELECT body FROM qd_hold_trial WHERE state='OPEN'")]
@@ -1118,6 +1124,14 @@ class PaperWorker:
         if self._qd8 is not None:
             self._qd8.tick(row for row in primary if row["state"] in ("OPEN", "CLOSED"))
 
+        if self.push:
+            for row in primary:
+                if id(row) in previous:
+                    if len(row.get("fills", ())) > previous[id(row)]:
+                        self.push.emit("EXIT", row)
+                    elif row["state"] == "UNRESOLVED":
+                        self.push.emit("UNRESOLVED", row)
+
         shadow_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track") == SHADOW}
         account_open = {t["symbol"] for t in open_rows if t["state"] == "OPEN" and t.get("track", BASELINE) in ACTIVE_BOOKS}
         independent_open = {(t["track"], t["symbol"]) for t in open_rows
@@ -1166,7 +1180,8 @@ class PaperWorker:
                             ctx.paper_tape = tape
                         trade.setdefault("first_fill_check", stamp(self.get_now()))
                         attempt_entry(trade, ctx, self.webull, False, self.get_now, remaining_risk=available,
-                                      available_debit=debit, available_contracts=contracts)
+                                      available_debit=debit, available_contracts=contracts,
+                                      **({"pending_alert": self.push} if self.push else {}))
                         if tape and trade in pending and trade["state"] == "PENDING" and approved_series(trade, self.get_now())[0]:
                             retry_entry = True
                         elif trade.get("entry_audit") and trade["state"] == "PENDING" and not trade.get("first_book_recorded"):
@@ -1209,6 +1224,8 @@ class PaperWorker:
                     risk.include(trial, self.get_now())
             if self._qd8 is not None:
                 self._qd8.tick((trade,))
+            if self.push and trade["state"] in ("OPEN", "SKIPPED"):
+                self.push.emit("FILLED" if trade["state"] == "OPEN" else "CANCELLED", trade)
         for trial in holds:
             try:
                 update_hold_trial(trial, desk(trial), quotes.get(trial["contract"]), False)
