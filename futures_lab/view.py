@@ -24,6 +24,23 @@ def render(j):
     from .engine import time_of
     now=datetime.now(timezone.utc)
     st.caption(f"Paper only · {HOURS}")
+    # Optional sanitized development report; disabled unless configured.
+    # Never expose private Practice account data on the public paper dashboard.
+    import os,json
+    report_path=os.environ.get("QD_TOPSTEP_OFFLINE_REPORT")
+    if report_path:
+        try:
+            from pathlib import Path
+            p=Path(report_path)
+            if p.stat().st_size <= 1000000:
+                topstep_report=json.loads(p.read_text(encoding="utf-8"))
+                if topstep_report.get("mode")=="OFFLINE_MOCK" and topstep_report.get("actual_orders")==0:
+                    with st.expander("Topstep local lab — offline validation",expanded=False):
+                        from topstep_lab.telemetry_view import render_summary
+                        render_summary(topstep_report)
+        except Exception:
+            st.caption("Topstep offline report unavailable.")
+
     st.write("Market schedule · "+phase(now))
     left,right=st.columns(2)
     root=left.segmented_control("Paper book",list(SPEC),default="MES",key="futures_lab_root") or "MES"
@@ -119,3 +136,4 @@ def learning(j, history=False):
                     st.write(f"{sym} existing options review · {review[0]['scope']} · {p.get('scan_count',0)} scans · {p.get('outcomes',{})}")
                 else: st.caption(f"{sym}: no saved paper learning review.")
         st.caption("Compare forward fills separately from modeled replay; no automated parameter updates, no claim of predictive AI.")
+
