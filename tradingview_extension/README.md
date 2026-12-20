@@ -101,6 +101,8 @@ This connection supplies book snapshots and Level One quote changes. It reports 
 | Call sold | Hollow red |
 | Unclear side or unmatched tagged complex leg | Dotted gray |
 
+Filled buys use a solid interior at the chosen overall bubble opacity; hollow sells have no fill and a thicker outline. When an opposite fill would cover a marker, a small display-only separation (up to 25 px) is attempted, joined by a dotted leader to its actual price/time; if space is insufficient the marker remains at its anchor. The original quote/print data are unchanged. ES trade bubbles follow the same solid buy, hollow sell, dotted unknown rule. Both layers respond to the same opacity slider.
+
 Hover or tap for trade time in Eastern, underlying price, contract, size, strike, expiry and available quotes. Click to pin the card. Arrows inspect overlapping prints. Escape or Close dismisses it.
 
 Possible spreads match provider-tagged legs by exact timestamp, contract count and option root within the loaded sample. A possible call debit or put credit is green, and a possible put debit or call credit is red. Filled indicates inferred debit, hollow inferred credit. All inferred packages have dashed borders. Hover shows each leg, gross traded premium and the inferred net amount. Package linkage and opening/closing intent remain unverified.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quant Desk for TradingView",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "TradingView levels, options bubbles, per-tab ticker controls and recorded Schwab DOM liquidity bands.",
   "permissions": [
     "storage",

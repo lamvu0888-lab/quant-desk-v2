@@ -1,0 +1,25 @@
+name: TradingView Extension checks
+on:
+  pull_request:
+    paths: ['tradingview_extension/**', 'tests/tradingview_bubble_chromium.py', '.github/workflows/tradingview-extension.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: for t in tradingview_extension/test*.mjs; do node "$t" || exit; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium --no-shell
+      - run: python tests/tradingview_bubble_chromium.py

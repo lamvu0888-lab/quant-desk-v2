@@ -289,9 +289,10 @@
       // Slightly lighter outlines stay readable on the dark panel.
       const color=style.dotted?"#aab6c0":style.color==="#00864f"?"#48d79a":"#ff8190";
       icon.style.borderColor=color;if(style.fill)icon.style.background=color;if(style.dotted)icon.style.borderStyle="dotted";
-      entry.append(icon,document.createTextNode(style.dotted?"Unclear side":type[0].toUpperCase()+type.slice(1)+" "+side));box.append(entry);
+      entry.append(icon,document.createTextNode(style.dotted?"Unclear side":type[0].toUpperCase()+type.slice(1)+" "+side+" ("+(style.fill?"solid":"hollow")+")"));box.append(entry);
     }
-    return box;
+    const note=el("div","Dashed = possible spread (solid debit, hollow credit). Overlap leaders mark the original price/time.","meta");
+    box.append(note);return box;
   }
   const researchInfo=el("div","","meta");
   researchInfo.style.whiteSpace="pre-line";
@@ -502,6 +503,7 @@
         tip.append(el("div","Tradytics · "+(item.side==="mid"||item.side==="unknown"?"trade direction unclear":"inferred trade side"),"sub"));
         if(QDeskSpreads.tagged(item))tip.append(el("div","Tagged complex leg. Package direction is unclear.","sub"));
       }
+      if(selected.offset)tip.append(el("div","Marker offset for overlap; leader points to original time/price.","sub"));
       if(pinned){
         const nav=el("div","","nav");
         if(matches.length>1){
