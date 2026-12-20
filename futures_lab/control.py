@@ -2,7 +2,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from math import ceil
 from .engine import SPEC, STRATEGIES, summarize, time_of
@@ -60,6 +60,126 @@ def latency(s):
                                    for k,p in (("Median ms",.5),("P95 ms",.95),("P99 ms",.99),("Worst ms",1))}}
 
 
+
+def _display_time(value):
+    try:
+        return eastern(value)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "—"
+
+
+def _side(row):
+    return {1: "LONG", -1: "SHORT"}.get(row.get("side"), "—")
+
+
+def open_position_rows(s, marks, now):
+    """One row per recorded strategy position. No stale quote is displayed as current."""
+    rows = []
+    for strategy, p in s["positions"].items():
+        net = marks.get(strategy)
+        quote = s.get("quote") or {}
+        mark_price = quote.get("bid" if p.get("side") == 1 else "ask") if net is not None else None
+        try:
+            minutes = max(0, int((now - time_of(p["filled_at"])).total_seconds() // 60))
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            minutes = None
+        rows.append({
+            "Strategy": strategy, "Contract": p.get("contract"), "Side": _side(p),
+            "Qty": p.get("qty"), "Entry": p.get("fill"), "Current (exit side)": mark_price,
+            "Stop": p.get("stop"), "Target": p.get("target"),
+            "Unrealized P/L ($)": net / 100 if net is not None else None,
+            "Opened (ET)": _display_time(p.get("filled_at")), "Held (min)": minutes,
+            "Score": p.get("score"), "Fill source": p.get("fill_source"),
+            "Status": "Open · marked" if net is not None else "Open · mark unavailable",
+        })
+    return rows
+
+
+def pending_order_rows(s, now):
+    """Pending signals are not orders or fills; show their recorded levels only."""
+    rows = []
+    for strategy, sig in s["pending"].items():
+        deadline = None
+        try:
+            deadline = time_of(sig["seen_at"]) + timedelta(seconds=65)
+            if s.get("closed"):
+                deadline = min(deadline, time_of(s["closed"]) - timedelta(minutes=5))
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pass
+        rows.append({
+            "Strategy": strategy, "Contract": s.get("contract"), "Side": _side(sig),
+            "Planned qty": 1, "Reference entry": sig.get("entry"), "Stop": sig.get("stop"),
+            "Target": sig.get("target"), "Score": sig.get("score"),
+            "Signal (ET)": _display_time(sig.get("seen_at")),
+            "Expires (ET)": _display_time(deadline),
+            "Status": "Expired · awaiting reconciliation" if deadline and now >= deadline else "Pending · unfilled",
+            "Setup": sig.get("reason"),
+        })
+    return rows
+
+
+def trade_history_rows(s):
+    """Closed paper outcomes only; retain saved net P/L and actual fill timestamps."""
+    trades = []
+    for strategy, records in s["trades"].items():
+        for t in records:
+            try:
+                order_key = time_of(t["exit_at"]).timestamp()
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                order_key = float("-inf")
+            row = {
+                "Strategy": strategy, "Contract": t.get("contract"), "Side": _side(t),
+                "Qty": t.get("qty"), "Entry": t.get("fill"), "Exit": t.get("exit"),
+                "Stop": t.get("stop"), "Target": t.get("target"), "Net P/L ($)": t.get("pnl"),
+                "Opened (ET)": _display_time(t.get("filled_at")),
+                "Closed (ET)": _display_time(t.get("exit_at")),
+                "Exit reason": t.get("exit_reason"), "Score": t.get("score"),
+            }
+            trades.append((order_key, row))
+    return [row for _, row in sorted(trades, key=lambda item: item[0], reverse=True)]
+
+
+def history_dates(connect, root, limit=30):
+    """Bounded, root-scoped list of recorded paper trade dates."""
+    if root not in SPEC or not 1 <= limit <= 90:
+        raise ValueError("invalid history scope")
+    with closing(connect()) as db:
+        marker = "?" if isinstance(db, sqlite3.Connection) else "%s"
+        sql = (f"SELECT DISTINCT scope FROM qd25_observation WHERE symbol={marker} "
+               f"AND kind={marker} ORDER BY scope DESC LIMIT {marker}")
+        return [row[0] for row in db.execute(sql, (root, KIND, limit))]
+
+
+def _render_positions(st, connect, root, day, s, marks, now):
+    st.subheader("Open positions")
+    rows = open_position_rows(s, marks, now)
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch")
+    elif "unresolved" in s.get("status", ""):
+        st.warning("Prior positions require reconciliation; no current open position is assumed.")
+    else:
+        st.caption("No open paper positions.")
+    st.subheader("Pending orders")
+    rows = pending_order_rows(s, now)
+    if rows:
+        st.dataframe(rows, hide_index=True, width="stretch")
+    else:
+        st.caption("No pending paper signals.")
+    st.subheader("Trade history")
+    try:
+        days = history_dates(connect, root)
+        chosen = st.selectbox("Trade date", days or [day], key=f"futures_history_{root}")
+        record = latest(connect, root, chosen) if chosen != day else (day, None, s)
+        history = trade_history_rows(record[2]) if record else []
+    except Exception:
+        st.warning("Trade history unavailable. No fills inferred.")
+        return
+    if history:
+        st.dataframe(history, hide_index=True, width="stretch")
+    else:
+        st.caption("No closed paper trades for this date.")
+
+
 def public_book(connect, root):
     import streamlit as st
     st.subheader(root+" Paper Lab")
@@ -85,7 +205,8 @@ def public_book(connect, root):
     except Exception:
         prior=None
         st.warning("Prior history unavailable or unresolved. All-time P/L withheld.")
-    result=performance(root,s,datetime.now(timezone.utc),prior)
+    now=datetime.now(timezone.utc)
+    result=performance(root,s,now,prior)
     st.html(cards(result,cumulative=True))
     st.caption(f"{root} · All-time realized plus open P/L across independent strategies. "
                "Trades can overlap. Open P/L uses the recorded bid for longs and ask for shorts, net of estimated fees.")
@@ -105,6 +226,7 @@ def public_book(connect, root):
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
         st.info("No qualifying signals recorded.")
+    _render_positions(st, connect, root, day, s, result.marks, now)
     st.caption("Selected session · Independent strategy results")
     rows=report(s,result.marks)
     active=[r for r in rows if r["Signals"] or r["Closed"] or r["Strategy"] in result.marks]
@@ -125,6 +247,7 @@ def execution(j):
         ("Local Executor","Options mock gateway · pairing required"),
         ("DXtrade XT","Read-only observer · local connection unverified"),
         ("Tradovate browser","Read-only diagnostics in Executor 2.0 · sign-in unverified"),
+        ("TopstepX / ProjectX","Local Practice observer · credentials and position stream unverified · no orders"),
         ("Tradovate API","Access unverified · disabled"),
         ("Rithmic","Test entitlement unverified · disabled"),
         ("WealthCharts / Quantower / TradeSea","Research only")]],hide_index=True,width="stretch")
