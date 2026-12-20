@@ -589,7 +589,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
     def view():
         from paper_engine import KLI, INDEPENDENT_BOOKS
         from paper_pnl import panels
-        from paper_positions import open_positions
+        from paper_positions import new_fills, open_positions, open_rows, trade_heading
 
         show_profiles = not is_demo and (selected_symbol is None or selected_symbol in DEFAULT_MONITORED)
         if is_demo:
@@ -608,7 +608,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
         if selected_symbol is None:
             status = st.empty()
+            heading_panel = st.empty()
             positions_panel = st.empty()
+            seen_fills = set()
+            watch_start = now
             cards = st.empty()
             notice = st.empty()
             overview, compare, details, research = st.tabs(["Overview", "Strategies", "Trades", "Research"])
@@ -677,6 +680,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             # are outside this fragment, so a polling tick never recreates them.
             nonlocal first
             warnings = []
+            initial = first
             if not first and not is_demo:
                 try:
                     snapshot[:] = live_data()
@@ -713,6 +717,10 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     notice.warning(data["notice"])
                 else:
                     notice.empty()
+                active, _ = open_rows(rows, multi)
+                fresh = new_fills(active, seen_fills, None if initial else watch_start) if interval else []
+                with heading_panel.container():
+                    trade_heading(len(active), fresh, bool(interval))
                 positions_panel.html(open_positions(rows, stamp, multi))
             if warnings:
                 status.warning(" ".join(warnings))
