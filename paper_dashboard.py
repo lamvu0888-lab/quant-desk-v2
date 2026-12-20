@@ -259,9 +259,13 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
         if not once and journal.dsn and config("QD_FUTURES_LAB", "1").strip().lower() in ("1","true","yes"):
             if config("QD_FUTURES_FAST_EXECUTION", "1").strip().lower() in ("1","true","yes"):
                 from futures_lab.fast_execution import FastPaperExecution
-                futures_fast = FastPaperExecution(journal,webull,schwab,clock,assert_lock,stopping)
+                fast_exits = config("QD_FUTURES_FAST_EXITS", "1").strip().lower() in ("1","true","yes")
+                parity = config("QD_FUTURES_PARITY", "1").strip().lower() in ("1","true","yes")
+                futures_fast = FastPaperExecution(journal,webull,schwab,clock,assert_lock,stopping,
+                                                  fast_exits=fast_exits,parity=parity,
+                                                  advisor=client if config("QD_FUTURES_PARITY_AI", "1").strip().lower() in ("1","true","yes") else None)
                 futures_fast.start()
-                print("Futures Lab MES/MNQ: 250ms paper pending checks; bounded quote fetch; 15s scans.",flush=True)
+                print(f"Futures Lab MES/MNQ: 250ms paper pending checks; fast exits={fast_exits}; parity research={parity}; bounded quote fetch; 15s scans.",flush=True)
             else:
                 from futures_lab.worker import cycle as futures_cycle
                 futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="futures-paper-lab")

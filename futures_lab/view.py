@@ -88,6 +88,10 @@ def render(j):
                for n,ts in s["trades"].items() for t in ts]
         if fills: st.dataframe(fills,hide_index=True)
         st.dataframe([{"Study":k,"Blocked until":v} for k,v in BLOCKED.items()],hide_index=True)
+    from .parity_view import panel
+    from .parity_ai import RESULT
+    ai=j.records(root,RESULT,scope=day,limit=1)
+    panel(st,s,advisor=ai[0]["payload"] if ai else None)
     if s.get("replay"):
         with st.expander("Historical replay · modeled fills"):
             r=s["replay"]
