@@ -234,6 +234,16 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
                 if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
             advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
         assert_lock();save(j,root,day,received,s)
+        # Optional research-only side channel. Default off, no broker or command path.
+        # Enqueue only after the independent paper snapshot is committed.
+        if __import__("os").environ.get("QD_FUTURES_RESEARCH_EXPORT") == "1":
+            try:
+                from topstep_lab.research_cloud import observe
+                observe(root,s.get("decisions",[]))
+            except Exception:
+                # Research telemetry must never interrupt paper or options work.
+                pass
     if stream and stopping is not None and hasattr(stream,"start_lab"):
         assert_lock()
         stream.start_lab(date,opened,closed,lambda: not stopping.is_set())
+
