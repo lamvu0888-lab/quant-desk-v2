@@ -629,6 +629,8 @@ def next_exit(p,candles):
 
 
 class Worker:
+    push = None
+
     def __init__(self,journal,client,get,option_quotes=None,now_fn=None,*,entry_option_quotes=None,
                  exit_option_quotes=None):
         self.journal,self.client,self.get=journal,client,get
@@ -736,10 +738,15 @@ class Worker:
                             p["state"] = "CLOSED"
                 changed.append(p)
         if changed:
+            exits = []
             with self.journal.connection() as db:
                 sql = self.journal.sql("UPDATE qd_swing_paper SET state=?,payload=? WHERE id=? AND state='OPEN'")
                 for p in changed:
-                    db.execute(sql,(p["state"],json.dumps(p,allow_nan=False,separators=(",",":")),p["id"]))
+                    updated = db.execute(sql,(p["state"],json.dumps(p,allow_nan=False,separators=(",",":")),p["id"]))
+                    if self.push and updated.rowcount == 1 and "option_exit" in p:
+                        exits.append(p)
+            for p in exits:
+                self.push.emit("SWING_EXIT", p)
         return risk
 
     def poll(self):
@@ -944,6 +951,8 @@ class Worker:
                     instrument="option",paper_only=True)
         record["risk_mark"] = _mark(record,q,today)
         if self.book.put(ident,record):
+            if self.push:
+                self.push.emit("SWING_FILLED", record)
             active.append(record)
             return "filled",record
         return "duplicate",None
@@ -968,6 +977,7 @@ class Worker:
                 p.update(share_exit=sim_price(exit_bar[1],False),share_closed=exit_bar[0].isoformat(),
                          share_return_pct=round((sim_price(exit_bar[1],False)/p["share_entry"]-1)*100,3))
             code=p.get("option_code")
+            had_exit = "option_exit" in p
             if (code and "option_exit" not in p and (self.exit_option_quotes or self.option_quotes)
                     and (options_only or "share_exit" in p)):
                 if self.exit_option_quotes:
@@ -983,4 +993,6 @@ class Worker:
             if (options_only and "option_exit" in p) or (not options_only and "share_exit" in p
                     and (not p.get("option_code") or "option_exit" in p)):
                 p["state"]="CLOSED"
-            self.book.put(p["id"],p,"OPEN")
+            saved = self.book.put(p["id"],p,"OPEN")
+            if self.push and saved and not had_exit and "option_exit" in p:
+                self.push.emit("SWING_EXIT", p)
