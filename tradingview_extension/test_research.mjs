@@ -85,7 +85,8 @@ assert.equal(calls[0].url,"http://127.0.0.1:8767/v1/snapshot?symbol=SPX");
 assert.equal(calls[0].headers.Authorization,"Bearer local-test");
 assert(!/local-test|fixture/.test(JSON.stringify(shared)));
 assert.equal(again.data.levels.length,3);
-assert.match(shared.data.levels[0].label,/\+\$2M/);
+// ICU versions can retain or omit trailing zeroes in compact currency.
+assert.match(shared.data.levels[0].label,/\+\$2(?:\.0{1,2})?M$/);
 assert.equal(shared.data.orders[0].spot,7101);
 assert.equal(shared.data.orders[0].mid,15);
 assert.equal(shared.data.orders[1].spot,null);
