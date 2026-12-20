@@ -607,6 +607,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
         if selected_symbol is None:
             status = st.empty()
+            positions_panel = st.empty()
             cards = st.empty()
             notice = st.empty()
             overview, compare, details, research = st.tabs(["Overview", "Strategies", "Trades", "Research"])
@@ -614,8 +615,6 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 st.subheader("Daily P/L")
                 days_panel = st.empty()
                 scope_slot = st.empty()
-                st.subheader("Active intraday trades")
-                positions_panel = st.empty()
             with compare:
                 st.subheader("Automatic selection")
                 if not is_demo:
@@ -713,10 +712,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     notice.warning(data["notice"])
                 else:
                     notice.empty()
-                if data["positions"]:
-                    positions_panel.html(data["positions"])
-                else:
-                    positions_panel.caption("No open or pending intraday positions.")
+                positions_panel.html(data["positions"])
             if warnings:
                 status.warning(" ".join(warnings))
             else:
