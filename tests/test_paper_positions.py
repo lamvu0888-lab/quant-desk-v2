@@ -20,7 +20,9 @@ def position(**change):
 
 def test_all_books_newest_first_even_when_comparison_filters_them_out():
     earlier = position(track=ATM_BOOKS[0], opened=NOW-timedelta(minutes=2), entry_ask=2.35)
-    html = panels([earlier, position()], NOW, ticker="SPY")["positions"]
+    rows = [earlier, position()]
+    panels(rows, NOW, ticker="SPY")
+    html = open_positions(rows, NOW)
     assert html.count('role="listitem"') == 2
     assert html.index("$3.99") < html.index("$2.35")
     assert html.count("$645.00") == 1
