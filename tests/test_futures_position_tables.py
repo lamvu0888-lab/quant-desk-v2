@@ -8,7 +8,7 @@ import pytest
 
 from futures_lab.control import (
     history_dates, latest, open_position_rows, pending_order_rows, trade_history_rows,
-    _render_positions,
+    _render_positions, _render_history,
 )
 from futures_lab.engine import STRATEGIES
 from futures_lab.worker import blank, KIND
@@ -81,13 +81,14 @@ def test_history_is_root_scoped_and_sections_render(tmp_path):
 import sqlite3
 from datetime import datetime
 import streamlit as st
-from futures_lab.control import latest, _render_positions
+from futures_lab.control import latest, _render_positions, _render_history, public_book
 from futures_lab.performance import performance
 connect=lambda: sqlite3.connect({str(path)!r})
 root=st.radio("Market",["MES","MNQ"])
 day,at,s=latest(connect,root)
 now=datetime.fromisoformat({NOW.isoformat()!r})
-_render_positions(st,connect,root,day,s,performance(root,s,now).marks,now)
+_render_positions(st,s,performance(root,s,now).marks,now)
+_render_history(st,connect,root,day,s)
 """
     app=AppTest.from_string(app_code).run()
     for root in ("MES","MNQ"):
@@ -97,3 +98,28 @@ _render_positions(st,connect,root,day,s,performance(root,s,now).marks,now)
         assert len(app.dataframe)==3
         assert app.dataframe[0].value.iloc[0]["Contract"]==f"/{root}H27"
         assert len(app.selectbox[0].options)==(2 if root=="MES" else 1)
+
+    # Run the actual public MES/MNQ view; assert top-to-bottom UI order
+    # (not just the presence of separate tables).
+    full_code = f"""
+import sqlite3
+import streamlit as st
+from futures_lab.control import public_book
+connect=lambda: sqlite3.connect({str(path)!r})
+root=st.radio("Market",["MES","MNQ"])
+public_book(connect,root)
+"""
+    full=AppTest.from_string(full_code).run()
+    for root in ("MES","MNQ"):
+        full.radio[0].set_value(root).run()
+        assert not full.exception
+        layout=[(e.type, getattr(e,"value",None) if e.type=="subheader" else
+                 getattr(e,"label",None) if e.type=="metric" else None) for e in full]
+        cards=layout.index(("html",None))
+        positions=layout.index(("subheader","Open positions"))
+        pending=layout.index(("subheader","Pending orders"))
+        bars=layout.index(("metric","Closed bars"))
+        history=layout.index(("subheader","Trade history"))
+        assert cards < positions < pending < bars < history
+        assert full.dataframe[0].value.iloc[0]["Contract"]==f"/{root}H27"
+        assert full.dataframe[1].value.iloc[0]["Contract"]==f"/{root}H27"
