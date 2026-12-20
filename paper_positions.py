@@ -12,26 +12,17 @@ from terminal_data import numeric, time_or_none
 
 _STYLE = """
 <style>
-.qdo {container-type:inline-size;color:#edf3ff;font-variant-numeric:tabular-nums}
-.qdo .head,.qdo .title {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.qdo .head {justify-content:space-between;margin:0 0 10px;font-size:20px;font-weight:650}
-.qdo .stamp,.qdo .minor,.qdo .key {color:#b6c8dc;font-size:13px;font-weight:400}
-.qdo .count,.qdo .pill {display:inline-block;border-radius:6px;padding:2px 7px;font-weight:650;font-size:12px;letter-spacing:.04em}
-.qdo .count,.qdo .call {background:#143e3a;color:#87efce}
-.qdo .put {background:#482936;color:#ffb2c5}
-.qdo .unknown {background:#473923;color:#ffda83}
-.qdo .row {background:#121f31;border:1px solid #33465d;border-radius:12px;margin:0 0 9px;padding:14px 17px;
- display:grid;grid-template-columns:1.12fr 1fr 1.12fr 1.33fr;gap:16px;align-items:start;line-height:1.5;overflow-wrap:anywhere}
-.qdo .title {font-size:19px;font-weight:700;line-height:1.35}
-.qdo .row .minor {margin-top:4px}
-.qdo .data {font-size:15px;font-weight:600}
-.qdo .price {font-size:18px;font-weight:650}
-.qdo .pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.qdo .mint {color:#7de2bb}.qdo .red {color:#ffabab}.qdo .amber {color:#ffda83}
-.qdo .other {font-size:14px;color:#c8d7e9;padding:7px 0;overflow-wrap:anywhere}
-@container (max-width:980px){.qdo .row{grid-template-columns:1fr 1fr;gap:12px 18px}}
-@container (max-width:520px){.qdo .row{grid-template-columns:1fr;gap:9px;padding:13px}
-.qdo .pair{border-top:1px solid #2d4056;padding-top:8px}.qdo .title{font-size:18px}}
+.qdo {overflow-x:auto;border:1px solid #2b4055;border-radius:7px;color:#edf3ff}
+.qdo table {width:100%;margin:0;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.qdo table :is(td,th) {white-space:nowrap;font-size:13px;line-height:19px;text-align:left;
+ padding:5px 9px;border:0;border-bottom:1px solid #2b4055;background:#101d2e}
+.qdo table thead th {color:#b6c8dc;background:#17263a;font-weight:500;font-size:12px}
+.qdo tr:last-child :is(td,th) {border-bottom:0}
+.qdo tr:hover :is(td,th) {background:#192b40}
+.qdo tr th:first-child {position:sticky;left:0;z-index:1}
+.qdo .mint,.qdo .call {color:#7de2bb}.qdo .red,.qdo .put {color:#ffabab}
+.qdo .other,.qdo .unknown {color:#ffda83}.qdo .other {font-size:13px;padding:4px 9px}
+.qdo .minor {font-size:12px;color:#b6c8dc}
 </style>
 """
 
@@ -64,33 +55,29 @@ def _contract(row, swing):
                 pass
             else:
                 right = "CALL" if side == "C" else "PUT"
-                return (f'<div class="title" title="{_text(code)}">{_text(root)} {_price(parsed)} '
-                        f'<span class="pill {right.lower()}">{right}</span></div>'
-                        f'<div class="data">Expires {expiration:%b %d, %Y}</div>')
-    return (f'<div class="title">{_text(row.get("symbol"))} <span class="pill unknown">Check contract</span></div>'
-            f'<div class="data">{_text(code)}</div>')
-
-
-def _cell(label, value, tone=""):
-    return f'<div><div class="key">{label}</div><div class="price {tone}">{value}</div></div>'
+                return (f'<th scope="row" title="{_text(code)}">{_text(root)} {_price(parsed)} '
+                        f'<span class="{right.lower()}">{right}</span></th>'
+                        f'<td>{expiration:%b %d, %Y}</td>')
+    return (f'<th scope="row" class="unknown">{_text(row.get("symbol"))} · Check contract</th>'
+            f'<td>{_text(code)}</td>')
 
 
 def _opened(t, swing):
     return time_or_none(t.get("option_opened" if swing else "opened"))
 
 
-def _card(t, swing, now):
+def _row(t, swing, now):
     plan = t.get("plan") or {}
     track = t.get("track") or BASELINE
     book = f"{t.get('mode')} · {t.get('variant')}" if swing else ("ABC paper" if track == SHADOW else track)
     setup = (t.get("setup") if swing else plan.get("setup")) or book
-    detail = book if book != setup else ("Options" if swing else "Intraday")
+    detail = book if book != setup else ""
     if plan.get("auto_pick") is True:
-        detail += " · Auto pick"
+        detail = " · ".join(filter(None, (detail, "Auto pick")))
     opened = _opened(t, swing)
     when = opened.astimezone(ET).strftime("%b %d · %H:%M:%S ET") if opened else "Time unavailable"
     fill = t.get("option_entry" if swing else "entry_ask")
-    size = "1 contract" if swing else f'{_text(t.get("remaining"))} of {_text(t.get("qty"))} open'
+    size = "1" if swing else f'{_text(t.get("remaining"))}/{_text(t.get("qty"))}'
     if swing:
         mark = t.get("risk_mark") or {}
         at = time_or_none(mark.get("at"))
@@ -106,34 +93,41 @@ def _card(t, swing, now):
         stop = t.get("current_stop", plan.get("stop"))
     pl = "—" if pnl is None else f'{"+" if pnl>0 else "−" if pnl<0 else ""}{_price(round(abs(pnl), 2))}'
     tone = "mint" if pnl and pnl > 0 else "red" if pnl and pnl < 0 else ""
-    first = "TP1 reached" if t.get("tp1_seen") else "TP1"
-    targets = _cell(f'{_text(t.get("symbol"))} {first}', _price(tp1), "mint")
+    targets = _price(tp1) + (" ✓" if t.get("tp1_seen") else "")
     if tp2 is not None:
-        targets += _cell("TP2", _price(tp2), "mint")
-    extra = f'Underlying stop {_price(stop)}'
+        targets += " / " + _price(tp2)
     ranked = (plan.get("contract_recommendation") or {}).get("selected") or {}
     if (not swing and t.get("contract") and ranked.get("contract") == t["contract"]
             and numeric(ranked.get("target_premium")) is not None):
-        extra += f'<br>Est. option at TP1 {_price(ranked["target_premium"])}'
+        targets += f' <span class="minor">· Est. option at TP1 {_price(ranked["target_premium"])}</span>'
+    strategy = _text(setup)
+    if detail:
+        strategy += f' <span class="minor">· {_text(detail)}</span>'
     if t.get("exit_qty"):
-        detail += " · Exit pending"
-    return (
-        '<div class="row" role="listitem">'
-        f'<div>{_contract(t, swing)}<div class="minor">{when}</div></div>'
-        f'<div><div class="key">Strategy</div><div class="data">{_text(setup)}</div>'
-        f'<div class="minor">{_text(detail)}</div></div>'
-        f'<div><div class="pair">{_cell("Option fill", _price(fill))}{_cell("Open P/L", pl, tone)}</div>'
-        f'<div class="minor">{size}{" · Awaiting bid" if pnl is None else ""}</div></div>'
-        f'<div><div class="pair">{targets}</div><div class="minor">{extra}</div></div></div>'
-    )
+        size += " · Exit pending"
+    if pnl is None:
+        pl = '<span class="minor">Awaiting bid</span>'
+    return (f'<tr>{_contract(t, swing)}<td><b>{_price(fill)}</b></td>'
+            f'<td class="mint">{targets}</td><td>{strategy}</td><td>{size}</td>'
+            f'<td class="{tone}">{pl}</td><td>{_price(stop)}</td><td>{when}</td></tr>')
 
 
-def open_positions(trades, now, swing=None):
+def open_rows(trades, swing=None):
     rows = [(t, False) for t in trades if t["state"] == "OPEN"]
     options = [t for t in swing or () if t.get("instrument") == "option" and t.get("option_code") and t.get("option_opened")]
     rows.extend((t, True) for t in options if t.get("state") == "OPEN" and not t.get("option_exit"))
     rows.sort(key=lambda pair: at.timestamp() if (at := _opened(*pair)) else 0, reverse=True)
-    cards = "".join(_card(t, multi, now) for t, multi in rows)
+    return rows, options
+
+
+def open_positions(trades, now, swing=None):
+    rows, options = open_rows(trades, swing)
+    labels = ("Contract", "Expires", "Option fill", "Underlying TP1 / TP2", "Strategy",
+              "Qty left", "Open P/L", "Underlying stop", "Opened (ET)")
+    headers = "".join(f'<th scope="col">{label}</th>' for label in labels)
+    body = "".join(_row(t, multi, now) for t, multi in rows)
+    table = (f'<table><thead><tr>{headers}</tr></thead><tbody>{body}</tbody></table>'
+             if body else '<div class="other minor">No open option trades.</div>')
     others = []
     for t in [*trades, *options]:
         if t["state"] not in ("PENDING", "UNRESOLVED"):
@@ -142,8 +136,84 @@ def open_positions(trades, now, swing=None):
         parts = [state, t.get("symbol"), t.get("track") or t.get("mode") or BASELINE,
                  (t.get("plan") or {}).get("setup"), t.get("contract") or t.get("option_code")]
         others.append('<div class="other">' + " · ".join(_text(p) for p in parts if p) + '</div>')
-    return (_STYLE + '<section class="qdo" aria-label="Open paper trades">'
-            f'<div class="head"><div>Open trades <span class="count">{len(rows)}</span></div>'
-            '<span class="stamp">All strategies · TP1 and TP2 use underlying prices</span></div>'
-            + (f'<div role="list">{cards}</div>' if cards else '<div class="other">No open option trades.</div>')
-            + "".join(others) + '</section>')
+    return (_STYLE + '<section class="qdo" tabindex="0" aria-label="Open paper trades">'
+            + table + "".join(others) + '</section>')
+
+
+def new_fills(rows, seen, since):
+    """Ignore the initial snapshot and old positions restored after a data gap."""
+    fresh = []
+    for t, multi in rows:
+        at = _opened(t, multi)
+        code = t.get("option_code" if multi else "contract")
+        fill = numeric(t.get("option_entry" if multi else "entry_ask"))
+        if not at or not code or not fill or fill <= 0:
+            continue
+        identity = (multi, t.get("id"), code, at, t.get("track"), t.get("mode"), t.get("variant"))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if since is not None and at >= since:
+            fresh.append(f"{code} @ {_price(fill)}")
+    return fresh
+
+
+def trade_heading(count, fresh, live):
+    import streamlit as st
+
+    if not live:
+        st.markdown(f"**Open trades · {count}**")
+        return
+    if fresh:
+        st.toast("New paper fill · " + " · ".join(fresh), icon="🔔")
+    heading = st.components.v2.component(
+        "paper_fill_heading",
+        html='<div><strong></strong><button type="button" aria-pressed="false">Sound off</button></div>',
+        css="""div{display:flex;gap:14px;align-items:center;font-size:15px}
+        button{border:1px solid #49637b;border-radius:6px;padding:3px 9px;background:#142236;
+        color:#d4e3ef;font-size:12px;cursor:pointer}button[aria-pressed=true]{color:#7de2bb}""",
+        js="""
+        export default function({parentElement, data}) {
+          const b = parentElement.querySelector("button");
+          parentElement.querySelector("strong").textContent = "Open trades · " + data.count;
+          const reset = (label) => {
+            if (b.audio) b.audio.close().catch(()=>{});
+            b.audio = null;
+            b.textContent = label;
+            b.setAttribute("aria-pressed","false");
+          };
+          function ring() {
+            const a = b.audio;
+            if (!a) return;
+            if (a.state !== "running") return reset("Enable sound again");
+            const o = a.createOscillator(), g = a.createGain(), t = a.currentTime;
+            o.frequency.value = 740;
+            g.gain.setValueAtTime(0,t);
+            g.gain.linearRampToValueAtTime(.12,t+.015);
+            g.gain.exponentialRampToValueAtTime(.0001,t+.42);
+            o.connect(g).connect(a.destination);
+            o.start(t); o.stop(t+.43);
+          }
+          b.title = "Click to test and toggle the chime for new paper fills in this tab";
+          b.onclick = async () => {
+            if (b.audio) return reset("Sound off");
+            try {
+              const a = b.audio = new AudioContext();
+              await a.resume();
+              if (b.audio !== a) return;
+              b.textContent = "Sound on";
+              b.setAttribute("aria-pressed","true");
+              ring();
+            } catch { reset("Sound unavailable"); }
+          };
+          if (data.event && data.event !== b.last) ring();
+          b.last = data.event;
+        }
+        """,
+    )
+    heading(key="paper_alert_header", data={"count": count, "event": time_key(fresh)})
+
+
+def time_key(fresh):
+    from time import monotonic_ns
+    return str(monotonic_ns()) if fresh else ""
