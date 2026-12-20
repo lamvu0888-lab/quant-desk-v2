@@ -175,7 +175,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
             print("QD_PUSH inactive - initialization failed", flush=True)
     tape = None
     futures_stream = None
-    futures_pool = futures_task = None
+    futures_pool = futures_task = futures_fast = None
     next_futures = 0.0
     if (not once and getattr(getattr(schwab,"client",None),"supports_futures_proxy",False) is True
             and config("QD_SCHWAB_FUTURES_STREAM","true").lower() in ("1","true","yes")):
@@ -257,9 +257,15 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
             except Exception as exc:
                 print(f"Swing & LEAPS setup unavailable ({type(exc).__name__}).", flush=True)
         if not once and journal.dsn and config("QD_FUTURES_LAB", "1").strip().lower() in ("1","true","yes"):
-            from futures_lab.worker import cycle as futures_cycle
-            futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="futures-paper-lab")
-            print("Futures Lab MES/MNQ enabled; independent PAPER ONLY books.", flush=True)
+            if config("QD_FUTURES_FAST_EXECUTION", "1").strip().lower() in ("1","true","yes"):
+                from futures_lab.fast_execution import FastPaperExecution
+                futures_fast = FastPaperExecution(journal,webull,schwab,clock,assert_lock,stopping)
+                futures_fast.start()
+                print("Futures Lab MES/MNQ: 250ms paper pending checks; bounded quote fetch; 15s scans.",flush=True)
+            else:
+                from futures_lab.worker import cycle as futures_cycle
+                futures_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="futures-paper-lab")
+                print("Futures Lab MES/MNQ enabled; independent PAPER ONLY books.", flush=True)
         while not stopping.is_set():
             assert_lock()
             if futures_pool and (futures_task is None or futures_task.done()) and time.monotonic() >= next_futures:
@@ -372,6 +378,8 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
                 return
             _wait_for_poll(stopping, entry_ready, retry_entry, next_warm)
     finally:
+        if futures_fast:
+            futures_fast.close()
         if futures_pool:
             futures_pool.shutdown(wait=True, cancel_futures=True)
         if tape:

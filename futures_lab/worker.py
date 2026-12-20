@@ -1,5 +1,6 @@
 """Elected paper-worker side task. Verified Globex candles and Schwab quote paper fills."""
 from datetime import datetime, timedelta, timezone
+from contextlib import nullcontext
 from .engine import (VERSION,SPEC,TICK,FEE,DAILY,STRATEGIES,normalize_bars,
                      research_signals,replay,entry,pnl,summarize,time_of,num,aligned,same_contract,contract_key)
 import hashlib
@@ -71,6 +72,35 @@ def cancel_pending(root,s,now,reason):
         reject(s,reason)
     s["pending"]={}
 
+def execute_pending(root,s,book,now,opened,closed,*,path="scan-15s"):
+    """Same exact paper-only entry gates; independent of closed-bar evaluation."""
+    if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False:
+        raise ValueError("paper-only invariant")
+    if not opened<=now<closed:
+        cancel_pending(root,s,now,"session closed")
+        return
+    if book and (not opened<=time_of(book["at"])<=now or now-time_of(book["at"])>timedelta(seconds=5)
+                 or s.get("contract") and not same_contract(root,s["contract"],book["contract"])):
+        book=None
+    for name,sig in list(s["pending"].items()):
+        if now-time_of(sig["seen_at"])>timedelta(seconds=65) or now>=closed-timedelta(minutes=5):
+            record_decision(root,s,name,sig,now,"rejected","expired signal")
+            reject(s,"expired signal");del s["pending"][name];continue
+        if not book or time_of(book["at"])<=time_of(sig["seen_at"]): continue
+        px=book["ask"] if sig["side"]==1 else book["bid"]
+        p=entry(root,sig,px)
+        remaining=DAILY+sum(t["pnl"] for t in s["trades"][name])
+        if p and p["risk"]<=remaining and name not in s["positions"]:
+            record_decision(root,s,name,sig,now,"filled","verified paper quote")
+            s["positions"][name]=dict(**p,contract=book["contract"],filled_at=book["at"],fill_source=book["source"],
+                execution_path=path,paper_decided_at=now.isoformat(),
+                signal_to_decision_ms=round((now-time_of(sig["seen_at"])).total_seconds()*1000),
+                execution_quote_observed_at=book.get("observed"))
+        else:
+            record_decision(root,s,name,sig,now,"rejected","risk/price gate")
+            reject(s,"risk/price gate")
+        del s["pending"][name]
+
 def advance(root,s,bars,book,now,opened,closed,cash_open=None):
     """Never recreate missed entries; only a quote after observation may fill a pending signal."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False: raise ValueError("paper-only invariant")
@@ -88,21 +118,7 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None):
         if reason:
             s["trades"][name].append(dict(**p,exit=px,exit_at=book["at"],exit_reason=reason,pnl=pnl(root,p,px)))
             del s["positions"][name]
-    for name,sig in list(s["pending"].items()):
-        if now-time_of(sig["seen_at"])>timedelta(seconds=65) or now>=closed-timedelta(minutes=5):
-            record_decision(root,s,name,sig,now,"rejected","expired signal")
-            reject(s,"expired signal");del s["pending"][name];continue
-        if not book or time_of(book["at"])<=time_of(sig["seen_at"]): continue
-        px=book["ask"] if sig["side"]==1 else book["bid"]
-        p=entry(root,sig,px)
-        remaining=DAILY+sum(t["pnl"] for t in s["trades"][name])
-        if p and p["risk"]<=remaining and name not in s["positions"]:
-            record_decision(root,s,name,sig,now,"filled","verified paper quote")
-            s["positions"][name]=dict(**p,contract=book["contract"],filled_at=book["at"],fill_source=book["source"])
-        else:
-            record_decision(root,s,name,sig,now,"rejected","risk/price gate")
-            reject(s,"risk/price gate")
-        del s["pending"][name]
+    execute_pending(root,s,book,now,opened,closed)
     if not bars or bars[-1]["time"]==s["last_bar"]: return
     s["last_bar"]=bars[-1]["time"]
     if (not timedelta(0)<=now-time_of(bars[-1]["time"])<=timedelta(seconds=85) or now>=closed-timedelta(minutes=6)):
@@ -118,13 +134,14 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None):
             reason="existing position" if name in s["positions"] else "pending signal" if name in s["pending"] else "daily loss"
             record_decision(root,s,name,sig,now,"rejected",reason)
             reject(s,reason)
-def save(j,root,day,now,s):
+def save(j,root,day,now,s,*,verified_receipt=False):
     ident=f"{KIND}:{root}:{day}"
     with j.connection() as db:
         q=s.get("quote")
-        if q and q.get("observed")==now.isoformat():
+        if q and (q.get("observed")==now.isoformat() or verified_receipt and
+                  time_of(q["at"])<=time_of(q["observed"])<=now and now-time_of(q["at"])<=timedelta(seconds=5)):
             key=f'futures_book_v1:{root}:{q["contract"]}:{q["at"]}'
-            if j._insert(db,key,root,"futures_book_v1",day,now,q):
+            if j._insert(db,key,root,"futures_book_v1",day,time_of(q["observed"]),q):
                 s["quote_count"]=s.get("quote_count",0)+1
         db.execute(j.sql("INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload) VALUES(?,?,?,?,?,?) "
                          "ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,payload=excluded.payload"),
@@ -164,7 +181,7 @@ def collect(root,s,feed,streamed,sample,opened,closed,now):
     s.update(bars=bars,contract=code,bar_source=source)
 
 
-def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
+def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinator=None):
     from market_session import rth_bounds
     from .sessions import window
     current=window(now)
@@ -218,22 +235,44 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None):
             detail=str(exc) if str(exc) in ("Schwab book unavailable","stale bars","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
             s["status"]="data blocked: "+detail
             ready=False
-        if not trading:
-            if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
-                s["replay"]=replay(root,s["bars"],opened,closed,cash_open)
-                s["replay"]["bars"]=len(s["bars"])
-            cancel_pending(root,s,received,"session closed")
-            s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
-        else:
-            if not ready: cancel_pending(root,s,received,"feed blocked")
-            # Recheck quote age after reads and normalization. Never submit or infer an exit.
-            at=datetime.now(timezone.utc)
-            book=quote(root,raw,at,s["contract"],diagnostics=s) if s["contract"] and sample else None
-            if s["contract"] and not book:
-                s["quote"]=None
-                if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
-            advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
-        assert_lock();save(j,root,day,received,s)
+        # Network reads and bar normalization stay outside the execution lock.
+        # The fast loop changes only pending/positions/ledger/decisions/quote.
+        # Re-read the committed row, merge exclusively scan-owned fields,
+        # then run the legacy fallback/exit/strategy pass atomic with fast fills.
+        with coordinator.guard(root) if coordinator else nullcontext():
+            if coordinator:
+                latest=j.records(root,KIND,scope=day,limit=1)
+                if bool(latest)!=bool(prior):
+                    raise RuntimeError("futures session changed during scan")
+                if latest:
+                    current=latest[0]["payload"]
+                    if current.get("version")!=s.get("version") or current.get("session")!=day:
+                        raise RuntimeError("futures session identity changed during scan")
+                    for field in ("opened","closed","bars","contract","bar_source","status",
+                                  "quote","quote_check","webull_check"):
+                        if field in s: current[field]=s[field]
+                    s=current
+            if not trading:
+                if s["bars"] and (not s.get("replay") or s["replay"].get("bars")!=len(s["bars"])):
+                    s["replay"]=replay(root,s["bars"],opened,closed,cash_open)
+                    s["replay"]["bars"]=len(s["bars"])
+                cancel_pending(root,s,received,"session closed")
+                s["status"]="closed; unresolved simulated positions" if s["positions"] else "closed"
+            else:
+                if not ready: cancel_pending(root,s,received,"feed blocked")
+                # Recheck quote age after reads and normalization. Never submit or infer an exit.
+                at=datetime.now(timezone.utc)
+                book=quote(root,raw,at,s["contract"],diagnostics=s) if s["contract"] and sample else None
+                if s["contract"] and not book:
+                    s["quote"]=None
+                    if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
+                advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
+            if stopping and stopping.is_set(): return
+            assert_lock()
+            # In fast mode persist the actual revalidated receipt/upsert time.
+            saved_at=datetime.now(timezone.utc) if coordinator else received
+            save(j,root,day,saved_at,s,verified_receipt=bool(coordinator and s.get("quote")))
+            if coordinator: coordinator.observe(root,day,s)
     if stream and stopping is not None and hasattr(stream,"start_lab"):
         assert_lock()
         stream.start_lab(date,opened,closed,lambda: not stopping.is_set())
