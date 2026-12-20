@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as profile, sync_playwright() as pw:
               const snapshot={symbol:"SPY",orders:[item("cb","call","bought"),item("ps","put","sold"),item("pb","put","bought"),item("cs","call","sold")]};
               const depth={symbol:"ES1!",prints:[{side:"buy",t:t+10,price:6001,size:5},{side:"sell",t:t+11,price:6001,size:5}]};
               chart.draw(map,axis,snapshot,"off",depth,1,true,65,55,null);
-              const groups=[...document.querySelector("#qd-live-overlay").querySelectorAll("[data-qd-bubbles]")];
+              const groups=[...[...document.querySelectorAll("#qd-live-overlay")].at(-1).querySelectorAll("[data-qd-bubbles]")];
               const rows=groups.flatMap(g=>[...g.querySelectorAll("[data-qd-bubble-id]")]).map(n=>({
                    side:n.dataset.qdBubbleSide, fill:getComputedStyle(n).fill, fillOpacity:getComputedStyle(n).fillOpacity, stroke:getComputedStyle(n).stroke}));
               const leaders=groups[0].querySelectorAll("[data-qd-bubble-leader]").length, hit=chart.byIds(["ps"])[0];
