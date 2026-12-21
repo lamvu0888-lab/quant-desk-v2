@@ -250,6 +250,9 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
             detail=str(exc) if str(exc) in ("Schwab book unavailable","stale bars","bar history revised or truncated","rollover: no mixed histories","contract mismatch","no completed bars","unverified feed","invalid futures bar","contract identity") else type(exc).__name__
             s["status"]="data blocked: "+detail
             ready=False
+        from paper_stream_guard import REASONS
+        reason = getattr(stream, "reason", None)
+        s["stream_reason"] = reason if isinstance(reason, str) and reason in REASONS else None
         # Read only previously committed options context outside the execution lock.
         external={}
         parity_enabled=bool(coordinator and getattr(coordinator,"parity",False))
@@ -282,7 +285,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                     if current.get("version")!=s.get("version") or current.get("session")!=day:
                         raise RuntimeError("futures session identity changed during scan")
                     for field in ("opened","closed","bars","contract","bar_source","status",
-                                  "quote","quote_check","webull_check"):
+                                  "quote","quote_check","webull_check","stream_reason"):
                         if field in s:
                             if field=="quote" and s[field] and current.get(field) and time_of(current[field]["at"])>time_of(s[field]["at"]):
                                 continue

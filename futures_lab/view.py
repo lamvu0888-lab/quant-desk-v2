@@ -19,7 +19,7 @@ def render(j):
     import streamlit as st
     from datetime import datetime, timezone
     from .sessions import HOURS, phase
-    from .control import eastern, report
+    from .control import eastern, report, feed_caption
     from .evidence import movement
     from .engine import time_of
     now=datetime.now(timezone.utc)
@@ -56,7 +56,10 @@ def render(j):
     b.metric("Pending",len(s["pending"]))
     c.metric("Bars",len(s["bars"]))
     d.metric("Closed",sum(map(len,s["trades"].values())))
-    if s.get("continuous_minutes",22)<22:
+    st.caption(feed_caption(s))
+    if s.get("status","").startswith("data blocked: "):
+        st.warning("Candle feed blocked. Waiting for verified completed bars.")
+    elif s.get("continuous_minutes",22)<22:
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif s.get("anchor_complete") is False:
         st.caption("Partial history · Session-dependent strategies paused.")

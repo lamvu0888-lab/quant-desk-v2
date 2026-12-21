@@ -180,7 +180,7 @@ def _run_active_worker(journal, ledger, assert_lock, once, stopping):
     if (not once and getattr(getattr(schwab,"client",None),"supports_futures_proxy",False) is True
             and config("QD_SCHWAB_FUTURES_STREAM","true").lower() in ("1","true","yes")):
         from schwab_stream import FuturesStream
-        futures_stream = FuturesStream(schwab.client.tokens)
+        futures_stream = FuturesStream(schwab.client.tokens, journal=journal)
         schwab.paper_stream = futures_stream
 
     def process_advice():

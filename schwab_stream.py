@@ -9,6 +9,9 @@ from urllib.parse import urlsplit
 
 import requests
 
+from paper_stream_guard import (CONFLICT, UNKNOWN, UNAVAILABLE, RENEW, TTL,
+                                GuardError, Lease, disconnect)
+
 from market_session import rth_bounds
 from schwab_futures import MAX_GAP, MINUTE, MULTIPLIER, SampledFutures
 from schwab_profile import BARS, LIVE, MIN_BARS, ProfileSampler, Window
@@ -231,7 +234,9 @@ def send(ws,info,rid,service,command,parameters):
 
 class FuturesStream:
     """One socket per elected paper worker. Never run from a Streamlit tab."""
-    def __init__(self,tokens):
+    def __init__(self,tokens, *, journal=None):
+        self.lease = Lease(journal)
+        self.reason = "inactive"
         self.start_lock = Lock()
         self.lab_codes = {}
         self.lab_cache = {}
@@ -304,31 +309,75 @@ class FuturesStream:
 
     def _run(self,session,allowed,lab_bounds=None):
         from websockets.sync.client import connect
-        reason = "Schwab stream paused"
+        reason = "stream_closed"
+        started = None
+        claimed = False
+        checked = time.monotonic()
+
+        def persist_pause(issue):
+            # Save a confirmed pause before a slow or interrupted socket close.
+            nonlocal claimed
+            self.lease.change("release", session, issue)
+            claimed = False
+
+        def permitted():
+            nonlocal checked
+            if not allowed():
+                return False
+            now = time.monotonic()
+            if now-checked >= TTL-5:
+                raise GuardError(UNAVAILABLE)
+            if now-checked >= RENEW:
+                self.lease.change("renew", session)
+                checked = now
+                if time.monotonic()-checked >= TTL-5:
+                    raise GuardError(UNAVAILABLE)
+            return True
+
         try:
             if not allowed():
                 return
+            self.lease.change("claim", session)
+            claimed = True
+            self.reason = "connecting"
+            if not permitted():
+                return
             info,token = preferences(self.tokens)
-            if not allowed():
+            if not permitted():
                 return
             with connect(info["streamerSocketUrl"],open_timeout=8,close_timeout=2,max_size=2**20) as ws:
-                if allowed():
-                    self._listen(ws,info,token,session,allowed,lab_bounds)
-        except StreamIssue as exc:
+                started = time.monotonic()
+                if permitted():
+                    self._listen(ws,info,token,session,permitted,lab_bounds,persist_pause)
+        except GuardError as exc:
             reason = str(exc)
-        except Exception as exc:
-            # Never log response content, headers, IDs, URLs or token errors.
-            reason = "Schwab stream unavailable · "+type(exc).__name__
+        except StreamIssue as exc:
+            reason = {"Schwab futures stream timed out": "stream_timeout",
+                      "Schwab stream declined ADMIN": "login_declined",
+                      "Schwab stream declined LEVELONE_FUTURES": "stream_declined",
+                      "Schwab stream declined CHART_FUTURES": "chart_declined",
+                      UNKNOWN: UNKNOWN}.get(str(exc), "stream_unavailable")
+        except Exception:
+            reason = UNKNOWN if started is not None else "stream_unavailable"
         finally:
+            if self.conflict_session == session:
+                reason = CONFLICT
+            if claimed:
+                try:
+                    self.lease.change("release", session, reason)
+                except GuardError:
+                    reason = UNAVAILABLE
             with self.lock:
                 self.book = None
-                self.status = reason
+                self.reason = reason
+                self.status = "Schwab stream: "+reason
+            age = int(time.monotonic()-started) if started is not None else 0
+            print(f"paper_stream reason={reason} age_s={age} worker={self.lease.worker}",flush=True)
             if allowed():
                 self.failures += 1
                 self.retry_after = time.monotonic()+min(900,30*2**min(self.failures,5))
-                print(reason,flush=True)
 
-    def _listen(self,ws,info,token,session,allowed,lab_bounds=None):
+    def _listen(self,ws,info,token,session,allowed,lab_bounds=None,persist_pause=None):
         send(ws,info,1,"ADMIN","LOGIN",dict(Authorization=token,SchwabClientChannel=info["schwabClientChannel"],
                                              SchwabClientFunctionId=info["schwabClientFunctionId"]))
         pending = {"1":"ADMIN"}
@@ -358,11 +407,15 @@ class FuturesStream:
             if not allowed():
                 return
             received = clock()
-            for item in frame.get("notify",[]) + frame.get("response",[]):
-                # No raw server text leaves this process.
-                if re.search(r"duplicate (?:connection|login|session)|already logged in|other (?:connection|session)|too many (?:connections|sessions)",str(item),re.I):
-                    self.conflict_session = session
-                    raise StreamIssue("Schwab session conflict · stream paused for today")
+            issue = disconnect(frame)
+            if issue == CONFLICT:
+                self.conflict_session = session
+            if issue and persist_pause:
+                persist_pause(issue)
+            if issue == CONFLICT:
+                raise StreamIssue("Schwab session conflict")
+            if issue:
+                raise StreamIssue(issue)
             for reply in frame.get("response",[]):
                 rid = str(reply.get("requestid"))
                 service = pending.pop(rid,None)
@@ -370,11 +423,14 @@ class FuturesStream:
                     raise StreamIssue("Unexpected Schwab stream response")
                 if reply.get("content",{}).get("code") != 0:
                     if service == CHART and not lab_bounds:
+                        self.reason = "chart_declined"
                         continue  # Level One can still supply a separately labeled estimate.
                     raise StreamIssue("Schwab stream declined "+service)
                 if rid in additions:
                     accepted.update(additions.pop(rid))
                 enabled.add(service)
+                if service == CHART:
+                    self.reason = "receiving"
                 if service=="ADMIN" and lab_bounds:
                     with self.lock:
                         requested.update(self.lab_codes.values())

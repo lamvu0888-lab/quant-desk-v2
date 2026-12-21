@@ -11,6 +11,30 @@ from .worker import KIND
 ET = ZoneInfo("America/New_York")
 
 
+def feed_caption(s):
+    from paper_stream_guard import REASONS
+    bars = s.get("bars") or []
+    last = eastern(bars[-1]["time"]) if bars else "none"
+    source = s.get("bar_source")
+    source = source if source in ("Schwab", "Webull") else "unverified"
+    detail = s.get("stream_reason")
+    parts = [source, "Last completed candle " + last]
+    if source != "Webull" and isinstance(detail, str) and detail in REASONS:
+        parts.append(detail.replace("_", " "))
+    status = s.get("status", "")
+    if status.startswith("data blocked: "):
+        reason = status.removeprefix("data blocked: ")
+        safe = {"stale bars", "no completed bars", "contract mismatch", "unverified feed",
+                "bar history revised or truncated", "rollover: no mixed histories",
+                "invalid futures bar", "contract identity", "Schwab book unavailable"}
+        parts.append(status if reason in safe else "data blocked")
+    if s.get("anchor_complete") is False:
+        parts.append("incomplete anchor")
+    if not s.get("quote"):
+        parts.append("quote unavailable")
+    return " · ".join(parts)
+
+
 def eastern(t):
     return time_of(t).astimezone(ET).strftime("%b %d · %H:%M:%S ET") if t else "—"
 
@@ -219,6 +243,7 @@ def public_book(connect, root):
         paper_panel(connect,root)
         return
     day, at, s = record
+    st.caption(feed_caption(s))
     st.caption(f"Trade date {day} · Updated {eastern(at)} · Historical snapshot")
     if market!="Closed" and (datetime.now(timezone.utc)-time_of(at)).total_seconds()>90:
         st.warning("No recent session update. Check market hours and the worker before relying on this snapshot.")
@@ -246,6 +271,8 @@ def public_book(connect, root):
         st.warning("No verified bars in this session.")
     elif not s.get("quote"):
         st.info("No executable quote recorded in the latest snapshot.")
+    elif s.get("status","").startswith("data blocked: "):
+        st.warning("Candle feed blocked. Waiting for verified completed bars.")
     elif s.get("continuous_minutes",22)<22 and market!="Closed":
         st.caption(f'Warming up · {s["continuous_minutes"]}/22 consecutive minutes')
     elif not any(s["evaluations"].values()):
