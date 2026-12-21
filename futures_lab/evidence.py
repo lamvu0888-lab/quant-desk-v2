@@ -51,6 +51,17 @@ def missed(s):
     return result
 
 
+def review_dates(j, symbol, kind):
+    """Preserve the latest 30-row history window without decoding its payloads."""
+    if not j:
+        return []
+    with j.connection() as db:
+        rows = db.execute(j.sql(
+            "SELECT scope FROM qd25_observation WHERE symbol = ? AND kind = ? "
+            "ORDER BY origin DESC, id DESC LIMIT ?"), (symbol, kind, 30)).fetchall()
+    return sorted({row[0] for row in rows}, reverse=True)
+
+
 def review(j):
     import streamlit as st
     topics=["Daily Learning","Strategy Intelligence","Missed Opportunities","Research Lab",
@@ -58,15 +69,16 @@ def review(j):
     topic=st.selectbox("Review evidence",topics,key="learning_evidence")
     symbol=st.radio("Learning market",["SPX","SPY","QQQ",*SPEC],horizontal=True,key="study_root")
     kind=KIND if symbol in SPEC else "paper_learning_review"
-    records=j.records(symbol,kind,limit=30) if j else []
-    if not records:
+    dates=review_dates(j,symbol,kind)
+    if not dates:
         st.info(f"{symbol} · No saved sessions for this workspace mode.")
         return
-    by_day={}
-    for r in records:
-        by_day.setdefault(r["scope"],r["payload"])
-    day=st.selectbox("Review session (ET)",sorted(by_day,reverse=True),key="review_session_"+symbol)
-    s=by_day[day]
+    day=st.selectbox("Review session (ET)",dates,key="review_session_"+symbol)
+    records=j.records(symbol,kind,scope=day,limit=1)
+    if not records:
+        st.info(f"{symbol} · Saved evidence for {day} is no longer available.")
+        return
+    s=records[0]["payload"]
     st.caption("Recorded evidence only · No parameter updates or execution permissions")
     if symbol not in SPEC:
         if topic in ("Daily Learning","Market Replay"):
