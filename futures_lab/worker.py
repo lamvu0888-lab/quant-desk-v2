@@ -120,7 +120,7 @@ def execute_exits(root,s,book,now,opened,closed,*,path="scan-15s"):
                 exit_quote_to_decision_ms=round((now-time_of(book["at"])).total_seconds()*1000)))
             del s["positions"][name]
 
-def advance(root,s,bars,book,now,opened,closed,cash_open=None):
+def advance(root,s,bars,book,now,opened,closed,cash_open=None,*,verification=None):
     """Never recreate missed entries; only a quote after observation may fill a pending signal."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False: raise ValueError("paper-only invariant")
     if not opened<=now<closed:
@@ -135,7 +135,22 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None):
     s["last_bar"]=bars[-1]["time"]
     if (not timedelta(0)<=now-time_of(bars[-1]["time"])<=timedelta(seconds=85) or now>=closed-timedelta(minutes=6)):
         reject(s,"stale/incomplete closed bars or cutoff");return
-    signals, count, complete = research_signals(bars,opened,cash_open)
+    if verification is None:
+        signals, count, complete = research_signals(bars,opened,cash_open)
+    else:
+        # Capture the one real evaluation, before downstream eligibility rules.
+        from time import perf_counter_ns
+        from . import asof_r4
+        from pathlib import Path
+        started = datetime.now(timezone.utc)
+        start_ns = perf_counter_ns()
+        signals, count, complete = research_signals(bars,opened,cash_open)
+        elapsed_ms = (perf_counter_ns()-start_ns)/1e6
+        try:
+            verification.append(asof_r4.build(root,s,bars,signals,count,complete,opened,closed,cash_open,
+                now,started,elapsed_ms,hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),quote_verified=bool(book)))
+        except Exception:
+            asof_r4.warning()
     s.update(continuous_minutes=count,anchor_complete=complete)
     for name,sig in signals.items():
         s["evaluations"][name]+=1
@@ -147,6 +162,12 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None):
             record_decision(root,s,name,sig,now,"rejected",reason)
             reject(s,reason)
 def save(j,root,day,now,s,*,verified_receipt=False):
+    from . import alert_outbox_r5
+    token=alert_outbox_r5.prepare_safe(j,root,day,now,s,__file__) if alert_outbox_r5.os.environ.get(alert_outbox_r5.FLAG)=="1" else None
+    _save_incumbent(j,root,day,now,s,verified_receipt=verified_receipt)
+    if token is not None: alert_outbox_r5.committed(token)
+
+def _save_incumbent(j,root,day,now,s,*,verified_receipt=False):
     ident=f"{KIND}:{root}:{day}"
     with j.connection() as db:
         q=s.get("quote")
@@ -195,6 +216,8 @@ def collect(root,s,feed,streamed,sample,opened,closed,now):
 
 def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinator=None):
     from market_session import rth_bounds
+    from . import asof_r4
+    capture_asof = asof_r4.enabled()
     from .sessions import window
     current=window(now)
     if not current: return
@@ -275,6 +298,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
         # The fast loop changes only pending/positions/ledger/decisions/quote.
         # Re-read the committed row, merge exclusively scan-owned fields,
         # then run the legacy fallback/exit/strategy pass atomic with fast fills.
+        verification = [] if capture_asof else None
         with coordinator.guard(root) if coordinator else nullcontext():
             if coordinator:
                 latest=j.records(root,KIND,scope=day,limit=1)
@@ -305,7 +329,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                 if s["contract"] and not book:
                     s["quote"]=None
                     if ready: s["status"]=s["bar_source"]+" · verified bars; quote unavailable, fills blocked"
-                advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open)
+                advance(root,s,s["bars"] if ready else [],book,at,opened,closed,cash_open,verification=verification)
             # Research state is separate from the incumbent ledger and failure
             # cannot prevent a valid baseline save. Never backfill old signals.
             if parity_enabled or s.get("parity"):
@@ -348,6 +372,14 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
             saved_at=datetime.now(timezone.utc) if coordinator else received
             save(j,root,day,saved_at,s,verified_receipt=bool(coordinator and s.get("quote")))
             if coordinator: coordinator.observe(root,day,s)
+        # Persist only after incumbent paper save succeeds. A separate insert
+        # cannot roll back or mutate the primary ledger; archive failures are
+        # explicitly missing evidence and must not trigger re-evaluation.
+        if verification:
+            try:
+                asof_r4.persist(j,verification[0])
+            except Exception:
+                asof_r4.warning()
     if stream and stopping is not None and hasattr(stream,"start_lab"):
         assert_lock()
         stream.start_lab(date,opened,closed,lambda: not stopping.is_set())
