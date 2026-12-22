@@ -21,11 +21,16 @@ class Lab:
         self.stage="startup"
 
     def __call__(self,env,start):
-        path=env.get("PATH_INFO")
+        path=env.get("PATH_INFO","")
+        if path and not path.startswith("/"):path="/"+path
+        if path.endswith("/") and len(path)>1:path=path.rstrip("/")
+        env=dict(env,PATH_INFO=path)
         if env.get("REQUEST_METHOD")=="GET" and path in ("/healthz","/status"):
             body={"mode":"SYNTHETIC","boot":self.nonce} if path=="/healthz" else self.report
             return response(start,"200 OK",E.canonical(body))
         service=self.service
+        if self.stage not in ("startup","complete") and path!="/":
+            print("R5_ROUTE",self.stage,"attached",service is not None,"known",path in (P.PATH,C.PATH,C.SEAL_PATH),"path_size",len(path),"pid",os.getpid(),flush=True)
         if service is None or path not in (P.PATH,C.PATH,C.SEAL_PATH):
             return response(start,"404 Not Found",b"{}")
         if env.get("wsgi.url_scheme")!="https" and env.get("HTTP_X_FORWARDED_PROTO")!="https":
@@ -50,12 +55,16 @@ class Lab:
         clock=[at(2)]
         service=V.EvidenceService(store,pub,sc,"SYNTHETIC",signer,worker,write,read,clock=lambda:clock[0])
         self.service=service
+        print("R5_SESSION_ATTACHED",os.getpid(),flush=True)
         try:
             self.stage="role_checks"
             for path,token,obj in [(P.PATH,read,{}),(C.PATH,write,None),(C.PATH,None,None)]:
-                E.require(exchange(path,token,obj)[0]==403,"ACCESS")
+                code=exchange(path,token,obj)[0]
+                print("R5_ROLE_RESULT",code,flush=True)
+                E.require(code==403,"ACCESS")
             def send(path,token,obj=None):
                 status,body=exchange(path,token,obj)
+                if status!=200:print("R5_TRANSPORT_STATUS",status,flush=True)
                 E.require(status==200,"TRANSPORT")
                 return body
             self.stage="producer"
@@ -145,6 +154,7 @@ class Lab:
             self.report=dict(self.exercise(volume,exchange),transport="self HTTPS",mounted=True)
         except Exception as exc:
             self.report=dict(mode="SYNTHETIC",result="FAIL",stage=self.stage,error_type=type(exc).__name__)
+        self.stage="complete"
         print("R5_REHEARSAL",json.dumps(self.report,sort_keys=True),flush=True)
 
 def offline():
@@ -164,7 +174,9 @@ def offline():
         result=lab.exercise(Path(d),call)
         E.require(call(P.PATH,None,{})[0]==404,"CLOSED")
         print("OFFLINE",result)
-app=Lab()
+_lab=Lab()
+def app(environ,start_response):
+    return _lab(environ,start_response)
 if __name__=="__main__":offline()
 elif os.environ.get("RENDER")=="true":
-    threading.Thread(target=app.boot,daemon=True).start()
+    threading.Thread(target=_lab.boot,daemon=True).start()
