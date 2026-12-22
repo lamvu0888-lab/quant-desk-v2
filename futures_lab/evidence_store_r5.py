@@ -401,17 +401,26 @@ def record_save(save,j,root,day,t,s,*,verified_receipt,ticket,worker_file):
         if manager is not None and not manager.done.is_set():manager.fail()
         return save(j,root,day,t,s,verified_receipt=verified_receipt)
     manager,before=ticket
-    try:low=stamp()
-    except Exception:
-        manager.fail()
-        return save(j,root,day,t,s,verified_receipt=verified_receipt)
+    samples=[]
+    def probe(db):
+        # Only the incumbent Journal's explicit transactions qualify. Never
+        # let instrumentation failure roll back a paper write.
+        try:
+            if isinstance(db, sqlite3.Connection):
+                if not db.in_transaction:return
+            else:
+                if db.autocommit or db.info.transaction_status.name!="INTRANS":return
+            samples.append(stamp())
+        except Exception:
+            return
     try:
-        result=save(j,root,day,t,s,verified_receipt=verified_receipt)
+        result=save(j,root,day,t,s,verified_receipt=verified_receipt,commit_probe=probe)
     except BaseException:
         manager.fail()
         raise
     try:
         high=stamp()
+        low,=samples  # fail closed on missing or ambiguous observation
         manager.submit(root,day,before,s,low,high)
     except Exception:manager.fail()
     return result
