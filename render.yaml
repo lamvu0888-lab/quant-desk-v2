@@ -1,31 +1,16 @@
 services:
-  - type: worker
-    name: quant-desk-discord-worker
+  - type: web
+    name: qd-r5-synthetic
     runtime: python
-    plan: starter
-    buildCommand: pip install -r requirements.txt
-    startCommand: python discord_monitor.py --interval 30
-    buildFilter:
-      ignoredPaths:
-        - monitor_data/**
-    envVars:
-      - key: TRADYTICS_API_KEY
-        sync: false
-      - key: DISCORD_WEBHOOK_URL
-        sync: false
-      - key: WEBULL_APP_KEY
-        sync: false
-      - key: WEBULL_APP_SECRET
-        sync: false
-      - key: WEBULL_ENDPOINT
-        sync: false
-      - key: MONITOR_GITHUB_REPO
-        sync: false
-      - key: MONITOR_GITHUB_TOKEN
-        sync: false
-      - key: MONITOR_GITHUB_BRANCH
-        value: main
-      - key: TRADYTICS_AUTH_MODE
-        value: query
-      - key: MONITOR_PRICE_SOURCE
-        value: Auto
+    plan: 0.5c-512mb
+    region: oregon
+    branch: review/r5-synthetic-only
+    autoDeployTrigger: "off"
+    numInstances: 1
+    buildCommand: pip install -r requirements.txt && python -B hosted.py
+    startCommand: gunicorn --workers 1 --threads 4 --bind 0.0.0.0:$PORT hosted:app
+    healthCheckPath: /healthz
+    disk:
+      name: synthetic-evidence
+      mountPath: /var/data
+      sizeGB: 2
