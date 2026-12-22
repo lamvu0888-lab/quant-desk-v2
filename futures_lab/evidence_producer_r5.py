@@ -17,6 +17,47 @@ PATH="/r5/evidence-producer/v1"
 MAX_WIRE=2*1024*1024
 
 
+def _health_framing(r):
+    headers = r.headers
+    if headers.defects or any(headers.get_all(k) for k in ("Trailer", "Content-Encoding", "Upgrade")):
+        return False
+    if any("close" in v.lower() for v in headers.get_all("Connection", [])):
+        return False
+    lengths = headers.get_all("Content-Length", [])
+    encodings = headers.get_all("Transfer-Encoding", [])
+    if r.chunked:
+        return (r.version == 11 and r.length is None and not lengths
+                and len(encodings) == 1 and encodings[0].lower() == "chunked")
+    return not encodings and len(lengths) == 1 and (r.length != 10 or lengths == ["10"])
+
+
+def _read_health_chunks(r):
+    # HTTPResponse.read accepts trailers and some incomplete terminators.
+    # Parse only this ten-byte probe. At most 10 data chunks and 142 wire bytes.
+    fp = r.fp
+    expected = b"process up"
+    offset = 0
+    for _ in range(11):
+        line = fp.readline(10)
+        if not re.fullmatch(rb"[0-9a-fA-F]{1,8}\r\n", line):
+            return "CHUNK_SIZE"
+        size = int(line[:-2], 16)
+        if not size:
+            if offset != len(expected) or fp.read(2) != b"\r\n":
+                return "CHUNK_END"
+            # Release the response file only after consuming the final empty line.
+            r.close()
+            return None if r.isclosed() else "INCOMPLETE"
+        if size > len(expected) - offset:
+            return "CHUNK_LIMIT"
+        if fp.read(size) != expected[offset:offset + size]:
+            return "CHUNK_DATA"
+        if fp.read(2) != b"\r\n":
+            return "CHUNK_CRLF"
+        offset += size
+    return "CHUNK_LIMIT"
+
+
 def https_exchange(origin,allowed_host,token):
     u=urlsplit(origin)
     E.require(u.scheme=="https" and u.hostname==allowed_host and u.port in (None,443) and
@@ -98,8 +139,13 @@ def https_exchange(origin,allowed_host,token):
                     reason = "STATUS"
                 elif r.will_close:
                     reason = "CLOSE" if r.length is not None else "CLOSE_UNSIZED"
+                elif not _health_framing(r):
+                    reason = "FRAMING"
+                elif r.chunked:
+                    stage = "READ"
+                    reason = _read_health_chunks(r)
                 elif r.length != 10:
-                    reason = "CHUNKED" if getattr(r, "chunked", False) else "LENGTH"
+                    reason = "LENGTH"
                 else:
                     stage = "READ"
                     body = r.read(11)

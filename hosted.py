@@ -22,7 +22,7 @@ import os,sys,io,secrets,uuid,tempfile,shutil,json,time,threading,hmac,resource
 import http.client,types
 from futures_lab import evidence_producer_r5 as P
 now=time.monotonic
-marker=Path('/var/data/r554-one-shot-v1')
+marker=Path('/var/data/r555-one-shot-v1')
 limit=0
 expected=None
 lock=threading.Lock()
@@ -289,7 +289,7 @@ def run(folder,base,pause):
     cpu=time.process_time()
     limit=t+60
     try:
-        for mode in ('control','warm'):
+        for mode in ('control','warm','fault'):
             E.require(owns() and now()<limit,'TIME')
             log=arm(folder/mode,mode,base,pause)
             log.update(cpu_seconds=round(time.process_time()-cpu,4),elapsed=round(now()-t,3),rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -311,7 +311,7 @@ def safe():
 def wait_for_start():
     try:
         if not owns() or not safe():return
-        signal=Path('/tmp')/('r554-start-'+secrets.token_hex(12))
+        signal=Path('/tmp')/('r555-start-'+secrets.token_hex(12))
         print('R553_WAITING',os.getpid(),signal.name,flush=True)
         while owns() and now()<deadline:
             if signal.is_file() and not signal.is_symlink():
