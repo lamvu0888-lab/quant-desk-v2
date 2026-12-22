@@ -434,3 +434,26 @@ def test_full_source_receiver_latency_replay(capture,tmp_path):
     bad=copy.deepcopy(bounds);bad["body"]["roots"]["MES"][0]["event_id"]="0"*64
     with pytest.raises(ValueError):L.compare(src,win,diag,bad,producer,c.key.public_key(),producer_closure_verified=True)
     sv.close()
+
+@pytest.mark.parametrize("failure",["timeout","numeric","poison","ok"])
+def test_remote_final_receipt(failure,capsys):
+    from futures_lab import evidence_producer_r5 as P
+    sc=scope()
+    owner=str(uuid.uuid4())
+    poison=threading.Event()
+    def send(frame):
+        if frame["op"]=="start":return {"owner":owner}
+        if frame["op"]=="record":return {"ready":True,"high":0}
+        assert frame["op"]=="seal"
+        if failure=="timeout":raise TimeoutError()
+        if failure=="poison":poison.set()
+        return {"sealed":1 if failure=="numeric" else True}
+    w=P.RemoteWriter(send,sc,"a"*64)
+    state=blank("MES")
+    def record():return w.record("MES",DAY,state,state,state,*interval(END+timedelta(seconds=1)),poison=poison)
+    if failure=="ok":assert record()
+    else:
+        with pytest.raises((ValueError,TimeoutError)):record()
+    output=capsys.readouterr().out
+    assert owner not in output
+    assert output==("R52_WORKER_ACK "+sc["run_id"]+" "+E.digest(["R52_ACK_V1",sc,owner,{"MES":0,"MNQ":0}])+"\n" if failure=="ok" else "")

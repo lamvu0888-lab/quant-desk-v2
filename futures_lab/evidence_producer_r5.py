@@ -64,7 +64,12 @@ class RemoteWriter:
         if answer["ready"]:
             E.require(poison is None or not poison.is_set(),"POISONED")
             # Acknowledged every record first. Never retry an ambiguous append or finalization.
-            E.require(self.send("seal")=={"sealed":True},"PRODUCER_SEAL_ACK")
+            ack=self.send("seal")
+            E.require(type(ack) is dict and set(ack)=={"sealed"} and ack["sealed"] is True,"PRODUCER_SEAL_ACK")
+            E.require(poison is None or not poison.is_set(),"POISONED")
+            # Independent worker log only after successful response. No bearer, owner or alert text.
+            receipt=E.digest(["R52_ACK_V1",self.sc,self.owner,self.seq])
+            print("R52_WORKER_ACK",self.sc["run_id"],receipt,flush=True)
             return True
         return False
 
