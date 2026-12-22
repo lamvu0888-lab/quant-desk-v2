@@ -167,7 +167,7 @@ def save(j,root,day,now,s,*,verified_receipt=False,evidence_ticket=None):
     return evidence.record_save(_save_incumbent,j,root,day,now,s,verified_receipt=verified_receipt,
                                 ticket=evidence_ticket,worker_file=__file__)
 
-def _save_incumbent(j,root,day,now,s,*,verified_receipt=False):
+def _save_incumbent(j,root,day,now,s,*,verified_receipt=False,commit_probe=None):
     ident=f"{KIND}:{root}:{day}"
     with j.connection() as db:
         q=s.get("quote")
@@ -179,6 +179,9 @@ def _save_incumbent(j,root,day,now,s,*,verified_receipt=False):
         db.execute(j.sql("INSERT INTO qd25_observation(id,symbol,kind,scope,origin,payload) VALUES(?,?,?,?,?,?) "
                          "ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,payload=excluded.payload"),
                    (ident,root,KIND,day,now.isoformat(timespec="microseconds"),json.dumps(s,allow_nan=False,separators=(",",":"))))
+        # The journal commits on context exit. No evidence I/O inside the transaction.
+        if commit_probe is not None:
+            commit_probe(db)
 
 def collect(root,s,feed,streamed,sample,opened,closed,now):
     """Append only. Retain exact prior observations across rolling Webull requests/restarts."""
