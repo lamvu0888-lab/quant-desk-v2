@@ -13,6 +13,7 @@ import time
 from .engine import SPEC, time_of
 from .sessions import window
 from .worker import KIND, cycle, execute_pending, execute_exits, quote, save
+from . import evidence_store_r5 as evidence, worker as paper_worker
 
 CHECK_SECONDS = .250
 QUOTE_SECONDS = 1.0
@@ -88,6 +89,7 @@ def check_pending(j,coord,root,day,opened,closed,raw,received,clock,assert_lock,
         book=quote(root,raw,received,s["contract"]) if s.get("contract") and raw and received and received<=at else None
         def shape(b):return (set(b["pending"]),set(b["positions"]),b.get("status"),b.get("coverage_partial"))
         before=[shape(b) for b in books]
+        evidence_ticket=evidence.snapshot(s,paper_worker.__file__)
         for b in books:
             # Exits must not depend on a working candle feed; same verified book
             # and same price rules as the original scan path.
@@ -112,7 +114,7 @@ def check_pending(j,coord,root,day,opened,closed,raw,received,clock,assert_lock,
             s["quote"]=book
         if stopping():return False
         assert_lock()
-        save(j,root,day,at,s,verified_receipt=bool(book))
+        save(j,root,day,at,s,verified_receipt=bool(book),evidence_ticket=evidence_ticket)
         coord.observe(root,day,s)
         return True
     finally:

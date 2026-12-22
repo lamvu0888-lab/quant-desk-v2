@@ -6,6 +6,7 @@ from .engine import (VERSION,SPEC,TICK,FEE,DAILY,STRATEGIES,normalize_bars,
 import hashlib
 import json
 import re
+from . import evidence_store_r5 as evidence
 
 KIND="futures_lab_session_v1"
 def quote(root,body,now,contract,*,diagnostics=None):
@@ -161,11 +162,10 @@ def advance(root,s,bars,book,now,opened,closed,cash_open=None,*,verification=Non
             reason="existing position" if name in s["positions"] else "pending signal" if name in s["pending"] else "daily loss"
             record_decision(root,s,name,sig,now,"rejected",reason)
             reject(s,reason)
-def save(j,root,day,now,s,*,verified_receipt=False):
-    from . import alert_outbox_r5
-    token=alert_outbox_r5.prepare_safe(j,root,day,now,s,__file__) if alert_outbox_r5.os.environ.get(alert_outbox_r5.FLAG)=="1" else None
-    _save_incumbent(j,root,day,now,s,verified_receipt=verified_receipt)
-    if token is not None: alert_outbox_r5.committed(token)
+def save(j,root,day,now,s,*,verified_receipt=False,evidence_ticket=None):
+    # The old journal-backed R5 outbox is intentionally not invoked.
+    return evidence.record_save(_save_incumbent,j,root,day,now,s,verified_receipt=verified_receipt,
+                                ticket=evidence_ticket,worker_file=__file__)
 
 def _save_incumbent(j,root,day,now,s,*,verified_receipt=False):
     ident=f"{KIND}:{root}:{day}"
@@ -217,7 +217,9 @@ def collect(root,s,feed,streamed,sample,opened,closed,now):
 def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinator=None):
     from market_session import rth_bounds
     from . import asof_r4
-    capture_asof = asof_r4.enabled()
+    # The legacy R4 verification archive writes to the primary journal.
+    # Keep it off in this dedicated-evidence candidate, even if its old flag is set.
+    capture_asof = False
     from .sessions import window
     current=window(now)
     if not current: return
@@ -236,6 +238,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
     for root in SPEC:
         if stopping and stopping.is_set(): return
         prior=j.records(root,KIND,scope=day,limit=1)
+        evidence_ticket=evidence.snapshot(prior[0]["payload"] if prior else None,__file__)
         s=prior[0]["payload"] if prior else blank(day)
         if not prior:
             previous=j.records(root,KIND,limit=1)
@@ -247,7 +250,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
         s.update(opened=opened.isoformat(),closed=closed.isoformat())
         if s["status"]=="prior session unresolved; entries blocked":
             if not prior:
-                assert_lock();save(j,root,day,received,s)
+                assert_lock();save(j,root,day,received,s,evidence_ticket=evidence_ticket)
             continue
         trading=opened<=received<closed
         s["quote_check"]=("quote unavailable" if not raw else "active symbol missing") if trading else "closed"
@@ -304,6 +307,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                 latest=j.records(root,KIND,scope=day,limit=1)
                 if bool(latest)!=bool(prior):
                     raise RuntimeError("futures session changed during scan")
+                evidence_ticket=evidence.snapshot(latest[0]["payload"] if latest else None,__file__)
                 if latest:
                     current=latest[0]["payload"]
                     if current.get("version")!=s.get("version") or current.get("session")!=day:
@@ -370,7 +374,7 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
             assert_lock()
             # In fast mode persist the actual revalidated receipt/upsert time.
             saved_at=datetime.now(timezone.utc) if coordinator else received
-            save(j,root,day,saved_at,s,verified_receipt=bool(coordinator and s.get("quote")))
+            save(j,root,day,saved_at,s,verified_receipt=bool(coordinator and s.get("quote")),evidence_ticket=evidence_ticket)
             if coordinator: coordinator.observe(root,day,s)
         # Persist only after incumbent paper save succeeds. A separate insert
         # cannot roll back or mutate the primary ledger; archive failures are
