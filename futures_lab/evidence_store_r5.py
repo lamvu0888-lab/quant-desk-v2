@@ -323,7 +323,11 @@ class Capture:
             w=self.factory(self.path,self.sc,E.sha(Path(self.worker_file).read_bytes()))
             while not self.poison.is_set():
                 try:item=self.q.get(timeout=.10)
-                except queue.Empty:continue
+                except queue.Empty:
+                    idle = getattr(w, "idle", None)
+                    if idle is not None and not self.poison.is_set() and self.q.empty():
+                        idle()
+                    continue
                 try:
                     if w.record(*item,poison=self.poison):
                         self.sealed.set()
