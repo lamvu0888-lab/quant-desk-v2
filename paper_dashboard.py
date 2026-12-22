@@ -513,7 +513,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
     if selected_symbol is None and book_page != "Options":
-        from futures_lab.control import public_book
+        from futures_lab.paper_public import public_book
         @st.fragment(run_every=None if paused else 15)
         def futures_report():
             public_book(read_connection, book_page)
