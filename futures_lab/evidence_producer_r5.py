@@ -20,8 +20,29 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kw):raise ValueError("REDIRECT_BLOCKED")
 
 
+def https_exchange(origin,allowed_host,token):
+    u=urlsplit(origin)
+    E.require(u.scheme=="https" and u.hostname==allowed_host and u.port in (None,443) and
+              not u.username and not u.password and u.path in ("","/") and not u.query and not u.fragment and
+              type(token) is str and 32<=len(token)<=256 and not any(x.isspace() for x in token),"PRODUCER_DESTINATION")
+    def exchange(body):
+        raw=E.canonical(body);E.require(len(raw)<=MAX_WIRE,"PRODUCER_BYTES")
+        req=Request(origin.rstrip("/")+PATH,data=raw,method="POST",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"})
+        try:
+            with build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context())).open(req,timeout=2) as r:
+                raw=r.read(4097);E.require(r.status==200 and len(raw)<=4096,"PRODUCER_RESPONSE")
+                return strict_json(raw)
+        except Exception:raise ValueError("EVIDENCE_TRANSPORT_UNAVAILABLE") from None
+    return exchange
+
+
 class RemoteWriter:
     """The remote service sees only hashes + already-rendered *new* committed events."""
+    @staticmethod
+    def factory(origin,host,token):
+        exchange=https_exchange(origin,host,token)
+        return lambda path,sc,sha:RemoteWriter(exchange,sc,sha)
+
     def __init__(self,exchange,sc,sha):
         self.exchange,self.sc,self.sha=exchange,sc,sha
         self.seq={r:0 for r in S.ROOTS}

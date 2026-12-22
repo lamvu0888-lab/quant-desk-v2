@@ -2,15 +2,7 @@
 import hashlib, json, re, uuid
 from datetime import datetime, timedelta, timezone, date
 from decimal import Decimal
-# Synthetic fixture only. No strategy implementation or external data.
-class engine:
-    STRATEGIES=("Synthetic test",)
-class A:
-    ROOTS=("MES","MNQ")
-    ENGINE_HASH=hashlib.sha256(b"synthetic-only").hexdigest()
-    @staticmethod
-    def canonical_contract(root,raw):
-        return "/"+root+"H37" if raw=="/"+root+"H37" else None
+from . import engine, asof_r4 as A
 
 SCHEMA = "QD_FUTURES_R5_ALERT_V1"
 BOOK = "INCUMBENT_PRIMARY_FUTURES"
@@ -41,7 +33,8 @@ def decimal(v):
     x=Decimal(str(v)); require(x.is_finite() and abs(x)<Decimal("1000000000"),"NUMBER")
     return format(x.normalize(),"f") if x else "0"
 def clean_reason(v):
-    return "SYNTHETIC"
+    fixed=REASONS|{"5m direction and 1m EMA pullback/shift","Fast EMAs with local continuation","Session bar-weighted VWAP cross","Range edge reversal toward estimated VWAP","Outside close and held retest","15-minute opening range break","Sweep followed by reversal confirmation","Failed local extreme then shift","Bounded range edge reversal","Ten-minute structural break"}
+    return v if v in fixed else "OTHER"
 
 def projection(s):
     """Only actual primary ledger, never nested hosted/parity research state."""
@@ -120,7 +113,7 @@ def event(root,state,fact,run_id,sequence,committed,source_commit,worker_sha,arc
            committed_utc=iso(committed),valid_until_utc=iso(timestamp(at)+timedelta(seconds=65)) if typ=="PENDING" else None,
            asof_archive_id=archive_ref,alert_eligible=typ!="REJECTED")
     # One canonical rendering; both routes receive these very bytes. UTC avoids Windows tzdata dependency.
-    parts=[f"SYNTHETIC TEST ONLY | {root} | {typ} (paper)",
+    parts=[f"Quant Desk Online | {root} | {typ} (paper)",
            f"{contract} | {name} | {e['side']}",
            f"Entry: {e['entry']} | Stop: {e['stop']} | Target: {e['target']} | Score: {e['score']}",
            f"Source: {e['source_decision_utc']} | Reason: {e['reason']}"]

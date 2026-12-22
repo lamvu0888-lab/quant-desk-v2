@@ -58,7 +58,7 @@ def out_header(kind,sc,mode,clock):
     return dict(schema=SCHEMA,kind=kind,mode=mode,scope=sc,safety=dict(SAFETY),clock=clock_series(clock),streams=[])
 class Journal:
     def __init__(self,path,sc,mode,kind):
-        req(mode=="SYNTHETIC","MODE")
+        req(mode in ("SYNTHETIC","AUTHORIZED_SANITIZED_PAPER"),"MODE")
         self.path=Path(path);self.sc=scope(sc["run_id"],sc["session"],sc["start_utc"],sc["end_utc"]);self.mode=mode
         self.kind=kind
         # Require a dedicated new file or an exact previously created capture journal.

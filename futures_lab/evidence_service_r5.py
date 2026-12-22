@@ -50,7 +50,7 @@ class SeparateSource(C.Source):
 class EvidenceService:
     def __init__(self,evidence_path,publication_path,scope,mode,signer,worker_sha,
                  write_token,read_token,*,clock=C.utc,authorized_read_only=False):
-        E.require(mode=="SYNTHETIC","AUTHORIZATION")
+        E.require(mode=="SYNTHETIC" or (mode=="AUTHORIZED_SANITIZED_PAPER" and authorized_read_only is True),"AUTHORIZATION")
         E.require(type(read_token) is str and 32<=len(read_token)<=256 and not any(x.isspace() for x in read_token)
                   and write_token!=read_token,"SEPARATE_ROLES")
         self.source=SeparateSource(evidence_path,publication_path,scope,mode,signer,clock)

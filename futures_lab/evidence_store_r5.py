@@ -1,4 +1,10 @@
-"""Isolated synthetic evidence storage."""
+"""Prospective paper evidence only; dedicated SQLite, never the paper Journal.
+
+The paper thread submits detached snapshots to a bounded nonblocking queue.
+The evidence writer is the sole owner of a pre-provisioned run, refuses restart,
+and seals only after both roots have continuous pre/in/post-window observations.
+Loss of any observation fails closed. No historical reconstruction or order path.
+"""
 from __future__ import annotations
 import copy
 import json
@@ -15,7 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from . import alert_r5 as E
 
-
+FLAG = "QD_FUTURES_R5_EVIDENCE_CAPTURE"
 ROOTS = ("MES", "MNQ")
 MAX_GAP_S = 45
 PRE_LEAD_S = 90
@@ -265,6 +271,150 @@ def _verify_terminal(d,sc):
                   and 0<=(a-E.timestamp(rows[0][3])).total_seconds()<=PRE_LEAD_S
                   and (ledger,seq,prev)==(cp[1],cp[2],cp[3])
                   and d.execute("SELECT COUNT(*) FROM events WHERE root=?",(root,)).fetchone()[0]==seq,"TERMINAL_CHAIN")
+
+
+class Capture:
+    """Producer API. No database calls or blocking queue puts on the paper thread."""
+    def __init__(self,path,sc,worker_file,*,queue_limit=MAX_QUEUE,writer_factory=Writer):
+        self.path,self.sc,self.worker_file=path,sc,worker_file
+        self.q=queue.Queue(maxsize=queue_limit)
+        self.poison=threading.Event()
+        self.done=threading.Event()
+        self.sealed=threading.Event()
+        self.factory=writer_factory
+        self.thread=threading.Thread(target=self._run,name="r5-paper-evidence",daemon=True)
+        self.thread.start()
+
+    def fail(self):
+        if not self.poison.is_set():
+            self.poison.set()
+            try:log.warning("T5_R5_DEDICATED_EVIDENCE_INCOMPLETE")
+            except Exception:pass
+
+    @staticmethod
+    def _snapshot(s):
+        p=E.projection(s)
+        if p is not None:
+            E.require(len(p["decisions"])+sum(map(len,p["trades"].values()))+len(p["pending"])+len(p["positions"])<=MAX_PROJECTION_ENTRIES,"PROJECTION_LIMIT")
+        return copy.deepcopy(p)
+
+    def snapshot(self,before):
+        if self.poison.is_set() or self.done.is_set():return None
+        try:
+            return self,self._snapshot(before)
+        except Exception:
+            self.fail()
+            return None
+
+    def submit(self,root,day,before,after,low,high):
+        if self.poison.is_set() or self.done.is_set():return
+        try:
+            if E.timestamp(high[0]) < E.timestamp(self.sc["start_utc"])-timedelta(seconds=PRE_LEAD_S):return
+            # Copy only ledger projection / render fields. No primary DB handle crosses this boundary.
+            p=self._snapshot(after)
+            state={k:after.get(k) for k in ("session","version","contract","bar_source")}
+            self.q.put_nowait((root,day,before,p,state,low,high))
+        except Exception:
+            self.fail()
+
+    def _run(self):
+        w=None
+        try:
+            w=self.factory(self.path,self.sc,E.sha(Path(self.worker_file).read_bytes()))
+            while not self.poison.is_set():
+                try:item=self.q.get(timeout=.10)
+                except queue.Empty:continue
+                try:
+                    if w.record(*item,poison=self.poison):
+                        self.sealed.set()
+                        return
+                finally:self.q.task_done()
+        except Exception:
+            self.fail()
+        finally:
+            if w is not None:
+                if not self.sealed.is_set():w.fault()
+                w.close()
+            self.done.set()
+
+
+_manager=None
+_manager_lock=threading.Lock()
+_config_failed=False
+
+
+def active(worker_file):
+    global _manager,_config_failed
+    if os.getenv(FLAG)!="1":
+        if _manager is not None and not _manager.done.is_set():_manager.fail()
+        return None
+    if _config_failed:
+        if _manager is not None:_manager.fail()
+        return None
+    # The normal steady state does not acquire the initializer lock.
+    try:
+        sc=run_scope(os.environ["QD_FUTURES_R5_RUN_ID"],os.environ["QD_FUTURES_R5_SESSION"],
+                     os.environ["QD_FUTURES_R5_START_UTC"],os.environ["QD_FUTURES_R5_END_UTC"],
+                     os.environ["RENDER_GIT_COMMIT"])
+        path=os.getenv("QD_FUTURES_R5_EVIDENCE_DB","")
+        origin=os.getenv("QD_FUTURES_R5_EVIDENCE_ORIGIN","")
+        E.require(bool(path)!=bool(origin),"EXACTLY_ONE_EVIDENCE_DESTINATION")
+        config_id=E.digest([path,origin,os.getenv("QD_FUTURES_R5_EVIDENCE_HOST",""),os.getenv("QD_FUTURES_R5_EVIDENCE_WRITE_TOKEN","")])
+        if origin:
+            from .evidence_producer_r5 import RemoteWriter
+            # Token is not read or printed until this explicitly enabled producer is configured.
+            factory=RemoteWriter.factory(origin,os.environ["QD_FUTURES_R5_EVIDENCE_HOST"],os.environ["QD_FUTURES_R5_EVIDENCE_WRITE_TOKEN"])
+            path=origin
+        else:factory=Writer
+        if _manager is None:
+            # No waiting for another paper root.
+            if not _manager_lock.acquire(blocking=False):
+                # A concurrent first snapshot is not covered. Poison initialization.
+                _config_failed=True
+                return None
+            try:
+                if _manager is None:
+                    _manager=Capture(path,sc,worker_file,writer_factory=factory)
+                    _manager.config_id=config_id
+            finally:_manager_lock.release()
+        if _config_failed or (_manager.path,_manager.sc,getattr(_manager,"config_id",None))!=(path,sc,config_id):
+            _manager.fail()
+            return None
+        return _manager
+    except Exception:
+        _config_failed=True
+        if _manager is not None:_manager.fail()
+        try:log.warning("T5_R5_DEDICATED_EVIDENCE_CONFIGURATION_INVALID")
+        except Exception:pass
+        return None
+
+
+def snapshot(before,worker_file):
+    manager=active(worker_file)
+    return manager.snapshot(before) if manager is not None else None
+
+
+def record_save(save,j,root,day,t,s,*,verified_receipt,ticket,worker_file):
+    """Preserve primary save result/exception. Capture only after commit return."""
+    if ticket is None:
+        manager=active(worker_file)
+        if manager is not None and not manager.done.is_set():manager.fail()
+        return save(j,root,day,t,s,verified_receipt=verified_receipt)
+    manager,before=ticket
+    try:low=stamp()
+    except Exception:
+        manager.fail()
+        return save(j,root,day,t,s,verified_receipt=verified_receipt)
+    try:
+        result=save(j,root,day,t,s,verified_receipt=verified_receipt)
+    except BaseException:
+        manager.fail()
+        raise
+    try:
+        high=stamp()
+        manager.submit(root,day,before,s,low,high)
+    except Exception:manager.fail()
+    return result
 
 
 def read_page(path,sc,root,run,day,after,limit,key,*,sealed=False):
