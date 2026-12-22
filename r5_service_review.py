@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 from futures_lab import evidence_service_r5 as V,evidence_store_r5 as S,capture_r5 as C,alert_r5 as E
 
-COMMIT="3421144c12582095bb858c95a6af9a22cce80a3a"
+COMMIT="4ce99581e477a9e814330247421cc8cb3c57334a"
 WORKER="dcc777530a871c62570b49f04a7582dd85f93ca49827e70cd62ef11372627c93"
 def observed():
     return datetime.now(timezone.utc)

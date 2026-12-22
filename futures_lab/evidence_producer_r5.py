@@ -41,12 +41,15 @@ class RemoteWriter:
     @staticmethod
     def factory(origin,host,token):
         exchange=https_exchange(origin,host,token)
-        return lambda path,sc,sha:RemoteWriter(exchange,sc,sha)
+        return lambda path,sc,sha:RemoteWriter(exchange,sc,sha,automatic=True)
 
-    def __init__(self,exchange,sc,sha):
+    def __init__(self,exchange,sc,sha,*,automatic=False):
+        self.automatic=automatic
         self.exchange,self.sc,self.sha=exchange,sc,sha
         self.seq={r:0 for r in S.ROOTS}
-        answer=exchange({"op":"start","scope":sc,"worker_sha256":sha})
+        request={"op":"start","scope":sc,"worker_sha256":sha}
+        if automatic:request["protocol"]="R54"
+        answer=exchange(request)
         E.require(type(answer) is dict and set(answer)=={"owner"} and E.uuid_ok(answer["owner"]),"PRODUCER_ACK")
         self.owner=answer["owner"]
 
@@ -64,7 +67,16 @@ class RemoteWriter:
         if answer["ready"]:
             E.require(poison is None or not poison.is_set(),"POISONED")
             # Acknowledged every record first. Never retry an ambiguous append or finalization.
-            E.require(self.send("seal")=={"sealed":True},"PRODUCER_SEAL_ACK")
+            ack=self.send("seal")
+            E.require(type(ack) is dict and set(ack)=={"sealed"} and ack["sealed"] is True,"PRODUCER_SEAL_ACK")
+            E.require(poison is None or not poison.is_set(),"POISONED")
+            # Independent worker log only after successful response. No bearer, owner or alert text.
+            receipt=E.digest(["R52_ACK_V1",self.sc,self.owner,self.seq])
+            print("R52_WORKER_ACK",self.sc["run_id"],receipt,flush=True)
+            if self.automatic:
+                E.require(poison is None or not poison.is_set(),"POISONED")
+                reply=self.send("confirm",digest=receipt)
+                E.require(type(reply) is dict and set(reply)=={"confirmed"} and reply["confirmed"] is True,"CONFIRM_ACK")
             return True
         return False
 
@@ -97,16 +109,23 @@ class Producer:
         self.path,self.sc,self.sha,self.token=path,sc,expected_worker_sha,write_token
         self.lock=threading.Lock()
         self.writer=None
+        self.confirm=None
 
     def handle(self,b):
         E.require(type(b) is dict and b.get("scope")==self.sc,"PRODUCER_SCOPE")
         op=b.get("op")
         if op=="start":
+            if self.confirm is not None:
+                E.require(b.get("protocol")=="R54","PROTOCOL")
+                b={k:v for k,v in b.items() if k!="protocol"}
             E.require(set(b)=={"op","scope","worker_sha256"} and b["worker_sha256"]==self.sha and self.writer is None,"PRODUCER_START")
             self.writer=S.Writer(self.path,self.sc,self.sha)
             return {"owner":self.writer.owner}
         w=self.writer
         E.require(w is not None and b.get("owner")==w.owner,"PRODUCER_OWNER")
+        if op=="confirm":
+            E.require(self.confirm is not None and set(b)=={"op","scope","owner","digest"},"CONFIRM")
+            return self.confirm(b["digest"])
         if op=="record":
             E.require(set(b)=={"op","scope","owner","root","session","before_hash","after_hash","events","lower","upper"} and
                       all(type(b[k]) is list and len(b[k])==2 for k in ("lower","upper")),"PRODUCER_RECORD")
