@@ -145,11 +145,14 @@ class Lab:
                 except HTTPError as e:
                     e.close()
                     return e.code,b""
+            consecutive=0
             for _ in range(36):
                 try:
-                    if C.json_read(exchange("/healthz",None,None)[1])["boot"]==self.nonce:break
-                except Exception:pass
-                time.sleep(5)
+                    E.require(C.json_read(exchange("/healthz",None,None)[1])["boot"]==self.nonce,"BOOT")
+                    consecutive+=1
+                    if consecutive>=3:break
+                except Exception:consecutive=0
+                time.sleep(4)
             else:raise ValueError("UNREADY")
             self.report=dict(self.exercise(volume,exchange),transport="self HTTPS",mounted=True)
         except Exception as exc:
@@ -175,8 +178,15 @@ def offline():
         E.require(call(P.PATH,None,{})[0]==404,"CLOSED")
         print("OFFLINE",result)
 _lab=Lab()
+_once=threading.Lock()
+_started=False
 def app(environ,start_response):
+    global _started
+    if not _started and os.environ.get("RENDER")=="true" and environ.get("PATH_INFO")=="/healthz":
+        with _once:
+            if not _started:
+                _started=True
+                _lab.nonce=secrets.token_hex(16)
+                threading.Thread(target=_lab.boot,daemon=True).start()
     return _lab(environ,start_response)
 if __name__=="__main__":offline()
-elif os.environ.get("RENDER")=="true":
-    threading.Thread(target=_lab.boot,daemon=True).start()
