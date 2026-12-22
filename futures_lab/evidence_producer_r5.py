@@ -8,7 +8,8 @@ import re
 import ssl
 import threading
 from urllib.parse import urlsplit
-from urllib.request import Request,build_opener,HTTPSHandler,HTTPRedirectHandler,ProxyHandler
+import http.client
+import time
 from . import alert_r5 as E
 from . import evidence_store_r5 as S
 
@@ -16,23 +17,90 @@ PATH="/r5/evidence-producer/v1"
 MAX_WIRE=2*1024*1024
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self,*args,**kw):raise ValueError("REDIRECT_BLOCKED")
-
-
 def https_exchange(origin,allowed_host,token):
     u=urlsplit(origin)
     E.require(u.scheme=="https" and u.hostname==allowed_host and u.port in (None,443) and
               not u.username and not u.password and u.path in ("","/") and not u.query and not u.fragment and
               type(token) is str and 32<=len(token)<=256 and not any(x.isspace() for x in token),"PRODUCER_DESTINATION")
+    # A single evidence writer owns the transport. Build TLS only on its first
+    # exchange, never on the paper thread (which checks the factory on every save).
+    E.require(u.netloc in (allowed_host, allowed_host + ":443") and
+              all(c.isascii() and (c.isalnum() or c in ".-") for c in allowed_host)
+              and bool(allowed_host), "PRODUCER_HOST")
+    conn = context = None
+    last = 0.0
+
+    def close():
+        nonlocal conn
+        old, conn = conn, None
+        if old is not None:
+            old.close()
+
     def exchange(body):
-        raw=E.canonical(body);E.require(len(raw)<=MAX_WIRE,"PRODUCER_BYTES")
-        req=Request(origin.rstrip("/")+PATH,data=raw,method="POST",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"})
+        nonlocal conn, context, last
+        raw = E.canonical(body)
+        E.require(len(raw) <= MAX_WIRE, "PRODUCER_BYTES")
         try:
-            with build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context())).open(req,timeout=2) as r:
-                raw=r.read(4097);E.require(r.status==200 and len(raw)<=4096,"PRODUCER_RESPONSE")
-                return strict_json(raw)
-        except Exception:raise ValueError("EVIDENCE_TRANSPORT_UNAVAILABLE") from None
+            # Only reuse a recent, completely consumed response. Never resend
+            # a POST if the connection closed during an ambiguous operation.
+            if conn is not None and time.monotonic() - last >= 1.0:
+                close()
+            if context is None:
+                context = ssl.create_default_context()
+            if conn is None:
+                conn = http.client.HTTPSConnection(allowed_host, timeout=2, context=context)
+            conn.request("POST", PATH, body=raw, headers={
+                "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                "Accept": "application/json"})
+            with conn.getresponse() as response:
+                E.require(response.status == 200, "PRODUCER_STATUS")
+                size = response.length
+                data = response.read(4097)
+                E.require(len(data) <= 4096 and (size is None or size == len(data))
+                          and response.isclosed(), "PRODUCER_RESPONSE")
+                answer = strict_json(data)
+                if response.will_close:
+                    close()
+                last = time.monotonic()
+                return answer
+        except Exception:
+            close()
+            raise ValueError("EVIDENCE_TRANSPORT_UNAVAILABLE") from None
+
+    probes = 0
+
+    def idle():
+        # Single writer, only between queue waits. No token or paper data.
+        # Never open a socket for a probe, and never replay an ambiguous POST.
+        nonlocal probes, last
+        if conn is None or probes >= 2400:
+            return
+        age = time.monotonic() - last
+        if age < .75:
+            return
+        if age >= 1 or getattr(conn, "sock", None) is None:
+            close()
+            return
+        probes += 1
+        try:
+            sock = conn.sock
+            timeout = sock.gettimeout()
+            sock.settimeout(.15)
+            conn.request("GET", "/healthz", headers={"Cache-Control": "no-store"})
+            with conn.getresponse() as r:
+                # Only a complete fixed-size health response qualifies for reuse.
+                if (r.status != 200 or r.will_close or r.length != 10
+                        or r.read(11) != b"process up" or not r.isclosed()):
+                    close()
+                    return
+            sock.settimeout(timeout)
+            last = time.monotonic()
+        except Exception:
+            # No append was attempted. Discard the idle connection.
+            close()
+
+    exchange.idle = idle
+    exchange.close = close
     return exchange
 
 
@@ -49,9 +117,18 @@ class RemoteWriter:
         self.seq={r:0 for r in S.ROOTS}
         request={"op":"start","scope":sc,"worker_sha256":sha}
         if automatic:request["protocol"]="R54"
-        answer=exchange(request)
-        E.require(type(answer) is dict and set(answer)=={"owner"} and E.uuid_ok(answer["owner"]),"PRODUCER_ACK")
+        try:
+            answer=exchange(request)
+            E.require(type(answer) is dict and set(answer)=={"owner"} and E.uuid_ok(answer["owner"]),"PRODUCER_ACK")
+        except Exception:
+            self.close()
+            raise
         self.owner=answer["owner"]
+
+    def idle(self):
+        probe = getattr(self.exchange, "idle", None)
+        if probe is not None and S.now() < E.timestamp(self.sc["end_utc"]):
+            probe()
 
     def send(self,op,**fields):
         return self.exchange(dict(op=op,scope=self.sc,owner=self.owner,**fields))
@@ -84,7 +161,10 @@ class RemoteWriter:
         try:self.send("fault")
         except Exception:pass
 
-    def close(self):pass
+    def close(self):
+        cleanup = getattr(self.exchange, "close", None)
+        if cleanup is not None:
+            cleanup()
 
 
 def strict_json(raw):
