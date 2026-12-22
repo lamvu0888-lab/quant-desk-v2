@@ -4,6 +4,7 @@ from pathlib import Path
 from hosted52 import R, E, C, read_config
 def export(cfg,ack,clock_data,now=R.observed):
     E.require(isinstance(cfg,dict) and isinstance(ack,str) and len(ack)==64,'OPERATOR_CONFIRMATION')
+    E.require(not cfg.get("automatic"),"AUTOMATIC_ONLY")
     sc,ev,_,status=R.identity(cfg,now)
     E.require(status=='SEALED' and now()>=E.timestamp(sc['end_utc']),'CLOSURE')
     bounds=R.S.terminal_bounds(ev,sc)
