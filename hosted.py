@@ -13,8 +13,10 @@ def response(start,status,body):
     start(status,[("Content-Type","application/json"),("Cache-Control","no-store"),("Content-Length",str(len(body)))])
     return [body]
 
+import replay
 class Lab:
     def __init__(self):
+        self.window=None
         self.service=None
         self.report={"mode":"SYNTHETIC","result":"STARTING"}
         self.nonce=secrets.token_hex(16)
@@ -28,6 +30,12 @@ class Lab:
         if env.get("REQUEST_METHOD")=="GET" and path in ("/healthz","/status"):
             body={"mode":"SYNTHETIC","boot":self.nonce} if path=="/healthz" else self.report
             return response(start,"200 OK",E.canonical(body))
+        if path.startswith(replay.PREFIX):
+            window=self.window
+            if window is None:return response(start,"503 Service Unavailable",b"{}")
+            code,body=window.handle(env)
+            from http import HTTPStatus
+            return response(start,str(code)+" "+HTTPStatus(code).phrase,E.canonical(body))
         service=self.service
         if self.stage not in ("startup","complete") and path!="/":
             print("R5_ROUTE",self.stage,"attached",service is not None,"known",path in (P.PATH,C.PATH,C.SEAL_PATH),"path_size",len(path),"pid",os.getpid(),flush=True)
@@ -87,7 +95,7 @@ class Lab:
             self.stage="signed_receipts"
             def receiver():
                 return C.Receiver(run/"receiver.sqlite",sc,"SYNTHETIC",signer.public_key(),wall=lambda:clock[0])
-            shown=[]
+            shown=[];frames={};seals={}
             def display(text,stale):
                 raw=text.encode("utf-8")
                 shown.append(raw)
@@ -96,6 +104,7 @@ class Lab:
                 q=dict(root=root,run=uid,session=day,after=0,limit=10)
                 for _ in range(2):
                     raw=send(C.PATH+"?"+urlencode(q),read)
+                    frames.setdefault(root,C.json_read(raw))
                     result=receiver().receive(raw,root,display)
                     E.require(result["cursor"]==1,"SEQUENCE")
             self.stage="sealing"
@@ -106,8 +115,10 @@ class Lab:
             service.source.finish()
             for root in C.ROOTS:
                 q=dict(root=root,run=uid,session=day)
-                receiver().finalize(root,C.json_read(send(C.SEAL_PATH+"?"+urlencode(q),read)))
-            src=C.checked(service.source.signed_export(),signer.public_key())
+                seals[root]=C.json_read(send(C.SEAL_PATH+"?"+urlencode(q),read))
+                receiver().finalize(root,seals[root])
+            signed_source=service.source.signed_export()
+            src=C.checked(signed_source,signer.public_key())
             bounds=C.checked(service.source.signed_bounds(),signer.public_key())
             win,diag=receiver().export()
             E.require(len(shown)==2,"DISPLAY_COUNT")
@@ -125,6 +136,27 @@ class Lab:
         E.require(S.terminal_bounds(store,sc)==bounds,"REOPEN")
         report=dict(result="PASS",mode="SYNTHETIC",symbols=list(C.ROOTS),matched=2,replays=2,duplicate_displays=0,
                     rejected_role_checks=3,sealed_reopen=True,receiver="hosted simulation",real_latency_measured=False)
+        self.stage="replay_test"
+        args=(volume,signer,frames,signed_source,seals)
+        probe=secrets.token_hex(32)
+        self.window=replay.Window(*args,pin=replay.digest(probe),until=time.time()+300)
+        sid=secrets.token_hex(16)
+        def call(op,auth,expected):
+            nonce=secrets.token_hex(16)
+            headers={"X-Replay-Nonce":nonce,"X-Replay-Session":sid}
+            code,raw=exchange(replay.PREFIX+op,auth,None,headers)
+            E.require(code==expected,"REPLAY_HTTP")
+            if expected==200:
+                body=C.checked(C.json_read(raw),signer.public_key())
+                E.require(body["nonce"]==nonce and body["session"]==sid and body["op"]==op,"REPLAY_RESPONSE")
+                if op in frames:E.require(body["payload"]==frames[op],"FRAME_MISMATCH")
+        try:
+            call("begin",None,403)
+            for op in ("begin","MES","MNQ","MES","MNQ","close"):call(op,probe,200)
+            call("MES",probe,410)
+        finally:self.window=None
+        self.window=replay.Window(*args)
+        report.update(replay_probe="PASS",windows_window_seconds=120,windows_result="UNVERIFIED")
         (run/"summary.json").write_bytes(E.canonical(report))
         return report
 
@@ -136,8 +168,8 @@ class Lab:
             self.stage="https_ready"
             host=os.environ["RENDER_EXTERNAL_HOSTNAME"]
             E.require(re.fullmatch(r"qd-r5-synthetic[a-z0-9-]*[.]onrender[.]com",host),"HOST")
-            def exchange(path,token,obj):
-                req=Request("https://"+host+path,data=E.canonical(obj) if obj is not None else None,headers={"Content-Type":"application/json"})
+            def exchange(path,token,obj,headers=None):
+                req=Request("https://"+host+path,data=E.canonical(obj) if obj is not None else None,headers={"Content-Type":"application/json",**(headers or {})})
                 if token:req.add_unredirected_header("Authorization","Bearer "+token)
                 try:
                     with build_opener(ProxyHandler({}),P.NoRedirect()).open(req,timeout=8) as r:
@@ -160,22 +192,24 @@ class Lab:
         self.stage="complete"
         print("R5_REHEARSAL",json.dumps(self.report,sort_keys=True),flush=True)
 
-def offline():
+def offline(check=None):
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         lab=Lab()
-        def call(path,token,obj):
+        def call(path,token,obj,headers=None):
             data=E.canonical(obj) if obj is not None else b""
             parts=urlsplit(path)
             env={"PATH_INFO":parts.path,"REQUEST_METHOD":"POST" if obj is not None else "GET",
                  "QUERY_STRING":parts.query,"wsgi.url_scheme":"https","wsgi.input":io.BytesIO(data),
                  "CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(data))}
+            for k,v in (headers or {}).items():env["HTTP_"+k.upper().replace("-","_")]=v
             if token:env["HTTP_AUTHORIZATION"]="Bearer "+token
             replies=[]
             body=b"".join(lab(env,lambda status,headers:replies.append(int(status.split()[0]))))
             return replies[0],body
         result=lab.exercise(Path(d),call)
         E.require(call(P.PATH,None,{})[0]==404,"CLOSED")
+        if check:check(lab,call,Path(d))
         print("OFFLINE",result)
 _lab=Lab()
 _once=threading.Lock()
