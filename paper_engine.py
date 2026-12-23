@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sqlite3
+import uuid
 
 import psycopg
 
@@ -77,6 +78,41 @@ def requires_verified_book(trade):
     return trade.get("track") in INDEPENDENT_BOOKS or standalone_comparison(trade)
 
 
+class _LedgerWitness:
+    """Report once at acquisition. Missing or invalid evidence blocks rollout."""
+    _sql = """
+        SELECT a.pid, a.backend_start, a.application_name, clock_timestamp(),
+               EXISTS (SELECT FROM pg_catalog.pg_locks l
+                       WHERE l.pid = a.pid AND l.database = a.datid
+                         AND l.locktype = 'advisory' AND l.classid = 0
+                         AND l.objid = 283931485 AND l.objsubid = 1
+                         AND l.mode = 'ExclusiveLock' AND l.granted)
+        FROM pg_catalog.pg_stat_activity a WHERE a.pid = pg_backend_pid()
+    """
+
+    @staticmethod
+    def report(db, tag):
+        event = dict(event="ledger_recovery_v1", tag=tag, process=os.getpid(), status="HOLD")
+        try:
+            import re
+            instance = os.getenv("RENDER_INSTANCE_ID", "")
+            commit = os.getenv("RENDER_GIT_COMMIT", "")
+            pid, start, name, observed, held = db.execute(_LedgerWitness._sql).fetchone()
+            if (held is True and pid == db.info.backend_pid and name == tag
+                    and re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", instance)
+                    and re.fullmatch(r"[a-f0-9]{40}", commit)):
+                event.update(instance=instance, commit=commit, backend_pid=pid,
+                             backend_start=start.astimezone(UTC).isoformat(),
+                             observed=observed.astimezone(UTC).isoformat(),
+                             status="HELD_ON_SESSION")
+        except Exception:
+            pass
+        try:
+            print(json.dumps(event, separators=(",", ":")), flush=True)
+        except Exception:
+            pass
+
+
 class PaperLedger:
     def __init__(self, journal, advisor=None, *, comparison_advisor=None):
         self.journal, self.advisor = journal, advisor
@@ -144,7 +180,8 @@ class PaperLedger:
     def lock(self, *, stopping=None):
         """A daemon waits for its predecessor; direct/one-shot callers fail fast."""
         if self.journal.dsn:
-            connection = self.journal.connection()
+            tag = "qd-ledger-" + uuid.uuid4().hex
+            connection = self.journal.connection(ledger_tag=tag)
         else:
             connection = closing(sqlite3.connect(str(self.journal.path) + ".paper-lock.sqlite3", timeout=0))
         with connection as db:
@@ -165,6 +202,8 @@ class PaperLedger:
             delay = .5
             while stopping is None or not stopping.is_set():
                 if take():
+                    if self.journal.dsn:
+                        _LedgerWitness.report(db, tag)
                     yield (lambda: db.execute("SELECT 1")) if self.journal.dsn else (lambda: None)
                     return
                 if stopping is None:

@@ -36,11 +36,12 @@ class Journal:
                 db.execute(statement)
 
     @contextmanager
-    def connection(self):
+    def connection(self, *, ledger_tag=None):
         if self.dsn:
             import psycopg
 
-            db = psycopg.connect(self.dsn, connect_timeout=4, options="-c statement_timeout=4500")
+            extra = {} if ledger_tag is None else {"application_name": ledger_tag}
+            db = psycopg.connect(self.dsn, connect_timeout=4, options="-c statement_timeout=4500", **extra)
         else:
             db = sqlite3.connect(self.path, timeout=4)
         try:
