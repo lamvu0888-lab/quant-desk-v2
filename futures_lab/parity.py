@@ -34,6 +34,7 @@ def context(root,bars,opened,cash_open,now,external=None):
     from .evidence import movement
     result=dict(version=VERSION,symbol=root,as_of=now.isoformat(),state="Collecting evidence",
                 regime="Unavailable", direction=0, profile=None, cvd=None, order_flow=None,
+                cash_session=(external or {}).get("_cash_session"),
                 dom_imbalance=None, cross_market={k:v for k,v in (external or {}).items() if not k.startswith("_")}, gamma=None, netflow=None,
                 quality={"DOM":"Optional · unavailable","Exact volume-at-price":"Unavailable",
                          "CVD":"Unavailable","Order flow":"Unavailable","Cross-market":"Unavailable"})
@@ -90,7 +91,7 @@ def context(root,bars,opened,cash_open,now,external=None):
 def external_context(j,root,day,at,cash,bar):
     """Read only previously committed v3 observations. No new API calls or alerts."""
     from v3_provenance import live_record
-    result={}
+    result={"_cash_session": {"open":cash[0].isoformat(),"close":cash[1].isoformat()} if cash else {}}
     peer="MNQ" if root=="MES" else "MES"
     try:
         saved=j.records(peer,"futures_lab_session_v1",scope=day,limit=1)
@@ -179,8 +180,200 @@ def variant(name,sig,ctx):
                 cross_market={k:v.get("side") for k,v in ctx["cross_market"].items()},
                 profile_method=prof.get("method")),None
 
+def cash_context_audit(root, name, side, ctx, now):
+    """Freeze read-only cash evidence for research attribution, never for entry gating."""
+    cash = ctx.get("cash_session")
+    session = "unknown"
+    if isinstance(cash, dict):
+        try:
+            session = ("open" if time_of(cash["open"]) <= now < time_of(cash["close"])
+                       else "closed") if cash.get("open") else "closed"
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pass
+    rows = {}
+    cross = ctx.get("cross_market")
+    if not isinstance(cross, dict):
+        cross = {}
+    for symbol in CASH[root]:
+        row = cross.get(symbol)
+        evidence = {"status": "outside regular session" if session == "closed" else "missing"}
+        if session == "open" and isinstance(row, dict):
+            try:
+                bar, receipt = time_of(row["bar"]), time_of(row["received"])
+                if not bar <= receipt <= now:
+                    evidence = {"status": "invalid chronology"}
+                elif now - bar > timedelta(seconds=90):
+                    evidence = {"status": "stale"}
+                elif not isinstance(row.get("source"), str) or not row["source"]:
+                    evidence = {"status": "unverified source"}
+                elif type(row.get("side")) is not int or row["side"] not in (-1, 0, 1):
+                    evidence = {"status": "unknown direction"}
+                else:
+                    evidence = dict(status="verified", side=row["side"], bar=bar.isoformat(),
+                                    received=receipt.isoformat(), source=row.get("source"))
+                    for field, stamp in (("gex", "gamma_at"), ("netflow", "netflow_at")):
+                        if finite(row.get(field)):
+                            try:
+                                at = time_of(row[stamp])
+                                if (at <= receipt and timedelta(0) <= now-at <= timedelta(seconds=90)
+                                        and (field != "netflow" or now >= time_of(cash["open"])+timedelta(minutes=30))):
+                                    evidence[field] = row[field]
+                                    evidence[stamp] = at.isoformat()
+                            except (KeyError, ValueError, TypeError, OverflowError, OSError):
+                                pass
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                evidence = {"status": "invalid chronology"}
+        rows[symbol] = evidence
+    directions = [v["side"] for v in rows.values() if v["status"] == "verified"]
+    agreement, opposition = side in directions, -side in directions
+    cohort = ("mixed" if agreement and opposition else "aligned" if agreement else
+              "opposing" if opposition else "neutral" if directions else
+              "outside regular session" if session == "closed" else "unverified")
+    # These books deliberately retain independent ledgers but currently share
+    # the exact same engine sweep detector. Do not count them as independent ideas.
+    family = "shared sweep reversal" if name in (STRATEGIES[6], STRATEGIES[9]) else name
+    return dict(version="cash-context-audit.1", at=now.isoformat(), session=session,
+                regime=ctx.get("regime", "Unavailable"), context_bar=ctx.get("bar"),
+                hypothesis_family=family, cohort=cohort, symbols=rows)
+
+
+SELECTOR_VERSION = "regime-selector.1"
+# Frozen hypotheses, not an optimized strategy table. Only classify candidates
+# already produced by the ordinary research detector; never authorize a trade.
+SELECTOR_PREFERRED = {
+    "Trend": {STRATEGIES[i] for i in (0,1,2,4,5,8,10,13)},
+    "Range": REVERSAL | {STRATEGIES[2]},
+    "Compression": {STRATEGIES[11]},
+    "Expansion": {STRATEGIES[i] for i in (1,4,5,8,10,11,13)} | {EARLY},
+}
+SELECTOR_CLASSES = ("prefer", "deprioritize", "unverified")
+
+
+def regime_selection(root, name, side, ctx, now, evidence):
+    """Prospective labels for two frozen shadow hypotheses, never an entry gate."""
+    regime = ctx.get("regime")
+    direction = ctx.get("direction")
+    cohort = evidence["cohort"]
+    native, reason = "unverified", "regime evidence unavailable"
+    try:
+        valid = (ctx.get("state") == "Observed" and ctx.get("symbol") == root
+                 and type(side) is int and side in (-1,1)
+                 and type(direction) is int and direction in (-1,0,1)
+                 and isinstance(regime,str) and regime in SELECTOR_PREFERRED
+                 and name in NAMES
+                 and timedelta(0) <= now-time_of(ctx["bar"]) <= timedelta(seconds=85))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        valid = False
+    if valid:
+        if name not in SELECTOR_PREFERRED[regime]:
+            native, reason = "deprioritize", "strategy not preferred in regime"
+        elif regime in ("Trend","Expansion") and direction != side:
+            native, reason = "deprioritize", "native direction not aligned"
+        else:
+            native, reason = "prefer", "strategy and regime aligned"
+    # Only an explicitly verified opposing cash cohort can change the overlay.
+    # Missing, stale, mixed, neutral and out-of-session remain labeled separately.
+    opposing = native == "prefer" and cohort == "opposing"
+    return dict(version=SELECTOR_VERSION, native=native,
+                with_cash="deprioritize" if opposing else native,
+                native_reason=reason,
+                cash_reason="verified opposing cash direction" if opposing else "native label unchanged",
+                cash_cohort=cohort, regime=regime, direction=direction,
+                context_bar=ctx.get("bar"), at=now.isoformat())
+
+
+def regime_selector_report(p):
+    """Attribute observed shadow exits, not a simulated filtered portfolio.
+
+    A regime label is usable only from the unique initial pending event before
+    the fill. Older rows and ambiguous histories remain unverified. Distinct
+    signal times are counted within each bucket, not across strategy books.
+    """
+    if p.get("mode") != "PAPER_ONLY" or p.get("real_trading") is not False or p.get("research_only") is not True:
+        raise ValueError("research-only invariant")
+    from collections import defaultdict
+    variants = ("native","with_cash")
+    counts = {v:{k:dict(pending=0,rejected=0) for k in SELECTOR_CLASSES} for v in variants}
+    observed = 0
+    initial = defaultdict(list)
+    for d in p.get("decisions", []):
+        if d.get("state") == "pending" and isinstance(d.get("signal_id"),str):
+            initial[(d.get("name"),d["signal_id"])].append(d)
+        a = d.get("regime_selector") or {}
+        state = d.get("state")
+        if a.get("version") == SELECTOR_VERSION and state in ("pending","rejected"):
+            observed += 1
+            for v in variants:
+                k = a.get(v)
+                counts[v][k if k in SELECTOR_CLASSES else "unverified"][state] += 1
+    out = {v:{k:dict(closed=0, wins=0, losses=0, breakevens=0, net_pnl=0.0,
+                     distinct_signal_times=0) for k in SELECTOR_CLASSES} for v in variants}
+    times = {(v,k):set() for v in variants for k in SELECTOR_CLASSES}
+    seen = set()
+    duplicates = invalid = 0
+    for name, trades in p.get("trades", {}).items():
+        for trade in trades:
+            try:
+                fill, exit_at = time_of(trade["filled_at"]), time_of(trade["exit_at"])
+                bar = time_of(trade["time"])
+                pnl_value = trade["pnl"]
+                if not finite(pnl_value) or not bar <= fill < exit_at:
+                    raise ValueError("invalid closed trade")
+            except (KeyError,ValueError,TypeError,OverflowError,OSError):
+                invalid += 1
+                continue
+            key = (name,trade.get("signal_id"),fill)
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            matches = initial.get((name,trade.get("signal_id")), [])
+            tag = {}
+            if len(matches) == 1:
+                d = matches[0]
+                a = d.get("regime_selector") or {}
+                try:
+                    if (a.get("version") == SELECTOR_VERSION
+                            and time_of(a["at"]) == time_of(d["at"]) == time_of(trade["seen_at"])
+                            and bar == time_of(d["bar"]) and time_of(d["at"]) < fill
+                            and d.get("side") == trade.get("side")):
+                        tag = a
+                except (KeyError,ValueError,TypeError,OverflowError,OSError):
+                    pass
+            for v in variants:
+                k = tag.get(v)
+                if k not in SELECTOR_CLASSES: k = "unverified"
+                bucket=out[v][k]
+                bucket["closed"] += 1
+                bucket["wins"] += int(pnl_value>0)
+                bucket["losses"] += int(pnl_value<0)
+                bucket["breakevens"] += int(pnl_value==0)
+                bucket["net_pnl"] += pnl_value
+                times[v,k].add(bar)
+    for v in variants:
+        for k,bucket in out[v].items():
+            bucket["net_pnl"] = round(bucket["net_pnl"],2)
+            bucket["distinct_signal_times"] = len(times[v,k])
+            bucket["win_rate"] = round(100*bucket["wins"]/bucket["closed"],2) if bucket["closed"] else None
+    out.update(version=SELECTOR_VERSION, overlapping_books=True,
+               coverage_partial=bool(p.get("coverage_partial")) or not bool(p.get("first_valid_bar")),
+               duplicate_closed_rows=duplicates, invalid_closed_rows=invalid,
+               observed_candidates=observed, candidate_labels=counts,
+               open=len(p.get("positions",{})), pending=len(p.get("pending",{})))
+    return out
+
+
+def record_research_decision(root, p, name, sig, now, state, reason, ctx):
+    from .worker import record_decision
+    ident = record_decision(root, p, name, sig, now, state, reason)
+    evidence = cash_context_audit(root, name, sig["side"], ctx, now)
+    p["decisions"][-1]["cash_context_audit"] = evidence
+    p["decisions"][-1]["regime_selector"] = regime_selection(root, name, sig["side"], ctx, now, evidence)
+    return ident
+
+
 def advance(root,p,bars,book,now,opened,closed,cash_open,external):
-    from .worker import execute_exits,execute_pending,cancel_pending,record_decision,reject
+    from .worker import execute_exits,execute_pending,cancel_pending,reject
     if p.get("research_only") is not True or p["mode"]!="PAPER_ONLY" or p.get("real_trading") is not False:
         raise ValueError("research-only invariant")
     if not opened<=now<closed:
@@ -208,8 +401,8 @@ def advance(root,p,bars,book,now,opened,closed,cash_open,external):
             if name in p["positions"] or name in p["pending"]: reason="existing position or pending"
             if sum(t["pnl"] for t in p["trades"][name])<=-DAILY: reason="daily loss"
             if reason:
-                record_decision(root,p,name,sig,now,"rejected",reason);reject(p,reason);continue
-            ident=record_decision(root,p,name,proposed,now,"pending",sig["reason"])
+                record_research_decision(root,p,name,sig,now,"rejected",reason,ctx);reject(p,reason);continue
+            ident=record_research_decision(root,p,name,proposed,now,"pending",sig["reason"],ctx)
             p["pending"][name]=dict(proposed,seen_at=now.isoformat(),signal_id=ident)
     # Provisional is a distinct quote-breakout experiment, not an invented forming candle.
     # Observe only a real post-close two-sided quote, then require a later quote to fill.
@@ -228,7 +421,7 @@ def advance(root,p,bars,book,now,opened,closed,cash_open,external):
     sig=dict(side=side,entry=px,stop=stop,target=px+side*ceil(1.8*risk/TICK)*TICK,score=60,
              time=bar,reason="Provisional executable quote beyond prior closed range",regime=ctx["regime"])
     p["evaluations"][EARLY]+=1
-    ident=record_decision(root,p,EARLY,sig,now,"pending",sig["reason"])
+    ident=record_research_decision(root,p,EARLY,sig,now,"pending",sig["reason"],ctx)
     p["pending"][EARLY]=dict(sig,seen_at=now.isoformat(),signal_id=ident)
     p["early_observations"].append(dict(bar=bar,side=side,at=now.isoformat(),signal_id=ident))
 
@@ -252,3 +445,4 @@ def comparison(s):
                    "Baseline win %":x[2],"Enhanced win %":y[2],"Baseline drawdown":x[3] if n!=EARLY and (x[1] or covered) else None,
                    "Enhanced drawdown":y[3] if y[1] or covered else None,"Research pending":int(n in p["pending"]),"Research open":int(n in p["positions"])}))
     return out
+
