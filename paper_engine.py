@@ -6,6 +6,9 @@ import json
 import math
 import os
 import sqlite3
+import threading
+import time
+import uuid
 
 import psycopg
 
@@ -77,6 +80,60 @@ def requires_verified_book(trade):
     return trade.get("track") in INDEPENDENT_BOOKS or standalone_comparison(trade)
 
 
+class _LedgerWitness:
+    """Report evidence only. A mismatch stays unverified until a new lock lifecycle."""
+    _sql = """
+        SELECT a.pid, a.backend_start, a.application_name, clock_timestamp(),
+               EXISTS (SELECT FROM pg_catalog.pg_locks l
+                       WHERE l.pid = a.pid AND l.database = a.datid
+                         AND l.locktype = 'advisory' AND l.classid = 0
+                         AND l.objid = 283931485 AND l.objsubid = 1
+                         AND l.mode = 'ExclusiveLock' AND l.granted)
+        FROM pg_catalog.pg_stat_activity a WHERE a.pid = pg_backend_pid()
+    """
+
+    def __init__(self, db, tag):
+        self.db, self.tag = db, tag
+        self.guard = threading.Lock()
+        self.due = 0
+        self.identity = None
+        self.failed = False
+        self.sample()
+
+    def sample(self):
+        if time.monotonic() < self.due or not self.guard.acquire(False):
+            return
+        try:
+            if time.monotonic() < self.due:
+                return
+            self.due = time.monotonic() + 30
+            event = dict(event="ledger_session_v1", tag=self.tag, process=os.getpid())
+            try:
+                pid, start, name, observed, held = self.db.execute(self._sql).fetchone()
+                current = (pid, start)
+                if self.identity is None:
+                    self.identity = current
+                if (held is not True or current != self.identity or name != self.tag
+                        or pid != self.db.info.backend_pid or start is None):
+                    self.failed = True
+                event.update(backend_pid=pid, backend_start=start.astimezone(UTC).isoformat(),
+                             observed=observed.astimezone(UTC).isoformat())
+            except Exception:
+                self.failed = True
+            event["status"] = "HOLD" if self.failed else "HELD_ON_SESSION"
+            try:
+                print(json.dumps(event, separators=(",", ":")), flush=True)
+            except Exception:
+                self.failed = True
+        finally:
+            self.guard.release()
+
+    def __call__(self):
+        result = self.db.execute("SELECT 1")
+        self.sample()
+        return result
+
+
 class PaperLedger:
     def __init__(self, journal, advisor=None, *, comparison_advisor=None):
         self.journal, self.advisor = journal, advisor
@@ -144,7 +201,8 @@ class PaperLedger:
     def lock(self, *, stopping=None):
         """A daemon waits for its predecessor; direct/one-shot callers fail fast."""
         if self.journal.dsn:
-            connection = self.journal.connection()
+            tag = "qd-ledger-" + uuid.uuid4().hex
+            connection = self.journal.connection(ledger_tag=tag)
         else:
             connection = closing(sqlite3.connect(str(self.journal.path) + ".paper-lock.sqlite3", timeout=0))
         with connection as db:
@@ -165,7 +223,7 @@ class PaperLedger:
             delay = .5
             while stopping is None or not stopping.is_set():
                 if take():
-                    yield (lambda: db.execute("SELECT 1")) if self.journal.dsn else (lambda: None)
+                    yield _LedgerWitness(db, tag) if self.journal.dsn else (lambda: None)
                     return
                 if stopping is None:
                     raise RuntimeError("Another paper worker is already active.")
