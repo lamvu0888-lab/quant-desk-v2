@@ -1,0 +1,55 @@
+:root{--bg:#040c16;--surface:#081421;--bar:#0a1929;--edge:#25415d;--line:#182e42;--green:#41e58d;--red:#ff5369;--gold:#ffcf61;--purple:#c39aff;--blue:#63b6ff;--radius:10px;--gap:10px}
+#overviewGrid,.studiesRow{display:grid;grid-template-columns:1.16fr 1.52fr 1fr 1.05fr;gap:10px}
+#overviewGrid .card,.studiesRow .card{background:linear-gradient(120deg,#0b1928,#050e19);padding:10px 13px}
+#overviewGrid h2,#intraday h2{font-size:15px;letter-spacing:-.2px;font-weight:650}
+#overviewGrid h2{margin:0 0 8px}
+#overviewGrid .valueLine,.gxLine{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:21px;width:100%;color:#bfd0e1}
+#overviewGrid b,.gxLine b{font-variant-numeric:tabular-nums;font-weight:600}
+#overviewGrid button:hover{background:#133452}
+#overviewGrid .direction{border-radius:6px;background:#102a43;color:#90caff;font-size:17px;line-height:1.15;font-weight:750;padding:9px;margin-bottom:6px;text-transform:uppercase}
+#overviewGrid .direction.up{color:var(--green);background:#083421}
+#overviewGrid .direction.down{color:var(--red);background:#391421}
+#overviewGrid .setupBox{display:grid;grid-template-columns:1.1fr 1fr;gap:10px}
+#overviewGrid .setupBox .direction{border:1px solid currentColor;text-align:center}
+#overviewGrid small,#rail small,#gxNote,#gxEvent{display:block;font-size:11.5px;color:#9db2c8;line-height:1.5}
+#overviewGrid .confirm{font-size:12px;display:block;padding:2px 0}
+#overviewGrid summary,#timeline summary{cursor:pointer;color:var(--blue)}
+#desk:not(.focus) .upper{grid-template-columns:clamp(150px,15.8%,234px) minmax(0,1fr);grid-template-areas:"rail price";grid-template-rows:1fr;height:clamp(265px,calc(var(--room) * .38),335px);gap:10px}
+#rail{grid-area:rail;display:flex;flex-direction:column;padding:6px;gap:6px}
+#rail button{flex:1;text-align:left;background:#081625;padding:10px;border:1px solid #19344c;border-radius:7px}
+#rail button[aria-pressed=true],#rail button:hover{border-color:#3386da;background:#0e2841;box-shadow:inset 3px 0 #42d797}
+#rail strong{font-size:16px;margin-right:9px}#rail b{font-size:15px}
+#rail small{margin-top:4px}
+#intraday,#timeline,#summary,.studiesRow{margin-top:10px}
+#intraday .bar{height:auto;min-height:43px;flex-wrap:wrap;gap:7px;padding:6px 12px}
+.glyph{color:var(--green);font-size:18px;letter-spacing:1px}
+#gxBody{display:grid;grid-template-columns:minmax(0,1fr) clamp(290px,26%,390px);background:#060f1a}
+#gxPlot{min-width:0;position:relative;min-height:250px;touch-action:pan-y}
+#gxPlot canvas{display:block;position:absolute;width:100%;height:100%;inset:0}
+#gxPlot output{position:absolute;z-index:2;pointer-events:none;padding:8px 10px;border:1px solid #48759f;background:#08182b;border-radius:6px;top:12px;font-size:12px;white-space:pre-line}
+#gxBody aside{padding:10px 12px;border-left:1px solid var(--edge)}
+#gxStats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px 9px;font-size:11px;color:#a9bed1}
+#gxStats b{display:block;color:#ebf5ff;font-size:13px}
+#gxStats .up{color:var(--green)}#gxStats .down{color:var(--red)}
+#gxStats>div:first-child{grid-column:span 2}#gxStats>div:first-child b{font-size:23px}
+#gxInsight{border:1px solid #6346a2;background:#171332;color:#e3dcff;border-radius:8px;padding:8px 10px;margin-top:9px;font-size:12px}
+#gxInsight b{display:block;color:#ceacff;font-size:13px;margin-bottom:3px}
+#gxNote{border-top:1px solid var(--line);padding:5px 12px}
+#timeline{padding:8px 12px}#timeline select{margin:8px 0;max-width:100%}
+#intraday select,#timeline select{font:inherit;background:#0a1b2f;border:1px solid #284968;padding:5px;color:#e6f3ff;border-radius:6px}
+.studiesRow{grid-template-columns:repeat(4,minmax(0,1fr))}
+.studiesRow .study{grid-area:auto;height:210px;padding:0}
+#levels{overflow:auto;max-height:172px}#levels .levelRow{min-height:24px}
+#desk.focus :is(#overviewGrid,#rail,#intraday,#timeline,.studiesRow){display:none}
+@media(max-width:1050px){
+#overviewGrid,.studiesRow{grid-template-columns:repeat(2,minmax(0,1fr))}
+#gxBody{grid-template-columns:minmax(0,1fr) 280px}}
+@media(max-width:760px){
+#desk:not(.focus) .upper{grid-template-columns:minmax(0,1fr);grid-template-areas:"rail" "price";height:auto;grid-template-rows:auto 345px}
+#rail{flex-direction:row;gap:4px;padding:4px}#rail button{padding:7px;min-width:0}#rail strong,#rail b{font-size:13px}
+#rail small{font-size:10px}#gxBody{grid-template-columns:1fr}#gxBody aside{border-left:0}
+#overviewGrid .setupBox{display:block}#overviewGrid .card{padding:8px}
+#overviewGrid .direction{font-size:14px}#overviewGrid{font-size:12px;gap:6px}
+#overviewGrid .valueLine{align-items:flex-start;flex-wrap:wrap;gap:2px}#overviewGrid h2{font-size:13px}
+#intraday .bar h2{width:100%}#intraday select{max-width:52%}#gxPlot{min-height:210px}}
+@media(max-width:530px){.studiesRow{grid-template-columns:1fr}#overviewGrid .confirm{font-size:11px}#rail b{display:block}}

@@ -719,6 +719,8 @@ def overview(ctx):
     payload["warningStrip"] = strip(ctx, read, decision)
     from smart_flow import flow_view
     payload["smartFlow"] = flow_view(st.session_state, ctx, payload, prints_feed, default_premium)
+    from overview_archive import attach
+    attach(ctx, payload, decision, read)
     payload["chartControls"] = controls
     if (ctx.ticker in ("SPY", "QQQ", "SPX") and timeframe != "1D"
             and any(settings.get(key) for key in PROFILE_SWITCHES)):

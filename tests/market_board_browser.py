@@ -70,6 +70,7 @@ def smoke(page, url):
             page.evaluate("scrollTo(0, 0)")
             drawn()
             assert page.locator("#symbol").inner_text() == ticker
+            assert page.evaluate("""() => { const rect=s=>document.querySelector(s).getBoundingClientRect(); return rect("#intraday").top >= rect(".primary").bottom-1 && rect(".studiesRow").top >= rect("#intraday").bottom-1 }""")
             assert "Possible support" in page.locator("#gammaGuide").inner_text()
             assert "Crash" in page.locator("#warnings").inner_text() and "Rally" in page.locator("#warnings").inner_text()
             assert page.locator("#warnings .wrail").count()==2
@@ -79,7 +80,7 @@ def smoke(page, url):
                     const el = document.querySelector(selector);
                     const bounds = el.getBoundingClientRect();
                     return bounds.width > 0 && bounds.height > 0 && bounds.top >= 0 &&
-                        bounds.bottom <= innerHeight && bounds.left >= 0 && bounds.right <= innerWidth;
+                        bounds.bottom <= document.documentElement.scrollHeight+1 && bounds.left >= 0 && bounds.right <= innerWidth;
                 })"""), (width, height, ticker)
             toggle, menu = page.locator("#filterToggle"), page.locator("#priceFilters")
             assert menu.is_hidden() and toggle.get_attribute("aria-expanded") == "false"

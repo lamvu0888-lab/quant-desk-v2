@@ -128,6 +128,13 @@ def _chart_changed():
         if change.get("action") == "warnings" and change.get("ticker") == st.session_state.get("desk_ticker"):
             st.session_state["desk_page"] = "Market Warnings"
             return
+        if change.get("action") == "watch_symbol":
+            if change.get("ticker") != st.session_state.get("desk_ticker"):
+                return
+            if change.get("symbol") in ("SPX","SPY","QQQ"):
+                from ticker_workspace import select
+                select(change["symbol"])
+            return
         from smart_flow import handle_action
         from ticker_workspace import select
         handle_action(st.session_state,change,select)

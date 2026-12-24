@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="filters.css">
 <link rel="stylesheet" href="profile.css">
 <link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="overview.css">
 </head>
 <body>
 <main id="desk">
@@ -20,16 +21,7 @@
     <span class="preview"><i data-icon="lab"></i> Synthetic preview</span>
     <button class="icon" data-action="full" aria-label="Toggle full screen" title="Toggle full screen"><i data-icon="expand"></i></button>
   </header>
-  <div id="summary" class="card">
-    <div class="instrument">
-      <div class="name"><b id="symbol"></b><span id="name"></span></div>
-      <div class="quote"><strong id="spot"></strong><span id="change"></span></div>
-    </div>
-    <div class="stat" id="rangeBox"><label>Session range</label><div class="range"><span id="low"></span><span id="high"></span></div><div class="scale" id="rangeTrack"><i></i></div></div>
-    <div class="stat" id="netBox"><label>Net premium</label><div class="val"><b id="flowTotal"></b><svg id="flowMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
-    <div class="stat" id="gammaBox"><label>Net gamma <small>/ 1% move</small></label><div class="val"><b id="gex"></b><svg id="gexMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
-    <div class="stat" id="ivBox"><label>IV rank</label><div class="val"><b id="ivRank"></b><span id="iv30"></span></div></div>
-  </div>
+  <div id="overviewGrid"></div>
   <div id="delay" role="status" hidden></div>
   <div class="context">
     <span id="signal"></span><strong id="setup"></strong><span id="reason"></span>
@@ -40,6 +32,7 @@
   <div id="details" class="card" hidden></div>
   <button class="card" id="warnings" hidden></button>
   <div class="upper">
+    <aside class="card" id="rail"></aside>
     <section class="card primary">
       <div class="bar chartbar">
         <h2><button id="filterToggle" aria-expanded="false" aria-controls="priceFilters" title="Price chart filters">
@@ -158,6 +151,28 @@
         <button id="pin" data-action="clear" title="Clear selection" hidden></button>
       </div>
     </section>
+  </div>
+  <section id="intraday" class="card">
+    <div class="bar"><h2><b class="glyph">▂▅▇</b> Intraday GEX <span id="gxTitle"></span></h2>
+      <span class="grow"></span><select id="gxScope" aria-label="Saved expiration scope"></select>
+      <select id="gxDay" aria-label="Session"></select><div class="seg" id="gxRange"></div>
+    </div>
+    <div id="gxBody"><div id="gxPlot"></div><aside><div id="gxStats"></div><div id="gxInsight"></div></aside></div>
+    <div id="gxNote"></div>
+  </section>
+  <details class="card" id="timeline"><summary>Regime transitions &amp; decision history</summary>
+    <select id="gxAsOf" aria-label="Decision timestamp"></select><div id="gxEvent"></div></details>
+  <div id="summary" class="card">
+    <div class="instrument">
+      <div class="name"><b id="symbol"></b><span id="name"></span></div>
+      <div class="quote"><strong id="spot"></strong><span id="change"></span></div>
+    </div>
+    <div class="stat" id="rangeBox"><label>Session range</label><div class="range"><span id="low"></span><span id="high"></span></div><div class="scale" id="rangeTrack"><i></i></div></div>
+    <div class="stat" id="netBox"><label>Net premium</label><div class="val"><b id="flowTotal"></b><svg id="flowMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
+    <div class="stat" id="gammaBox"><label>Net gamma <small>/ 1% move</small></label><div class="val"><b id="gex"></b><svg id="gexMini" viewBox="0 0 68 26" aria-hidden="true"></svg></div></div>
+    <div class="stat" id="ivBox"><label>IV rank</label><div class="val"><b id="ivRank"></b><span id="iv30"></span></div></div>
+  </div>
+  <div class="studiesRow">
     <section class="card study nearest">
       <div class="bar"><h2><i data-icon="histogram"></i><span id="nearTitle">0DTE gamma</span></h2><span class="grow"></span><span id="nearExpiry"></span></div>
       <div id="nearNote" hidden></div>
@@ -243,5 +258,6 @@
 <script src="studies.js"></script>
 <script src="filters.js"></script>
 <script src="flow.js"></script>
+<script src="overview.js"></script>
 <script src="desk.js"></script>
 </body></html>

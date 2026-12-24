@@ -133,12 +133,12 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
       (height-29)*(domain[1]-domain[0]),y);
     const xt=ticks(layout.meta,x,width-profileWidth);
     Object.assign(layout,{width,height,showlegend:false,autosize:false,dragmode:'pan',uirevision:scope,
-      plot_bgcolor:'#10161f',paper_bgcolor:'#10161f',margin:{l:12,r:(width<450?52:65)+profileWidth,t:8,b:21,pad:0}});
+      plot_bgcolor:'#060f1a',paper_bgcolor:'#081422',margin:{l:12,r:(width<450?52:65)+profileWidth,t:8,b:21,pad:0}});
     layout.font.size=width<460?10:11;
     for(const [key,axis] of Object.entries(layout)){
       if(/^xaxis\d*$/.test(key))Object.assign(axis,xt,{range:x,autorange:false,automargin:false});
       if(/^yaxis\d*$/.test(key)){
-        Object.assign(axis,{gridcolor:'#253040',automargin:false,nticks:key==='yaxis'?(height<240?4:6):3});
+        Object.assign(axis,{gridcolor:'#16293c',automargin:false,nticks:key==='yaxis'?(height<240?4:6):3});
         if(key!=='yaxis')Object.assign(axis,{title:null,side:'right',nticks:height<210?2:3});
       }
     }
