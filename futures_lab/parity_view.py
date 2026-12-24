@@ -2,7 +2,7 @@
 from collections import defaultdict
 from statistics import median
 from .engine import SPEC,STRATEGIES,time_of,summarize
-from .parity import comparison,NAMES,EARLY,VERSION
+from .parity import comparison,NAMES,EARLY,VERSION,regime_selector_report
 from .parity_ai import RESULT
 
 def timing(s):
@@ -94,6 +94,26 @@ def panel(st,s,*,advisor=None):
         else:st.caption("AI advisory · Collecting evidence / configured OpenAI required")
         st.dataframe(comparison(s),hide_index=True,width="stretch")
         st.caption("Closed P/L only, starting at the research launch. Open positions and unfilled reservations stay separate.")
+        st.write("Regime selector · prospective shadow attribution")
+        if p.get("mode")=="PAPER_ONLY" and p.get("real_trading") is False and p.get("research_only") is True:
+            selector=regime_selector_report(p)
+            if not selector["observed_candidates"]:
+                st.info("Collecting evidence · no decision-time selector labels saved. Earlier trades are not relabeled.")
+            else:
+                st.caption("Same observed enhanced fills, grouped by frozen preferences; not a filtered-account replay. No entry is blocked by this selector.")
+                st.dataframe([{"Hypothesis":v,"Preference":k,
+                    "Pending attempts":selector["candidate_labels"][v][k]["pending"],
+                    "Rejected attempts":selector["candidate_labels"][v][k]["rejected"],
+                    "Closed trades":b["closed"],"Signal times":b["distinct_signal_times"],
+                    "Net P/L":b["net_pnl"] if b["closed"] else None,"Win %":b["win_rate"]}
+                    for v in ("native","with_cash") for k,b in selector[v].items()],
+                    hide_index=True,width="stretch")
+                st.caption(f"{selector['open']} open · {selector['pending']} pending in enhanced books. Unverified labels include earlier or ambiguous history. Counts overlap across hypotheses and books.")
+                if selector["coverage_partial"] or selector["invalid_closed_rows"] or selector["duplicate_closed_rows"]:
+                    st.warning("Coverage partial or ledger rows excluded. Do not interpret unobserved windows as zero P/L.")
+        else:
+            st.info("Selector attribution unavailable · not a verified paper research state.")
+
         if p.get("positions"):
             st.write("Research open positions")
             st.dataframe([dict(strategy=k,**v) for k,v in p["positions"].items()],hide_index=True)
@@ -123,3 +143,4 @@ def learning(j):
     st.write("Cumulative comparison · completed forward sessions")
     st.caption(f"{partial} partial, open or unresolved sessions excluded. At least 15 completed sessions required for 10 development + 5 chronological held-out sessions. Descriptive only.")
     st.dataframe(stats,hide_index=True,width="stretch")
+
