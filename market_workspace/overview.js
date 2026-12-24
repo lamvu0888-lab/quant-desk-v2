@@ -25,16 +25,24 @@ const overview=(()=>{
       '<small>'+esc(last?'Prior '+last[7]+' · '+time(transition[0])+' ET':'Transition unavailable')+'</small>')+
     wrap('Signal Status','<div class="setupBox"><div><div class="direction '+tone(s.status==='ENTER LONG'?1:['ENTER SHORT','EXIT','AVOID'].includes(s.status)?-1:0)+'">'+esc(status)+'</div>'+esc(s.setup)+line('Entry score',num(s.score)?price(s.score)+'/100':'—')+'</div><div>'+checks+'</div></div><small>'+esc(s.reason)+'</small>')+
     wrap('Key Levels · '+d.ticker,levels.map(([k,v,c],i)=>'<button class="valueLine" data-guideprice="'+v+'" data-key="'+esc(k)+'" title="'+esc(k)+'"><span>'+esc(k)+'</span><b style="color:'+c+'">'+price(v)+'</b></button>').reduce((a,v,i)=>a+(i===5?'<details><summary>More levels</summary>':'')+v,'')+(levels.length>5?'</details>':'')+(levels.length?'':'Awaiting verified levels'))+
-    wrap('Market Internals',line(num(net)?"Net flow · 5m":"Movement flow",cash(net??w.flow),tone(net??w.flow))+line((d.delta?.symbol||'Volume')+' delta',price(cv),tone(cv))+line('IV rank',num(d.ivRank)?price(100*d.ivRank)+'%':'—')+line('Dealer GEX',cash(d.gex),tone(d.gex))+'<small>'+esc((d.delta?.source||'Delta unavailable')+' · Tradytics '+d.health.gamma.state+' '+(d.health.gamma.time||''))+'<br>VIX / breadth / A–D unavailable</small>');
+    wrap('Market Internals',line(num(net)?"Net flow · 5m":"Movement flow",cash(net??w.flow),tone(net??w.flow))+line((d.delta?.symbol||'Volume')+' delta',price(cv),tone(cv))+line('IV rank',num(d.ivRank)?price(100*d.ivRank)+'%':'—')+line('Dealer GEX',cash(d.gex),tone(d.gex))+'<small>'+esc(d.scope)+' · '+esc(d.session)+'</small>'+'<small>'+esc((d.delta?.source||'Delta unavailable')+' · Tradytics '+d.health.gamma.state+' '+(d.health.gamma.time||''))+'<br>VIX / breadth / A–D unavailable</small>');
    if(prev!==text){
      const open=$('overviewGrid').querySelector('details')?.open;
      $('overviewGrid').innerHTML=text;prev=text;
      if(open&&$('overviewGrid').querySelector('details'))$('overviewGrid').querySelector('details').open=true;
    }
-   $('rail').innerHTML=['SPX','SPY','QQQ'].map(k=>{
-     const on=k===d.ticker,q=on?d.spot:d.peers?.[k]?.price;
-     return '<button data-watch="'+k+'" aria-pressed="'+on+'"><strong>'+k+'</strong><b>'+price(q)+'</b><small>'+esc(on?d.provider+' · '+(d.quoteTime||'—')+' ET':d.peers?.[k]?.stamp||'Open chart ↗')+'</small></button>';
+   const summary=$('gammaBox').querySelector('label');
+   summary.textContent='GEX / 1% · '+d.scope;
+   summary.style.whiteSpace='normal';
+   const watch=['SPX','SPY','QQQ'].map(k=>{
+     const on=k===d.ticker,local=on&&!num(d.spot)?r:null;
+     const q=on?(d.spot??local?.[19]):d.peers?.[k]?.price;
+     return '<button data-watch="'+k+'" aria-pressed="'+on+'"><strong>'+k+'</strong><b>'+price(q)+'</b><small>'+esc(local?'Saved scan · '+time(local[0])+' ET':on?d.provider+' · '+(d.quoteTime||'—')+' ET':d.peers?.[k]?.stamp||'Open chart ↗')+'</small></button>';
    }).join('');
+   if($('rail').lastWatch!==watch){
+     $('rail').lastWatch=watch;
+     $('rail').innerHTML=watch;
+   }
  }
  function plot(rows,a,issue){
    const box=$('gxPlot'),canvas=document.createElement('canvas'),tip=document.createElement('output');
@@ -103,7 +111,7 @@ const overview=(()=>{
      if(select.lastMarkup!==html){select.innerHTML=html;select.lastMarkup=html}
      select.value=val;
    };
-   $('gxTitle').textContent='· '+d.ticker;
+
    options('gxScope',scopes.map(s=>[s,s]),scope);
    options('gxDay',dates.slice(0,length).map((day,i)=>[i,(i===1?'Prev · ':'')+day]),offset);
    $('gxRange').innerHTML=[1,2,5,20].map(n=>'<button data-window="'+n+'" aria-pressed="'+(n===length)+'">'+(n===2?'Prev':n+'D')+'</button>').join('');
@@ -112,7 +120,7 @@ const overview=(()=>{
    const cutoff=chosen?Number(chosen):a.asof,events=all.filter(x=>x[0]<=cutoff);
    options('gxAsOf',[['','Latest saved decision'],...all.map((x,i)=>[x[0],time(x[0])+' ET · '+(x[7]||'—')+' · '+x[10]+(i&&x[7]!==all[i-1][7]?' • transition':'')])],chosen);
    const last=events.at(-1),prior=events.at(-2);
-   $('gxEvent').textContent=last?[time(last[0])+' ET',last[6],last[7],last[8]===1?'Bullish':last[8]===-1?'Bearish':'Neutral',last[9],last[16]?'Compressed':'',last[17]?'Break '+last[17]:'',last[18]?'Sweep '+last[18]:'',last[10],last[11],last[13],...[['GEX',3],['Flow',14],['Est. CVD',15],['Cross-market proxy',21]].map(([label,i])=>label+' '+(i===3||i===14?cash:price)(last[i])+' (Δ '+(num(last[i])&&num(prior?.[i])?(i===3||i===14?cash:price)(last[i]-prior[i]):'—')+')')].filter(Boolean).join('  ·  '):'No saved movement records';
+   $('gxTitle').textContent='· '+d.ticker+' · '+(scope?.split(' · ')[0]||'Unverified')+(scope!==d.scope||offset?' · Archive':'');
    const map=new Map(),conflicts=new Set();let gap=false;
    for(const x of events){
      if(!num(x[2])||!num(x[3])||!num(x[4])||x[4]>cutoff||x[2]>x[4]){gap=true;continue}
@@ -126,6 +134,7 @@ const overview=(()=>{
      else if(old[3]!==d.gex)conflicts.add(d.modelTime);
      else old[4]??=d.modelReceipt;
    }
+   $('gxEvent').textContent=last?[time(last[0])+' ET',last[6],last[7],last[8]===1?'Bullish':last[8]===-1?'Bearish':'Neutral',last[9],last[16]?'Compressed':'',last[17]?'Break '+last[17]:'',last[18]?'Sweep '+last[18]:'',last[10],last[11],last[13],...[['GEX',3],['Flow',14],['Est. CVD',15],['Cross-market proxy',21]].map(([label,i])=>i===3&&(conflicts.has(last[2])||conflicts.has(prior?.[2]))?'GEX unavailable (conflict)':label+' '+(i===3||i===14?cash:price)(last[i])+' (Δ '+(num(last[i])&&num(prior?.[i])?(i===3||i===14?cash:price)(last[i]-prior[i]):'—')+')')].filter(Boolean).join('  ·  '):'No saved movement records';
    const rows=[];
    let interrupted=false;
    for(const row of [...map.values()].sort((x,y)=>x[2]-y[2])){
@@ -143,7 +152,7 @@ const overview=(()=>{
    $('gxStats').innerHTML=stat(history?'Last saved':stale?'Stale model':'Net GEX',v)+stat('Updates',rows.length,price)+[5,15,30].map(n=>stat('Δ '+n+'m',diff(n))).join('')+stat('Open',open)+stat('High',m?Math.max(...vals):null)+stat('Low',m?Math.min(...vals):null)+stat('Net Δ',num(open)?v-open:null)+stat('Model ET',ts,time)+stat('Receipt ET',m?.[4],time);
    const five=diff(5),direction=num(five)?(five===0?'Unchanged':five>0?'More positive':'More negative')+' over 5m. '+(Math.abs(v)>Math.abs(v-five)?'Magnitude grew.':Math.abs(v)<Math.abs(v-five)?'Magnitude fell.':''):'5m comparison unavailable.';
    $('gxInsight').innerHTML='<b>◇ GEX Insight</b>'+(!m?'No comparable model observation.':(v<0?'Negative gamma may amplify moves in either direction. ':v>0?'Positive gamma may favor pinning. ':'At zero. ')+direction);
-   if(m&&last&&last[2]===ts&&num(last[19])){
+   if(m&&last&&last[2]===ts&&(history||!stale)&&num(last[19])){
      const area=(last[22]||[]).filter(x=>num(x[1])).sort((x,y)=>Math.abs(x[1]-last[19])-Math.abs(y[1]-last[19]))[0];
      if(area){
        const dist=Math.abs(area[1]-last[19]);
@@ -152,6 +161,8 @@ const overview=(()=>{
      }
      if(typeof last[16]==='boolean'&&v!==0)$('gxInsight').append(' '+(last[16]?(v<0?'Compression contrasts with expansion risk.':'Compression is consistent with pinning.'):'Structure: '+(last[7]||'unknown')+'.'));
    }
+   if(!history&&stale)$('gxInsight').textContent='Stale model. Live interpretation withheld.';
+   if(!m&&a.issue)$('gxInsight').textContent=a.issue;
    $('gxNote').textContent=[dates[offset],scope,'Tradytics · strike model · USD per 1% move',m?(chosen?(stale?'Stale at decision':'At decision'):history?'Historical':stale?'STALE':'Latest')+' · age '+age+'s · receipt age '+(num(m[4])?Math.round((cutoff-m[4])/1000)+'s':'—'):'Unavailable','Cash hours · saved steps only · ET · — missing',conflicts.size?conflicts.size+' conflicts excluded':'',a.unidentified?a.unidentified+' unclassified':'',a.missing?a.missing+' missing or unverified':'',chosen?'As-of applies to GEX and history only':''].filter(Boolean).join('   •   ');
  }
  function send(action,args){
