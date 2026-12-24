@@ -129,6 +129,7 @@ def smoke(page, url):
     drawn()
     assert orders() == auto_count
     # Click through Plotly's interaction layer, not directly on a hidden path.
+    page.locator('#chart').evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
     box = page.locator('#chart .scatterlayer path.point').first.bounding_box()
     page.mouse.click(box['x'] + box['width']/2, box['y'] + box['height']/2)
     page.locator("#pin").wait_for()
