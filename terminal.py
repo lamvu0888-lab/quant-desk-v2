@@ -270,7 +270,7 @@ def symbol_bar(ctx, *, show_scope=True):
 
 
 def main():
-    st.set_page_config(page_title="Quant Desk | Options Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="auto")
+    st.set_page_config(page_title="Quant Desk | Options Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(STYLE, unsafe_allow_html=True)
     from live_updates import install
     install()
@@ -308,6 +308,8 @@ def main():
         active = st.session_state["desk_page"]
         choices = (*PRIMARY_PAGES, active) if active in RESEARCH_TOOLS else PRIMARY_PAGES
         page = st.selectbox("Workspace", choices, format_func=lambda value: NAV_LABELS.get(value, value), key="desk_page")
+    from overview_nav import render as render_nav
+    render_nav(page, go_to)
     workspace_page = page
     if page == "Labs":
         st.title("Labs")
@@ -511,6 +513,14 @@ def main():
 
     # The morning snapshot has its own clock. Quote updates never rebuild it.
     if page == "Overview":
+        if journal and not preview and ticker in ("SPX","SPY","QQQ"):
+            from overview_archive import history_component
+
+            @st.fragment(run_every=None if paused or not is_open else 60)
+            def archived_models():
+                history_component(journal,ticker,active_session(datetime.now(UTC)))
+
+            archived_models()
         from morning_overview import render_morning
 
         @st.fragment(run_every=None if preview or paused else 10)

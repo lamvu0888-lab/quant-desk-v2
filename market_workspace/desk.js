@@ -159,7 +159,7 @@
     const d=data;
     const candidates=[['Call wall',d.callWall,'var(--green)'],['Gamma flip',d.flip,'var(--purple)'],
       ['Put wall',d.putWall,'var(--red)'],['Spot',d.spot,'#e9f2ff'],...d.levels.map(l=>[l.name,l.price,l.name.endsWith('high')?'var(--blue)':'var(--gold)'])];
-    levels=candidates.filter(l=>num(l[1])).slice(0,6).sort((a,b)=>b[1]-a[1]);
+    levels=candidates.filter(l=>num(l[1])).sort((a,b)=>b[1]-a[1]);
     const html=levels.map(([name,value,color],i)=>{
       const diff=d.spot?100*(value/d.spot-1):null,spot=name==='Spot';
       const tag=spot?'div':'button';
@@ -317,6 +317,7 @@
     if(offline)buttons('symbol',data.ticker);
     $('chartMatches').hidden=Boolean(offline)||!['SPX','SPY','QQQ'].includes(data.ticker);
     stats();warnings();gammaGuide();sources();levelsPanel();premium();ladder(reset);tape();
+    overview(data,levels,post,Boolean(offline));
     filters.update(data,Boolean(offline));
     studies.update(data);
     if(pin){
@@ -353,6 +354,7 @@
   }
   $('desk').addEventListener('click',async e=>{
     const b=e.target.closest('button');if(!b||!data)return;
+    if(b.closest('#gxRange,#rail'))return;
     if(b.closest('#priceFilters,#filterToggle,#profileReadout'))return;
     const attr=b.dataset;
     if(b.id==='chartMatches'){
@@ -379,6 +381,7 @@
       post('setComponentValue',{dataType:'json',value:{interval:attr.period,request:Date.now()}});
       return;
     }
+    if(attr.guideprice!==undefined)return select({key:attr.key,price:Number(attr.guideprice),title:b.title});
     if(attr.near!==undefined){
       const price=Number(attr.near);
       return select({key:attr.key,price,title:b.title});
@@ -416,9 +419,39 @@
     parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...payload},'*');
   }
   if(embedded && !$('sampleData')) {
+    let bus, key, saved, owner;
+    function connect(payload){
+      const id=payload.channel||payload.archiveChannel;
+      if(key===id)return;
+      bus?.close();bus=null;key=id;saved=null;
+      if(!id||!window.BroadcastChannel)return;
+      bus=new BroadcastChannel(id);
+      bus.onmessage=({data:msg})=>{
+        if(owner){
+          if(msg==='ready')bus.postMessage(owner.history);
+          else if(Number.isInteger(msg)&&msg>=0&&msg<20)
+            post('setComponentValue',{dataType:'json',value:{ticker:owner.ticker,offset:msg}});
+        }else if(data&&data.archiveChannel===key&&msg&&typeof msg==='object'){
+          saved=msg;data.archive=saved;
+          if(!msg.offset)data.peers=msg.peers;
+          overview(data,levels,post,false);
+        }
+      };
+      if(!payload.archiveOnly)bus.postMessage('ready');
+    }
     window.addEventListener('message',e=>{
       if(e.source!==parent||e.data?.type!=='streamlit:render'||!e.data.args?.data)return;
-      render(e.data.args.data);
+      const payload=e.data.args.data;
+      connect(payload);
+      if(payload.archiveOnly){
+        owner=payload;
+        $('desk').hidden=true;
+        bus?.postMessage(payload.history);
+        return;
+      }
+      if(saved){payload.archive=saved;if(!saved.offset)payload.peers=saved.peers}
+      payload.pickDay=index=>bus?.postMessage(index);
+      render(payload);
     });
     let last=0;
     new ResizeObserver(()=>{
