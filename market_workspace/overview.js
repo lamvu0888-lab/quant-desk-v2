@@ -8,7 +8,27 @@ const overview=(()=>{
  const time=t=>num(t)?clock.format(t):'—', line=(k,v,c='')=>'<div class="valueLine">'+esc(k)+'<b class="'+c+'">'+esc(v)+'</b></div>';
  let length=1,scope='',identity='',chosen='',prev='',plotKey='',draw=()=>{},current;
  const wrap=(title,s)=>'<section class="card"><h2>'+esc(title)+'</h2>'+s+'</section>';
+ function outlook(d) {
+   const box=$('dailyOutlook'),p=d.outlook,live=d.status==='OPEN'&&d.mode==='Live';
+   box.hidden=!p||!live;
+   if(box.hidden){box.replaceChildren();return}
+   const levels=(d.levels||[]).map(x=>x.price).filter(v=>num(v)&&v>0&&num(d.spot));
+   const lo=Math.max(...levels.filter(v=>v<d.spot)),hi=Math.min(...levels.filter(v=>v>d.spot));
+   const condition=(side,v)=>{
+     if(p.direction===side && num(p.trigger)&&num(p.invalidation)&&['Ready','Triggered'].includes(p.state))
+       return '5m close '+(side>0?'above ':'below ')+price(p.trigger)+' with flow · invalid back through '+price(p.invalidation);
+     return num(v)?'Watch '+price(v)+' with aligned flow · invalid on failed hold':'No verified boundary';
+   };
+   const items=[['Daily Market Outlook', [d.session+' · '+d.time+' ET',p.bias,p.state,
+      num(p.agreement)?p.agreement+'/2 agreement':'Agreement unavailable'].filter(Boolean).join(' · ')],
+     ['A   /   Bullish',condition(1,hi)],
+     ['B   /   Rotation',num(lo)&&num(hi)?price(lo)+' – '+price(hi)+' · invalid on sustained break':'Range unavailable'],
+     ['C   /   Bearish',condition(-1,lo)]];
+   const markup=items.map(([name,text])=>'<div><b>'+esc(name)+'</b>'+esc(text)+'</div>').join('');
+   if(box.innerHTML!==markup)box.innerHTML=markup;
+ }
  function cards(d,levels,events){
+   outlook(d);
    const s=d.decision,w=d.evidence||{},r=events.at(-1),side=w.side,dir=side===1?'Bullish':side===-1?'Bearish':'Unresolved';
    const last=events.findLast(x=>x[6]!==r?.[6]||x[7]!==r?.[7]);
    const transition=last&&events[events.indexOf(last)+1];
@@ -99,6 +119,26 @@ const overview=(()=>{
    canvas.onpointerleave=e=>{if(e.pointerType==='mouse')tip.hidden=true};
    draw();
  }
+ // Fixed decision-time pairs, one sample per model. Underlying observations only.
+ function response(events,conflicts){
+   const samples=[[],[]],used=new Set();
+   let end=-Infinity;
+   for(let i=0;i<events.length;i++){
+     const x=events[i],t=x[0],model=x[2];
+     if(t<end||!num(model)||!num(x[3])||!num(x[4])||!x[20]||!num(x[19])||x[19]<=0||
+        x[3]===0||used.has(model)||conflicts.has(model)||model>x[4]||x[4]>t||t-model>420000)continue;
+     let y=x;
+     for(let j=i+1;j<events.length&&y[0]<t+300000;j++){
+       const z=events[j];
+       if(z[0]-y[0]>90000||z[20]!==x[20]||!num(z[19])||z[19]<=0)break;
+       y=z;
+     }
+     if(y[0]<t+300000||y[0]>t+315000)continue;
+     samples[x[3]>0?0:1].push(Math.abs(y[19]/x[19]-1)*10000);
+     used.add(model);end=y[0];
+   }
+   return samples.map((a,i)=>(i?'−GEX':'+GEX')+' · '+(a.length?(a.reduce((x,y)=>x+y,0)/a.length).toFixed(1)+' bp (n='+a.length+')':'—')).join('   /   ');
+ }
  function update(){
    const {d,post,offline}=current,a=d.archive||{},dates=a.dates||[d.session],offset=a.offset||0;
    const key=[d.ticker,d.session,d.scope,offset].join('|');
@@ -142,6 +182,7 @@ const overview=(()=>{
      if(interrupted)row.break=true;
      rows.push(row);interrupted=false;
    }
+   $('gxResponse').textContent='Mean absolute move · 5m to 5m15s after saved decision · '+response(events,conflicts)+' · Non-overlapping observations, one per model. No direction inferred.';
    const tag=JSON.stringify([key,scope,a.issue,rows.map(x=>[x[2],x[3],x[4],x.break])]);
    if(tag!==plotKey){plotKey=tag;plot(rows,a,a.issue||(d.mode==='Preview'?'Preview · journal disconnected':null))}
    const m=rows.at(-1),v=m?.[3],ts=m?.[2],age=m?Math.round((cutoff-ts)/1000):null;
