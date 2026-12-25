@@ -53,3 +53,13 @@
 #overviewGrid .valueLine{align-items:flex-start;flex-wrap:wrap;gap:2px}#overviewGrid h2{font-size:13px}
 #intraday .bar h2{width:100%}#intraday select{max-width:52%}#gxPlot{min-height:210px}}
 @media(max-width:530px){.studiesRow{grid-template-columns:1fr}#overviewGrid .confirm{font-size:11px}#rail b{display:block}}
+
+#dailyOutlook:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:10px;background:#091524}
+#dailyOutlook div{padding:10px 13px;color:#bacfe6;line-height:1.45;font-size:12px;border-left:1px solid #1d334d}
+#dailyOutlook b{display:block;color:#91c9ff;font-size:13px;margin-bottom:4px}
+#dailyOutlook div:nth-child(2) b{color:var(--green)}
+#dailyOutlook div:nth-child(3) b{color:var(--gold)}
+#dailyOutlook div:nth-child(4) b{color:var(--red)}
+@media(max-width:900px){#dailyOutlook:not([hidden]){grid-template-columns:1fr 1fr}}
+@media(max-width:500px){#dailyOutlook:not([hidden]){grid-template-columns:1fr}}
+#gxResponse{padding-top:6px;color:#c4a8ff;font-size:12px}
