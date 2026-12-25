@@ -627,11 +627,11 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         profiles = [t for t in trades if t.get("track") in PROFILE_BOOKS]
         if selected_symbol is None:
             status = st.empty()
+            cards = st.empty()
             heading_panel = st.empty()
             positions_panel = st.empty()
             seen_fills = set()
             watch_start = now
-            cards = st.empty()
             notice = st.empty()
             overview, compare, details, research = st.tabs(["Overview", "Strategies", "Trades", "Research"])
             with overview:
