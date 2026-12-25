@@ -323,7 +323,7 @@ def main():
                                     key="executor_view", label_visibility="collapsed") == "Mock & costs":
                 page = "Execution Lab"
         if page == "Learning":
-            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Time-of-Day Learning", "Futures intelligence", "Options models"],
+            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Profit quality", "Time-of-Day Learning", "Futures intelligence", "Options models"],
                                          key="learning_view")
         if page != "Learning" or learning_view != "Options models":
             # Preserve the global selections while hiding unrelated ticker and option controls.
@@ -333,11 +333,13 @@ def main():
             mode = st.sidebar.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode") or "Live"
             if mode == "Preview":
                 st.caption("Preview · Switch to Live for saved paper records.")
-            if page == "Learning" and learning_view == "Time-of-Day Learning":
+            if page == "Learning" and learning_view in ("Profit quality", "Time-of-Day Learning"):
                 from futures_lab.time_performance import read_only_connection
                 from futures_lab.time_view import learning_panel
                 path = config_value(local, "MONITOR_JOURNAL_PATH", ROOT / "monitor_data/runtime/quant_desk.sqlite3")
                 dsn = config_value(local, "MONITOR_JOURNAL_DSN")
+                if learning_view == "Profit quality":
+                    from profit_quality import panel as learning_panel
                 learning_panel(None if mode == "Preview" else lambda: read_only_connection(path, dsn))
                 return
             journal = None if mode == "Preview" else journal_resource(

@@ -24,6 +24,8 @@ class Totals:
     exits: int = 0
     closed: int = 0
     wins: int = 0
+    profits: int = 0
+    losses: int = 0
     invalid: int = 0
 
     @property
@@ -60,8 +62,12 @@ class Performance:
                 else:
                     result.marked += round(value * 100)
         if not outstanding and exits and all(time_or_none(t) and numeric(n) is not None for t, n in exits):
-            book.closed += 1
-            book.wins += int(sum(round(numeric(n) * 100) for _, n in exits) > 0)
+            net = sum(round(numeric(n) * 100) for _, n in exits)
+            for totals in (book, self.combined):
+                totals.closed += 1
+                totals.wins += int(net > 0)
+                totals.profits += max(0, net)
+                totals.losses += max(0, -net)
         for timestamp, amount in exits:
             at, value = time_or_none(timestamp), numeric(amount)
             if at is None or value is None:
@@ -166,7 +172,7 @@ _STYLE = """
 <style>
 .qd-pl {font-variant-numeric:tabular-nums;color:#edf3ff;background:linear-gradient(110deg,#142438,#101a29);
         border:1px solid #334459;border-radius:12px;overflow:auto}
-.qd-pl .numbers {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:14px;padding:18px}
+.qd-pl .numbers {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;padding:12px}
 .qd-pl .marks {padding:10px 18px;border-top:1px solid #334459;color:#c2d3e5;font-size:14px;overflow-wrap:anywhere}
 .qd-pl .marks .delayed {color:#ffda83}
 .qd-pl .numbers div {color:#b9c9db;font-size:14px}
@@ -220,6 +226,11 @@ def panels(trades, now, swing=None, ticker="All"):
         ("Estimated open P/L" if estimate else "Open P/L", open_value),
     ]
     cards = "".join(f"<div>{label}{_usd(value)}</div>" for label, value in metrics)
+    if not combined.invalid:
+        pf = f"{combined.profits / combined.losses:.2f}" if combined.losses else "—"
+        avg = (combined.profits - combined.losses) / combined.closed if combined.closed else None
+        cards += (f'<div>Closed PF · {combined.closed} trades<b>{pf}</b></div>'
+                  f'<div>Expectancy · closed{_usd(avg)}</div>')
     details = ""
     if combined.missing and swing is not None:
         details = f'<div class="marks">Intraday total · all time {_usd(report.intraday_total)}'

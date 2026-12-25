@@ -157,6 +157,8 @@ def attach(ctx, data, decision, read):
         if data.get("gex") is not None and timing.get("dealer_state")=="Verified":
             data["modelTime"]=stamp(timing.get("dealer_model_at"))
             data["modelReceipt"]=stamp(timing.get("dealer_received_at"))
+        plan=read.get("plan") or {}
+        data["outlook"]={key:plan.get(key) for key in ("bias","state","agreement","direction","trigger","invalidation")}
         watch=decision.get("movement_v3") or {}
         data["evidence"]=dict(structure=watch.get("type"),side=watch.get("side"),
             compressed=(watch.get("features") or {}).get("compressed"),
