@@ -694,8 +694,12 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         research_ready = is_demo or research_allowed(now)
         with research:
             st.caption("Saved reports · Historical calculations are deferred during trading.")
-            learning, gemini, advanced = st.tabs(["Daily learning", "ABC comparison", "Experiments"],
-                                                 key="paper_research_tabs", on_change="rerun")
+            # A segmented selector has explicit widget state and does not render
+            # hidden research sections (including on Streamlit app reruns).
+            research_choice = st.segmented_control(
+                "Research section", ["Daily learning", "ABC comparison", "Experiments"],
+                default="Daily learning", key="paper_research_tabs") or "Daily learning"
+            learning, gemini, advanced = st.container(), st.container(), st.container()
         snapshot = [trades, reports, now, heartbeat, swing, scans]
 
         def matches(t):
@@ -891,16 +895,18 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         st.download_button("Download exit fills", shown.to_csv(index=False), "paper-exits.csv")
                 ledger()
         with gemini:
-            if is_demo:
+            if research_choice != "ABC comparison":
+                pass
+            elif is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
             elif not research_ready:
                 deferred(st)
-            elif gemini.open:
+            else:
                 paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), scoped=bool(selected_symbol))
         with advanced:
-            if not research_ready:
+            if research_choice == "Experiments" and not research_ready:
                 deferred(st)
-            if research_ready and advanced.open and not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
+            if research_ready and research_choice == "Experiments" and not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
                 group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
                 slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
                 try:
@@ -920,7 +926,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
                                        **{k:v for k,v in row.items() if k!="Standard UTC"}}
                                       for row in pairs], hide_index=True)
-            if research_ready and advanced.open and not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
+            if research_ready and research_choice == "Experiments" and not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
                 from contextlib import closing
                 try:
                     with closing(read_connection()) as db:
@@ -952,7 +958,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         st.dataframe(comparison, hide_index=True)
                     else:
                         st.info("Waiting for the first eligible breakout paper fill.")
-            if research_ready and advanced.open and not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
+            if research_ready and research_choice == "Experiments" and not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
                 from contextlib import closing
                 from exit_performance import replay_premium_baseline, summarize as exit_summary
                 group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime","entry score","confirmation","stop method","contract selection"])
@@ -1032,7 +1038,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                        "Adaptive TP2": b["plan"].get("tp2") if b["state"] != "SKIPPED" else None}
                                       for a, b in pairs], hide_index=True)
         with learning:
-            if not learning.open:
+            if research_choice != "Daily learning":
                 return
             days = {report["day"] for report in reports
                     if is_demo or completed_date(report["day"], now)}
@@ -1045,13 +1051,12 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                 return
             chosen = st.selectbox("Session", sorted(days, reverse=True))
             if show_profiles and research_ready:
-                with st.expander("Volume profile & market structure · Paper ledger",
-                                 key="paper_profile_learning", on_change="rerun") as profile_learning:
-                    if profile_learning.open:
-                        st.caption("Each strategy has a separate book and can hold the same option. "
-                                   "Reserved counts include only recorded reservations. P/L and win rate use closed trades only. "
-                                   "Check session evidence for scan coverage.")
-                        st.dataframe(_profile_summary(profiles, chosen), hide_index=True, width="stretch")
+                if st.toggle("Volume profile & market structure · Paper ledger",
+                             key="paper_profile_learning"):
+                    st.caption("Each strategy has a separate book and can hold the same option. "
+                               "Reserved counts include only recorded reservations. P/L and win rate use closed trades only. "
+                               "Check session evidence for scan coverage.")
+                    st.dataframe(_profile_summary(profiles, chosen), hide_index=True, width="stretch")
             if not is_demo:
                 from contextlib import closing
                 from paper_worker_report import _StatusReader
