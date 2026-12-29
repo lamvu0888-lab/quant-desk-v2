@@ -90,12 +90,17 @@ def snapshot_label(day, at, now, market):
 
 
 def _time_research(st, connect, root):
-    # Streamlit expanders otherwise execute their hidden body on every poll.
+    # Do not start historical analytics in a live polling fragment just
+    # because a collapsed section exists. The user opens the report explicitly.
     from .time_view import paper_panel
-    with st.expander("Performance by Time · after-close research",
-                     key="qd_tod_" + root, on_change="rerun") as research:
-        if research.open:
-            paper_panel(connect, root)
+    from research_schedule import deferred, research_allowed, show_summary
+    st.subheader("Performance by Time")
+    if not research_allowed(datetime.now(timezone.utc)):
+        deferred(st)
+        show_summary(st, "futures_tod_paper_" + root)
+        return
+    if st.toggle("Show after-close time research", key="qd_tod_" + root):
+        paper_panel(connect, root, heading=False)
 
 
 def public_book(connect, root):
