@@ -63,7 +63,9 @@ def test_lookup_permissions_empty_chain_and_unavailable_index_terms():
 
 @pytest.mark.parametrize("page",["Overview","Movement Detector","Trade Plan","Contracts","Positioning",
                                 "Forecast","Data Health","Options Flow","Volatility","Dark Pool","Signals","Learning","Scanner","Money Map","TradingView"])
-def test_switch_tickers_on_workspace(page, overview_payload):
+def test_switch_tickers_on_workspace(page, overview_payload, monkeypatch):
+    if page=="Learning":
+        monkeypatch.setattr("research_schedule.research_allowed",lambda now: False)
     app=AppTest.from_file(Path(__file__).resolve().parents[1]/"terminal.py",default_timeout=25)
     app.session_state["desk_page"]=page
     app.session_state["desk_mode"]="Preview"
