@@ -89,6 +89,15 @@ def snapshot_label(day, at, now, market):
     return "Current session" if age <= 90 else "Stale snapshot"
 
 
+def _time_research(st, connect, root):
+    # Streamlit expanders otherwise execute their hidden body on every poll.
+    from .time_view import paper_panel
+    with st.expander("Performance by Time · after-close research",
+                     key="qd_tod_" + root, on_change="rerun") as research:
+        if research.open:
+            paper_panel(connect, root)
+
+
 def public_book(connect, root):
     import streamlit as st
     st.subheader(root+" Paper Lab")
@@ -103,8 +112,7 @@ def public_book(connect, root):
         return
     if not record:
         st.info("No recorded "+root+" session yet. Collection requires verified bars and quotes during market hours.")
-        from .time_view import paper_panel
-        paper_panel(connect,root)
+        _time_research(st,connect,root)
         return
     day, at, s = record
     now = datetime.now(timezone.utc)
@@ -150,8 +158,7 @@ def public_book(connect, root):
         if timing:st.dataframe(timing,hide_index=True,width="stretch")
         else:st.caption("Collecting measured signal-to-paper-decision timings.")
         st.caption("Excludes market-data detection time and dashboard refresh. Legacy records without actual decision timing are not inferred.")
-    from .time_view import paper_panel
-    paper_panel(connect,root)
+    _time_research(st,connect,root)
     _render_history(st, connect, root, day, s)
     from .parity_view import panel
     panel(st,s)
