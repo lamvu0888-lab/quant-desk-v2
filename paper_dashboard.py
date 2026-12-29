@@ -461,6 +461,20 @@ def _profile_summary(trades, session):
     return summary
 
 
+def _read_paper_meta(db, *, include_reports=True):
+    """Read historical reports only on an app rerun, not a quote poll."""
+    reports, meta = [], {}
+    query = "SELECT key,body FROM qd_paper_meta WHERE key='heartbeat'"
+    if include_reports:
+        query += " OR key LIKE 'review:%'"
+    for name, raw in db.execute(query + " ORDER BY key DESC"):
+        if name.startswith("review:"):
+            reports.append(json.loads(raw))
+        else:
+            meta[name] = json.loads(raw)
+    return reports, meta
+
+
 def dashboard(selected_symbol=None, *, preview=None, paused=False):
     import pandas as pd
     import streamlit as st
@@ -569,19 +583,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         finally:
             db.close()
 
-    def live_data():
+    def live_data(*, include_reports=True):
         now = clock()
         db = read_connection()
         try:
             rows = [
                 json.loads(raw) for (raw,) in db.execute("SELECT body FROM qd_paper_trade ORDER BY origin,id")
             ]
-            reports, meta = [], {}
-            for name, raw in db.execute("SELECT key,body FROM qd_paper_meta ORDER BY key DESC"):
-                if name.startswith("review:"):
-                    reports.append(json.loads(raw))
-                else:
-                    meta[name] = json.loads(raw)
+            reports, meta = _read_paper_meta(db, include_reports=include_reports)
             swing = None
             if selected_symbol is None and include_swing:
                 try:
@@ -681,9 +690,12 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             slots = [column.empty() for column in st.columns(4)]
             health = st.empty()
             positions, history = st.tabs(["Open positions", "Trade history"])
+        from research_schedule import completed_date, deferred, research_allowed
+        research_ready = is_demo or research_allowed(now)
         with research:
-            st.caption("Saved reports · Refresh reports to load new research.")
-            learning, gemini, advanced = st.tabs(["Daily learning", "ABC comparison", "Experiments"])
+            st.caption("Saved reports · Historical calculations are deferred during trading.")
+            learning, gemini, advanced = st.tabs(["Daily learning", "ABC comparison", "Experiments"],
+                                                 key="paper_research_tabs", on_change="rerun")
         snapshot = [trades, reports, now, heartbeat, swing, scans]
 
         def matches(t):
@@ -702,7 +714,8 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
             initial = first
             if not first and not is_demo:
                 try:
-                    snapshot[:] = live_data()
+                    fresh = live_data(include_reports=False)
+                    snapshot[:] = (fresh[0], snapshot[1], *fresh[2:])
                 except Exception:
                     warnings.append("Disconnected · showing the last successful snapshot")
                     snapshot[2] = clock()
@@ -880,10 +893,14 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
         with gemini:
             if is_demo:
                 st.caption("Live ABC plans and reviews appear in journal mode.")
-            else:
+            elif not research_ready:
+                deferred(st)
+            elif gemini.open:
                 paper_comparison([t for t in comparison_trades if t.get("track") not in (EARLY, KLI)], table, read_reviews, realized, active_session(now), scoped=bool(selected_symbol))
         with advanced:
-            if not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
+            if not research_ready:
+                deferred(st)
+            if research_ready and advanced.open and not is_demo and st.toggle("Compare Early 3m and Standard 5m", key="show_entry_modes"):
                 group = st.selectbox("Group signals by", ["Score band", "Former score gate", "Volatility regime", "Market / setup"])
                 slip = st.number_input("Additional slippage per option per side ($)", min_value=0., value=.01, step=.01)
                 try:
@@ -903,7 +920,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         st.dataframe([{**{"Standard time (ET)":display_time(row.get("Standard UTC"))},
                                        **{k:v for k,v in row.items() if k!="Standard UTC"}}
                                       for row in pairs], hide_index=True)
-            if not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
+            if research_ready and advanced.open and not is_demo and st.toggle("Compare breakout holding periods", key="compare_breakout_holds"):
                 from contextlib import closing
                 try:
                     with closing(read_connection()) as db:
@@ -935,7 +952,7 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                         st.dataframe(comparison, hide_index=True)
                     else:
                         st.info("Waiting for the first eligible breakout paper fill.")
-            if not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
+            if research_ready and advanced.open and not is_demo and st.toggle("Compare adaptive paper exits", key="compare_adaptive_exits"):
                 from contextlib import closing
                 from exit_performance import replay_premium_baseline, summarize as exit_summary
                 group = st.selectbox("Exit performance by", ["strategy","ticker","DTE","regime","entry score","confirmation","stop method","contract selection"])
@@ -1015,20 +1032,26 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                                        "Adaptive TP2": b["plan"].get("tp2") if b["state"] != "SKIPPED" else None}
                                       for a, b in pairs], hide_index=True)
         with learning:
-            days = {report["day"] for report in reports}
-            if not is_demo:
-                days.add(str(active_session(now)))
-                days.update(t["session"] for t in profiles)
+            if not learning.open:
+                return
+            days = {report["day"] for report in reports
+                    if is_demo or completed_date(report["day"], now)}
+            if not is_demo and research_ready:
+                days.update(t["session"] for t in profiles if completed_date(t["session"], now))
+            if not research_ready:
+                deferred(st)
             if not days:
                 st.caption("A report appears after a completed market session.")
                 return
             chosen = st.selectbox("Session", sorted(days, reverse=True))
-            if show_profiles:
-                st.write("Volume profile & market structure · Paper ledger")
-                st.caption("Each strategy has a separate book and can hold the same option. "
-                           "Reserved counts include only recorded reservations. P/L and win rate use closed trades only. "
-                           "Check session evidence for scan coverage.")
-                st.dataframe(_profile_summary(profiles, chosen), hide_index=True, width="stretch")
+            if show_profiles and research_ready:
+                with st.expander("Volume profile & market structure · Paper ledger",
+                                 key="paper_profile_learning", on_change="rerun") as profile_learning:
+                    if profile_learning.open:
+                        st.caption("Each strategy has a separate book and can hold the same option. "
+                                   "Reserved counts include only recorded reservations. P/L and win rate use closed trades only. "
+                                   "Check session evidence for scan coverage.")
+                        st.dataframe(_profile_summary(profiles, chosen), hide_index=True, width="stretch")
             if not is_demo:
                 from contextlib import closing
                 from paper_worker_report import _StatusReader
@@ -1046,7 +1069,9 @@ def dashboard(selected_symbol=None, *, preview=None, paused=False):
                     st.caption("The saved rejected-setup replay could not be read.")
                 with st.expander("Session decisions and volume-profile research", on_change="rerun",
                                  key="paper_session_evidence") as evidence:
-                    if evidence.open:
+                    if evidence.open and not research_ready:
+                        deferred(st)
+                    elif evidence.open:
                         from paper_evidence import review_panel
                         from paper_scan_health import DB_ERRORS
                         ticker = selected_symbol or st.selectbox("Evidence ticker", ("SPX", "SPY", "QQQ"))
