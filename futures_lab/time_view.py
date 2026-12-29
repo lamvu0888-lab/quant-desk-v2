@@ -197,10 +197,10 @@ def _exit_table(st,a):
                    "the worker ledger instead uses its ending futures trade-session date. Exit calendar dates can differ across midnight.")
 
 
-def paper_panel(connect,default_root="MES"):
+def paper_panel(connect,default_root="MES",*,heading=True):
     import streamlit as st
     prefix="futures_tod_paper_"+default_root
-    st.subheader("Performance by Time")
+    if heading: st.subheader("Performance by Time")
     st.caption("Closed worker paper fills only · fixed New York entry windows · Globex trade dates. "
                "Independent strategy simulations overlap; not a single-account portfolio.")
     from research_schedule import deferred, research_allowed, save_summary, show_summary
