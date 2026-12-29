@@ -132,7 +132,7 @@ def _consider(journal, ctx, read, obs, signal, row, clock, still_allowed):
         row.update(ref=ident, queued_at=at.isoformat(), phase="candidate queued")
 
 
-def reserve(journal, ctx, read, observation, *, clock, still_allowed):
+def reserve(journal, ctx, read, observation, *, clock, still_allowed, entry_ready=None):
     obs = observation or {}
     flags = getattr(ctx, "monitor_features", ()) or ()
     if (not journal or not obs.get("signals") or obs.get("available") is not True
@@ -153,11 +153,15 @@ def reserve(journal, ctx, read, observation, *, clock, still_allowed):
             # One bad rank must not suppress other strategies or scan evidence.
             row = dict(kind=kind, phase="data not ready", reason="Profile paper evaluation unavailable")
             print(f"Paper profile unavailable for {ctx.ticker} {kind} ({type(exc).__name__}).", flush=True)
+        # _consider returns only after the journal transaction commits. Wake
+        # the ledger before ranking another independent book, not at batch end.
+        if row.get("ref") and entry_ready is not None:
+            entry_ready.set()
         results.append(row)
     return results
 
 
-def record(journal, ctx, read, payload, *, clock, still_allowed):
+def record(journal, ctx, read, payload, *, clock, still_allowed, entry_ready=None):
     """Add profile gates alongside the original families without changing their decisions."""
     obs = payload.get("_profile_shadow") or {}
     if not obs or not still_allowed():
@@ -172,7 +176,7 @@ def record(journal, ctx, read, payload, *, clock, still_allowed):
         payload["profile_default"] = "no confirmed setup"
         if not obs.get("signals"):
             payload["profile_reason"] = obs.get("reason")
-    decisions = reserve(journal, ctx, read, obs, clock=clock, still_allowed=still_allowed)
+    decisions = reserve(journal, ctx, read, obs, clock=clock, still_allowed=still_allowed, entry_ready=entry_ready)
     for row in decisions:
         kind = row["kind"]
         payload["families"][kind] = row["phase"]
