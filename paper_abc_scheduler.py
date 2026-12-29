@@ -557,6 +557,20 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                     else:
                         payload = {**scan_health("stale_watchlist"), **{k: v for k, v in payload.items()
                                    if k.startswith("scan_")}}
+                    # Attribution is loaded only after normal candidate reservations
+                    # and wakeups. Do not fetch or recompute any market data here.
+                    if payload.get("phase") == "evaluated" and "paper" in grant.features:
+                        try:
+                            from entry_context_archive import capture
+                            gamma_feed = (read or {}).get("gamma_feed")
+                            snapshot = getattr(gamma_feed, "snapshot", None)
+                            payload["_entry_context_v1"] = capture(
+                                symbol, now, plan or {}, payload,
+                                model=getattr(gamma_feed, "obj", None),
+                                gamma_meta=getattr(snapshot, "meta", None),
+                                session_open=(rth_bounds(ctx.session) or (None,))[0])
+                        except Exception as exc:
+                            print(f"Entry context attribution unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     diagnostics.append((symbol, now, payload))
                 except Exception as exc:
                     print(f"Paper scan status unavailable ({type(exc).__name__}).", flush=True)

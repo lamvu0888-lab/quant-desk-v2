@@ -466,6 +466,10 @@ def save(journal, rows):
     with journal.connection() as db:
         for symbol, at, payload in rows:
             ts = utc(at).isoformat(timespec="microseconds")
+            # Never enlarge the latest/public worker status or change reservations.
+            context = payload.get("_entry_context_v1")
+            if "_entry_context_v1" in payload:
+                payload = {k: v for k, v in payload.items() if k != "_entry_context_v1"}
             view = payload.get("_profile_view")
             if view:
                 payload = {k: v for k, v in payload.items() if k != "_profile_view"}
@@ -504,6 +508,9 @@ def save(journal, rows):
                     event = {**event, "profile_view": view}
                 if shadow and payload.get("phase") == "evaluated":
                     event = {**event, "profile_shadow": shadow}
+                if context and payload.get("phase") == "evaluated":
+                    from entry_context_archive import attach
+                    event = attach(event, context)
                 if journal._insert(db, ident, symbol, EVENT, session, at, event) and attempts:
                     journal._insert(db, audit_id, symbol, RANK_ATTEMPT, session, at,
                                     {"scan_id": ident, "attempts": attempts})
