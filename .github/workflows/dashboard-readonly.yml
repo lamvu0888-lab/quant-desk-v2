@@ -43,7 +43,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -r requirements.txt playwright duckdb mcp
+      - run: pip install -r requirements.txt playwright duckdb 'mcp==1.29.0' 'httpx==0.28.1'
+      # The optional MCP regression deliberately mocks httpx.AsyncClient (SDK 1.x).
+      - run: python -m pytest -q tests/test_tradytics_advisory.py::test_optional_sdk_handshake_without_external_requests
+      - name: Verify repository exchange calendar
+        run: |
+          python - <<'PY'
+          from datetime import datetime, timedelta
+          from market_session import ET, session_state, rth_bounds
+          from futures_lab.sessions import bounds, phase
+          now=datetime.now(ET)
+          print("Observed ET:", now.isoformat())
+          for day in (now.date(), now.date()+timedelta(days=1)):
+              print(day, "XNYS", rth_bounds(day), "CMES", bounds(day))
+          print("XNYS:", session_state(now)["status"], "CMES:", phase(now))
+          PY
       - run: python -m pytest -q -rs tests/test_hedge_context.py tests/test_quality_insights.py tests/test_profit_quality.py tests/test_overview_archive.py tests/test_market_board.py
       - run: node --test tests/test_hedge_context.js
       - run: python tests_futures_lab.py
