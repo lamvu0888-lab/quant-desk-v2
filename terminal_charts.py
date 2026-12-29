@@ -189,7 +189,8 @@ def price_figure(bars, ticker, timeframe, *, levels=None, overlays=True, orders=
     fig.update_xaxes(rangeslider_visible=False, tickmode="array", tickvals=[positions[i] for i in ticks],
                      ticktext=[labels[i] for i in ticks], range=initial, showgrid=False)
     fig.update_yaxes(side="right", tickformat=",.2f", row=1, col=1)
-    fig.update_layout(bargap=.15, meta=dict(initial_x=initial, bars=positions, labels=labels))
+    fig.update_layout(bargap=.15, meta=dict(initial_x=initial, bars=positions, labels=labels,
+                                    times=[int(t.timestamp()*1000) for t in times]))
     return style_chart(fig, 495 if pane else 395, hover="closest", revision=f"{ticker}:{timeframe}")
 
 
@@ -498,3 +499,4 @@ def forecast_figure(result, minutes):
     fig.update_xaxes(title="Minutes from forecast start")
     fig.update_yaxes(title="Underlying price / index level", tickformat=",.2f")
     return style_chart(fig, 405)
+

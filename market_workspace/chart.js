@@ -99,6 +99,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     for(const a of ['in','out','reset','legend','follow'])tool(a).disabled=empty;
     if(empty){
       profile.update(data,0);
+      $('hedgeReadout').hidden=true;
       if(chart.data)window.Plotly.purge(chart);
       current=rendered=null;
       legend.replaceChildren();hideLegend();notice.hidden=true;
@@ -114,6 +115,10 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     const snapshot=current;
     const profileWidth=profile.update(snapshot,width);
     const {layout,data:traces}=structuredClone(snapshot.priceFigure);
+    const hedge=hedgeContext(snapshot,layout.meta);
+    $('hedgeReadout').hidden=!hedge.visible;
+    $('hedgeReadout').textContent=hedge.message||'';
+    traces.push(...hedge.traces);
     let x=view.x||defaults();
     if(view.follow&&view.last!==null&&latest()!==view.last)x=tail(x[1]-x[0]);
     view.x=x;view.last=latest();persist();
@@ -247,3 +252,4 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
   new ResizeObserver(draw).observe(viewer);
   return {setData,selection,action,draw};
 }
+

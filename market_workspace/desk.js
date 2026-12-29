@@ -435,6 +435,7 @@
           saved=msg;data.archive=saved;
           if(!msg.offset)data.peers=msg.peers;
           overview(data,levels,post,false);
+          chart.setData(data,false,pin);
         }
       };
       if(!payload.archiveOnly)bus.postMessage('ready');
@@ -467,3 +468,4 @@
     render(offline.SPY['5m']);
   }
 })();
+
