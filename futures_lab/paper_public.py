@@ -89,6 +89,20 @@ def snapshot_label(day, at, now, market):
     return "Current session" if age <= 90 else "Stale snapshot"
 
 
+def _time_research(st, connect, root):
+    # Do not start historical analytics in a live polling fragment just
+    # because a collapsed section exists. The user opens the report explicitly.
+    from .time_view import paper_panel
+    from research_schedule import deferred, research_allowed, show_summary
+    st.subheader("Performance by Time")
+    if not research_allowed(datetime.now(timezone.utc)):
+        deferred(st)
+        show_summary(st, "futures_tod_paper_" + root)
+        return
+    if st.toggle("Show after-close time research", key="qd_tod_" + root):
+        paper_panel(connect, root, heading=False)
+
+
 def public_book(connect, root):
     import streamlit as st
     st.subheader(root+" Paper Lab")
@@ -103,8 +117,7 @@ def public_book(connect, root):
         return
     if not record:
         st.info("No recorded "+root+" session yet. Collection requires verified bars and quotes during market hours.")
-        from .time_view import paper_panel
-        paper_panel(connect,root)
+        _time_research(st,connect,root)
         return
     day, at, s = record
     now = datetime.now(timezone.utc)
@@ -150,8 +163,7 @@ def public_book(connect, root):
         if timing:st.dataframe(timing,hide_index=True,width="stretch")
         else:st.caption("Collecting measured signal-to-paper-decision timings.")
         st.caption("Excludes market-data detection time and dashboard refresh. Legacy records without actual decision timing are not inferred.")
-    from .time_view import paper_panel
-    paper_panel(connect,root)
+    _time_research(st,connect,root)
     _render_history(st, connect, root, day, s)
     from .parity_view import panel
     panel(st,s)

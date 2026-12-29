@@ -31,7 +31,10 @@ def _select(st,connect,default_root,prefix):
     root=st.selectbox("Symbol",["MES","MNQ","Both"],index=["MES","MNQ","Both"].index(default_root),key=prefix+"_root")
     roots=("MES","MNQ") if root=="Both" else (root,)
     try:
-        saved=available_dates(connect,roots)
+        from research_schedule import completed_date
+        now=datetime.now(timezone.utc)
+        saved=[day for day in available_dates(connect,roots)
+               if completed_date(day,now,futures=True)]
     except Exception:
         st.warning("Saved futures journal unavailable. No zero P/L assumed.")
         return None
@@ -194,15 +197,23 @@ def _exit_table(st,a):
                    "the worker ledger instead uses its ending futures trade-session date. Exit calendar dates can differ across midnight.")
 
 
-def paper_panel(connect,default_root="MES"):
+def paper_panel(connect,default_root="MES",*,heading=True):
     import streamlit as st
     prefix="futures_tod_paper_"+default_root
-    st.subheader("Performance by Time")
+    if heading: st.subheader("Performance by Time")
     st.caption("Closed worker paper fills only · fixed New York entry windows · Globex trade dates. "
                "Independent strategy simulations overlap; not a single-account portfolio.")
+    from research_schedule import deferred, research_allowed, save_summary, show_summary
+    now=datetime.now(timezone.utc)
+    if not research_allowed(now):
+        deferred(st)
+        show_summary(st,prefix)
+        return
     a=_select(st,connect,default_root,prefix)
     if a is None:return
     hourly=windows(a,60);half=windows(a,30);dayrows=windows(a,60,by_day=True)
+    save_summary(st,prefix,f"{', '.join(a.roots)} · {a.days[0]} to {a.days[-1]}",
+                 _extremes(half),now)
     if len(a.roots)==2:
         observed=a.trades
         st.caption(f"Both symbols · {len(observed)} audited closed fills · observed net "
@@ -258,6 +269,12 @@ def learning_panel(connect):
     if connect is None:
         st.info("Live saved journal unavailable in Preview mode.")
         return
+    from research_schedule import deferred, research_allowed, save_summary, show_summary
+    now=datetime.now(timezone.utc)
+    if not research_allowed(now):
+        deferred(st)
+        show_summary(st,"futures_tod_learning")
+        return
     a=_select(st,connect,"Both","futures_tod_learning")
     if a is None:return
     st.write("Daily and cumulative observed P/L")
@@ -275,6 +292,8 @@ def learning_panel(connect):
     strategy=st.selectbox("Study strategy",["All independent books",*STRATEGIES],key="futures_tod_study")
     name=None if strategy=="All independent books" else strategy
     cov=coverage(a,30);rows=windows(a,30,strategy=name,cov=cov)
+    save_summary(st,"futures_tod_learning",f"{', '.join(a.roots)} · {a.days[0]} to {a.days[-1]} · {strategy}",
+                 _extremes(rows),now)
     st.write("Best and worst fixed 30-minute windows")
     _table(st,_extremes(rows),height=220)
     if not any(r["research_status"]!="Collecting evidence" for r in rows):

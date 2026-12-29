@@ -63,4 +63,6 @@ jobs:
       - run: python tests_futures_lab.py
       - run: python -m playwright install --with-deps chromium
       - run: PYTHONPATH=. python tests/market_board_browser.py
+      - run: PYTHONPATH=. python tests/research_dashboard_browser.py
+      - run: python -m pytest -q -rs tests/test_research_schedule.py tests/test_futures_time_performance.py tests/test_paper_worker_handoff.py
       - run: python -m pytest -q -rs

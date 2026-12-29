@@ -325,6 +325,19 @@ def main():
         if page == "Learning":
             learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Profit quality", "Time-of-Day Learning", "Futures intelligence", "Options models"],
                                          key="learning_view")
+        if page in ("Backtest Lab", "Learning"):
+            from research_schedule import research_allowed, deferred
+            if not research_allowed(datetime.now(UTC)) and not (
+                    page == "Learning" and learning_view in ("Session evidence", "Time-of-Day Learning")):
+                # Keep navigation and workspace mode usable without constructing
+                # provider contexts or running research during the active session.
+                st.sidebar.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode")
+                if page == "Learning" and learning_view == "Options models":
+                    header(page)
+                    st.markdown(f'<span class="qd-ticker">{esc(ticker)}</span>', unsafe_allow_html=True)
+                deferred(st)
+                st.info("Open Learning → Session evidence for saved worker reports, or Time-of-Day Learning for a cached summary.")
+                return
         if page != "Learning" or learning_view != "Options models":
             # Preserve the global selections while hiding unrelated ticker and option controls.
             for key_name in ("desk_expiry_mode", "desk_price_provider", "desk_paused", "desk_symbol_input"):
@@ -468,6 +481,8 @@ def main():
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
     is_open = session_state(datetime.now(UTC))["status"] == "OPEN"
     refresh_seconds = (1 if fast_quotes and is_open else 4 if is_open else 60) if not preview and not paused else None
+    if page == "Learning":
+        refresh_seconds = None  # saved research; no periodic recalculation
     # Briefly drain the opt-in peer queue after close without waiting one
     # minute per batch. The feed store still enforces each endpoint's TTL.
     closed_overview = page == "Overview" and refresh_seconds == 60
