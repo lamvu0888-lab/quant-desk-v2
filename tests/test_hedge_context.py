@@ -73,3 +73,29 @@ class ContextTest(unittest.TestCase):
             out=read_book_returns(Journal(),DAY,datetime.fromisoformat(iso(14,30)),datetime.fromisoformat(iso(14,32)), 'MES')
             self.assertEqual(list(out),[stamp(iso(14,32))])
             self.assertEqual(before,path.read_bytes())
+
+    def test_disposable_postgres_archive(self):
+        import os
+        dsn=os.environ.get('QUANT_DESK_TEST_PG_DSN')
+        if not dsn:
+            self.skipTest('Disposable PostgreSQL not configured')
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict
+        target=conninfo_to_dict(dsn)
+        if target.get('host') not in ('127.0.0.1','localhost') or target.get('dbname')!='qd_test':
+            self.skipTest('This test requires the isolated loopback qd_test database')
+        with psycopg.connect(dsn) as db:
+            db.execute('CREATE TEMP TABLE qd25_observation(id TEXT,symbol TEXT,kind TEXT,scope TEXT,origin TEXT,payload TEXT) ON COMMIT PRESERVE ROWS')
+            for m in (30,31,32):
+                db.execute('INSERT INTO qd25_observation VALUES(%s,%s,%s,%s,%s,%s)',(str(m),'MES','futures_book_v1',DAY,iso(14,m,50),json.dumps(quote(m,7000+m))))
+            db.commit()
+            class Journal:
+                @property
+                def dsn(self):return dsn
+                @contextmanager
+                def connection(self):yield db
+                def sql(self,x):return x.replace('?', '%s')
+            out=read_book_returns(Journal(),DAY,datetime.fromisoformat(iso(14,30)),datetime.fromisoformat(iso(14,32)), 'MES')
+            self.assertEqual(list(out),[stamp(iso(14,32))])
+            self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM qd25_observation').fetchone()[0],3)
