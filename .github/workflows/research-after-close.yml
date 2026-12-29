@@ -8,8 +8,12 @@ on:
       - 'futures_lab/time_view.py'
       - 'futures_lab/paper_public.py'
       - 'futures_lab/evidence.py'
+      - 'tests/research_dashboard_browser.py'
       - 'tests/test_research_schedule.py'
       - 'tests/test_futures_time_performance.py'
+      - 'tests/test_gemini_paper.py'
+      - 'tests/test_profile_paper_ui.py'
+      - 'tests/test_universal_tickers.py'
       - '.github/workflows/research-after-close.yml'
   workflow_dispatch:
 permissions:
@@ -44,11 +48,12 @@ jobs:
         env:
           QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
         run: |
-          python -m pytest -q -rs tests/test_research_schedule.py tests/test_futures_time_performance.py tests/test_profit_quality.py tests/test_paper_dashboard.py tests/test_paper_worker_handoff.py
+          python -m pytest -q -rs tests/test_research_schedule.py tests/test_futures_time_performance.py tests/test_profit_quality.py tests/test_paper_dashboard.py tests/test_paper_worker_handoff.py tests/test_gemini_paper.py::test_rendered_paper_journal_handles_existing_and_new_schema tests/test_profile_paper_ui.py tests/test_universal_tickers.py::test_switch_tickers_on_workspace
       - run: python -m py_compile research_schedule.py paper_dashboard.py terminal.py futures_lab/time_view.py futures_lab/paper_public.py futures_lab/evidence.py tests/test_research_schedule.py
       - run: python tests_futures_lab.py
       - run: python -m playwright install --with-deps chromium
       - run: PYTHONPATH=. python tests/market_board_browser.py
+      - run: PYTHONPATH=. python tests/research_dashboard_browser.py
       - name: Full repository suite including existing disposable PostgreSQL tests
         env:
           QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
