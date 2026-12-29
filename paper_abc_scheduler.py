@@ -482,13 +482,6 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                                    if getattr(watchlist, "last_success", None) else None),
                                    scan_grants=list(grant.features), scan_worker_revision=watchlist.worker_revision)
                     profile = {}
-                    if phase == "evaluated" and read and (original or kli) and still_allowed():
-                        from paper_session_profile import capture
-                        try:
-                            profile = capture(ctx, read, {"original": original, "early": original, "kli": kli})
-                        except Exception as exc:
-                            profile = {"coverage": "Profile capture unavailable"}
-                            print(f"Paper profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if phase == "evaluated" and symbol in SYMBOLS and read and still_allowed():
                         try:
                             from profile_shadow import observe
@@ -502,9 +495,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         if still_allowed():
                             try:
                                 from profile_paper import record as record_profile
-                                record_profile(review_journal, ctx, read, payload, clock=now_fn, still_allowed=still_allowed)
-                                if entry_ready is not None and any(name.startswith("profile_") for name in payload["refs"]):
-                                    entry_ready.set()
+                                record_profile(review_journal, ctx, read, payload, clock=now_fn,
+                                               still_allowed=still_allowed, entry_ready=entry_ready)
                             except Exception as exc:
                                 payload["profile_evaluation_error"] = True
                                 print(f"Profile entry evaluation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
@@ -531,9 +523,8 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                         if "paper" in grant.features and still_allowed():
                             try:
                                 from rotation_paper import record as record_rotation
-                                if record_rotation(review_journal, ctx, read, payload, now_fn, still_allowed):
-                                    if entry_ready is not None:
-                                        entry_ready.set()
+                                record_rotation(review_journal, ctx, read, payload, now_fn, still_allowed,
+                                                entry_ready=entry_ready)
                             except Exception as exc:
                                 payload["rotation"] = {"reason": "Strategy scan unavailable"}
                                 print(f"Rotation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
@@ -544,6 +535,16 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                                     payload["market_warning"] = warning
                             except Exception as exc:
                                 print(f"Warning observation unavailable for {symbol} ({type(exc).__name__}).", flush=True)
+                    # This is passive research only. Its full-session profile
+                    # and archive lookup must not consume the frozen quote
+                    # lifetime before live independent entries are reserved.
+                    if phase == "evaluated" and read and (original or kli) and still_allowed():
+                        from paper_session_profile import capture
+                        try:
+                            profile = capture(ctx, read, {"original": original, "early": original, "kli": kli})
+                        except Exception as exc:
+                            profile = {"coverage": "Profile capture unavailable"}
+                            print(f"Paper profile unavailable for {symbol} ({type(exc).__name__}).", flush=True)
                     if still_allowed():
                         payload["session_profile"] = profile
                         if rank_attempts:

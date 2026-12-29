@@ -137,7 +137,7 @@ def _reserve(ctx, journal, read, obs, through, scan, kind, name, row, clock, per
     return True
 
 
-def record(journal, ctx, read, payload, clock, still_allowed):
+def record(journal, ctx, read, payload, clock, still_allowed, *, entry_ready=None):
     obs = payload.get("_profile_shadow") or {}
 
     def permitted():
@@ -206,6 +206,10 @@ def record(journal, ctx, read, payload, clock, still_allowed):
         try:
             if _reserve(ctx, journal, read, obs, through, scan, kind, name, row, clock, permitted):
                 queued = True
+                # The reservation has committed; a later rank must not delay
+                # its first executable-book check. No entry is made here.
+                if entry_ready is not None:
+                    entry_ready.set()
         except Exception as exc:
             row.update(status="Blocked", reason="Paper evaluation unavailable")
             print(f"Paper rotation {kind} unavailable for {ctx.ticker} ({type(exc).__name__}).", flush=True)
