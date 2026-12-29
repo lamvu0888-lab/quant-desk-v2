@@ -26,7 +26,7 @@ def replay_premium_baseline(trade, tape, fee=.65):
                 pending = "20% PREMIUM STOP"
             elif side*(spot-plan["stop"]) <= 0:
                 pending = "STOP"
-            elif side*(spot-plan["tp2"]) >= 0:
+            elif plan.get("tp2") is not None and side*(spot-plan["tp2"]) >= 0:
                 pending = "TP2"
             elif at >= deadline:
                 pending = "TIME LIMIT"
@@ -72,7 +72,7 @@ def summarize(trades, group_by="strategy", slippage=.01):
                 surrendered.append(max(0.,t["mfe_per_contract"]*t["qty"]-net))
             if t.get("mae_per_contract") is not None:
                 adverse.append(t["mae_per_contract"])
-            early += t["fills"][0]["reason"] in ("STOP","STRUCTURAL STOP HIT","20% PREMIUM STOP")
+            early += t["fills"][0]["reason"] in ("STOP","STRUCTURAL STOP HIT","20% PREMIUM STOP","30% PREMIUM STOP")
         equity = peak = drawdown = 0.
         for _, value in sorted(fills):
             equity += value
