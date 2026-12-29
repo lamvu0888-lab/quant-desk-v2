@@ -68,12 +68,21 @@ def test_all_strategy_summary_respects_swing_visibility_and_missing_marks(dashbo
     assert "+$137.00" in "".join(e.proto.body for e in app.get("html"))
 
 
-def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger):
+def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger, monkeypatch):
     from profile_books import PROFILE_BOOKS
     app = AppTest.from_file(Path(__file__).resolve().parents[1] / "paper_dashboard.py", default_timeout=20).run()
     assert not app.exception
     assert app.metric[0].value == "$7.00"
     assert set(PROFILE_BOOKS).issubset(app.selectbox(key="paper_strategy_filter").options)
+    # The live ledger is independent of the completed-session research table.
+    import research_schedule
+    monkeypatch.setattr(research_schedule, "research_allowed", lambda now: False)
+    app.run()
+    assert not app.exception and app.metric[0].value == "$7.00"
+    assert not any("Profile strategy" in d.value for d in app.dataframe)
+    monkeypatch.setattr(research_schedule, "research_allowed", lambda now: True)
+    app.run()
+    app.toggle(key="paper_profile_learning").set_value(True).run()
     day = next(b for b in app.selectbox if b.label == "Session")
     day.select(str(START.date())).run()
     data = _grid(app, "Profile strategy").set_index("Profile strategy")
@@ -97,15 +106,19 @@ def test_ledger_filter_reservations_and_comparison_isolation(dashboard_ledger):
     assert set(rows["Fill venue"].dropna()) == {"Schwab"}
     assert rows.loc[rows.State != "CLOSED", "Entry ask"].isna().all()
     assert rows.loc[rows.State != "CLOSED", "Realized $"].isna().all()
+    app.segmented_control(key="paper_research_tabs").set_value("ABC comparison").run()
+    assert not app.exception
     assert set(_grid(app, "Paper strategy")["Paper strategy"]) == {"Original", "ABC paper"}
 
 
-def test_symbol_dashboard_scopes_all_book_results(dashboard_ledger):
+def test_symbol_dashboard_scopes_all_book_results(dashboard_ledger, monkeypatch):
+    monkeypatch.setattr("research_schedule.research_allowed", lambda now: True)
     app = AppTest.from_string(
         "from paper_dashboard import dashboard\ndashboard('SPY', preview=False, paused=True)",
         default_timeout=20).run()
     app.radio(key="paper_strategy_filter").set_value("Value area reversal").run()
     assert not app.exception and app.metric[0].value == "$50.00"
+    app.toggle(key="paper_profile_learning").set_value(True).run()
     day = next(b for b in app.selectbox if b.label == "Session")
     day.select(str(START.date())).run()
     assert _grid(app, "Profile strategy").set_index("Profile strategy").loc["Value area reversal", "Reserved"] == 3
