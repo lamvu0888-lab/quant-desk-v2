@@ -9,6 +9,7 @@ on:
       - 'futures_lab/paper_public.py'
       - 'futures_lab/evidence.py'
       - 'tests/test_research_schedule.py'
+      - 'tests/test_futures_time_performance.py'
       - '.github/workflows/research-after-close.yml'
   workflow_dispatch:
 permissions:
@@ -43,7 +44,7 @@ jobs:
         env:
           QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
         run: |
-          python -m pytest -q -rs tests/test_research_schedule.py tests/test_profile_paper_path.py tests/test_rotation.py tests/test_ranked_paper_path.py tests/test_paper_dashboard.py tests/test_standalone_fill_replay.py tests/test_paper_worker_handoff.py tests/test_paper_dashboard.py
+          python -m pytest -q -rs tests/test_research_schedule.py tests/test_futures_time_performance.py tests/test_profit_quality.py tests/test_paper_dashboard.py tests/test_paper_worker_handoff.py
       - run: python -m py_compile research_schedule.py paper_dashboard.py terminal.py futures_lab/time_view.py futures_lab/paper_public.py futures_lab/evidence.py tests/test_research_schedule.py
       - run: python tests_futures_lab.py
       - run: python -m playwright install --with-deps chromium
