@@ -421,6 +421,11 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 continue
             if "history" in flags:
                 try:
+                    from orb_observer import cash
+                    cash(review_journal, ctx, read, still_allowed)
+                except Exception as exc:
+                    print("ORB cash shadow unavailable", type(exc).__name__)
+                try:
                     from v3_movement import record
                     record(review_journal, ctx, read, plan, paper_review=True)
                 except Exception as exc:

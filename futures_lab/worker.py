@@ -387,6 +387,12 @@ def cycle(j,webull,schwab,now,assert_lock=lambda:None,stopping=None,*,coordinato
                 asof_r4.persist(j,verification[0])
             except Exception:
                 asof_r4.warning()
+        if ready and trading:
+            try:
+                from orb_observer import futures
+                futures(j, root, day, cash_open, saved_at, s)
+            except Exception as exc:
+                print("ORB futures shadow unavailable", type(exc).__name__)
     if stream and stopping is not None and hasattr(stream,"start_lab"):
         assert_lock()
         stream.start_lab(date,opened,closed,lambda: not stopping.is_set())
