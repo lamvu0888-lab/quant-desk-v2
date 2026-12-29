@@ -1,0 +1,61 @@
+name: After-close research regression
+on:
+  pull_request:
+    paths:
+      - 'research_schedule.py'
+      - 'paper_dashboard.py'
+      - 'terminal.py'
+      - 'futures_lab/time_view.py'
+      - 'futures_lab/paper_public.py'
+      - 'futures_lab/evidence.py'
+      - 'tests/research_dashboard_browser.py'
+      - 'tests/test_research_schedule.py'
+      - 'tests/test_futures_time_performance.py'
+      - 'tests/test_gemini_paper.py'
+      - 'tests/test_profile_paper_ui.py'
+      - 'tests/test_universal_tickers.py'
+      - '.github/workflows/research-after-close.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qd_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: qd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qd_test -d qd_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright duckdb 'mcp==1.29.0' 'httpx==0.28.1'
+      - name: Focused normal paper path and disposable PostgreSQL callback
+        env:
+          QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+        run: |
+          python -m pytest -q -rs tests/test_research_schedule.py tests/test_futures_time_performance.py tests/test_profit_quality.py tests/test_paper_dashboard.py tests/test_paper_worker_handoff.py tests/test_gemini_paper.py::test_rendered_paper_journal_handles_existing_and_new_schema tests/test_profile_paper_ui.py tests/test_universal_tickers.py::test_switch_tickers_on_workspace
+      - run: python -m py_compile research_schedule.py paper_dashboard.py terminal.py futures_lab/time_view.py futures_lab/paper_public.py futures_lab/evidence.py tests/test_research_schedule.py
+      - run: python tests_futures_lab.py
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH=. python tests/market_board_browser.py
+      - run: PYTHONPATH=. python tests/research_dashboard_browser.py
+      - name: Full repository suite including existing disposable PostgreSQL tests
+        env:
+          QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+          SCHWAB_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+        run: python -m pytest -q -rs

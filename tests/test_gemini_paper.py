@@ -294,7 +294,16 @@ def test_rendered_paper_journal_handles_existing_and_new_schema(tmp_path, monkey
     b.start(now)
     monkeypatch.setenv("MONITOR_JOURNAL_PATH", str(j.path))
     monkeypatch.setenv("PAPER_HIDE_DEMO", "1")
+    import research_schedule
+    monkeypatch.setattr(research_schedule, "research_allowed", lambda now: False)
     app = AppTest.from_file(Path(__file__).resolve().parents[1]/"paper_dashboard.py").run()
+    assert not app.exception
+    app.segmented_control(key="paper_research_tabs").set_value("ABC comparison").run()
+    assert not app.exception
+    assert any("Historical research calculations run only" in c.value for c in app.caption)
+    assert not any("AI reviews unavailable" in c.value for c in app.caption)
+    monkeypatch.setattr(research_schedule, "research_allowed", lambda now: True)
+    app.run()
     assert not app.exception
     assert any("AI reviews unavailable" in c.value for c in app.caption)
     AdvisorQueue(j).start()

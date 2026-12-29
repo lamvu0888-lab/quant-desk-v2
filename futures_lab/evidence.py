@@ -58,7 +58,16 @@ def review(j):
     topic=st.selectbox("Review evidence",topics,key="learning_evidence")
     symbol=st.radio("Learning market",["SPX","SPY","QQQ",*SPEC],horizontal=True,key="study_root")
     kind=KIND if symbol in SPEC else "paper_learning_review"
+    from datetime import datetime, timezone
+    from research_schedule import completed_date, deferred, research_allowed
+    now=datetime.now(timezone.utc)
+    allowed=research_allowed(now)
+    if not allowed and (symbol in SPEC and topic not in ("Market Replay","Data Health")
+                        or symbol not in SPEC and topic not in ("Daily Learning","Market Replay","Data Health","Missed Opportunities")):
+        deferred(st)
+        return
     records=j.records(symbol,kind,limit=30) if j else []
+    records=[r for r in records if completed_date(r["scope"],now,futures=symbol in SPEC)]
     if not records:
         st.info(f"{symbol} · No saved sessions for this workspace mode.")
         return

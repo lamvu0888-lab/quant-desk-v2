@@ -244,11 +244,18 @@ def test_actual_apps(tmp_path,monkeypatch):
     monkeypatch.setenv("MONITOR_JOURNAL_PATH",str(path))
     monkeypatch.setenv("MONITOR_JOURNAL_DSN","")
     monkeypatch.setenv("PAPER_HIDE_DEMO","1")
+    # Freeze the dashboard eligibility decision; calendar boundaries are
+    # independently tested in test_research_schedule.py. Both phases must work
+    # regardless of the time GitHub runs these UI tests.
+    import research_schedule
+    monkeypatch.setattr(research_schedule,"research_allowed",lambda now: True)
     root=Path(__file__).resolve().parents[1]
     public=AppTest.from_file(str(root/"paper_dashboard.py"),default_timeout=60).run()
     for symbol in ("MES","MNQ"):
         public.segmented_control(key="paper_market").set_value(symbol).run()
         assert not public.exception and any(x.value=="Performance by Time" for x in public.subheader)
+        assert not any(x.key==f"futures_tod_paper_{symbol}_root" for x in public.selectbox)
+        public.toggle(key="qd_tod_"+symbol).set_value(True).run()
         public.selectbox(key=f"futures_tod_paper_{symbol}_root").set_value("Both").run()
         assert not public.exception and len(public.get("plotly_chart"))>=4
         assert any("overlap" in str(x.value).lower() for x in public.caption)
@@ -261,6 +268,15 @@ def test_actual_apps(tmp_path,monkeypatch):
     assert any("Collecting evidence" in x.value for x in desk.info)
     desk.selectbox(key="futures_tod_learning_root").set_value("MES").run()
     assert not desk.exception
+    monkeypatch.setattr(research_schedule,"research_allowed",lambda now: False)
+    public.run()
+    assert not public.exception
+    assert not any(x.key=="futures_tod_paper_MNQ_root" for x in public.selectbox)
+    assert any("not refreshed during trading" in x.value for x in public.caption)
+    desk.run()
+    assert not desk.exception
+    assert not any(x.key=="futures_tod_learning_root" for x in desk.selectbox)
+    assert any("not refreshed during trading" in x.value for x in desk.caption)
 
 def test_chronological_split_uses_only_earlier_dates():
     dates=scheduled_days("2026-10-01","2026-11-05")
