@@ -63,3 +63,6 @@
 @media(max-width:900px){#dailyOutlook:not([hidden]){grid-template-columns:1fr 1fr}}
 @media(max-width:500px){#dailyOutlook:not([hidden]){grid-template-columns:1fr}}
 #gxResponse{padding-top:6px;color:#c4a8ff;font-size:12px}
+
+
+.hedgeReadout{font-size:11px;color:#c8bdf0;padding:7px 10px;line-height:1.5;border-top:1px solid #28394e}

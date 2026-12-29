@@ -52,7 +52,7 @@ def volume_comparisons(ticker):
 
 _SWITCHES = {
     "overview_overlays": True, "price_show_orders": True, "price_order_labels": False,
-    "price_more_levels": False, "price_ema": False, "price_gamma_markers": True, "price_kli_zones": True,
+    "price_more_levels": False, "price_ema": False, "price_gamma_markers": True, "price_kli_zones": True, "price_hedge_context": False,
 }
 PROFILE_SWITCHES = ("profile_histogram", "profile_prior", "profile_current",
                     "profile_lvn", "profile_structure", "profile_sweeps")
@@ -147,3 +147,4 @@ def render_market_board(payload):
     render, _ = _board(_asset_revision())
     render(data=payload, key="overview_board", on_change=_chart_changed,
            default=None, height=900, tab_index=0)
+

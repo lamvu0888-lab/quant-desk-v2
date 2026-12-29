@@ -7,6 +7,7 @@ from html import escape
 import json
 from statistics import median
 from zoneinfo import ZoneInfo
+from quality_insights import option_timing, option_exit, package
 
 ET = ZoneInfo("America/New_York")
 UTC = timezone.utc
@@ -48,8 +49,10 @@ def future_rows(root, day, data):
                     or not t['contract'].lstrip('/').startswith(root) or
                     t['contract'].lstrip('/') != data['contract'].lstrip('/') or gross-net!=250):
                     raise ValueError("cost or contract mismatch")
-                yield row(day,root,book,name,filled,out,net,t.get('regime'),t.get('exit_reason'),
-                          gross,bar,t.get('seen_at'))
+                result=row(day,root,book,name,filled,out,net,t.get('regime'),t.get('exit_reason'),
+                           gross,bar,t.get('seen_at'))
+                result['signal_to_decision_ms']=t.get('signal_to_decision_ms')
+                yield result
 
 
 def row(day,root,book,name,opened,closed,net,regime,reason,gross=None,bar=None,seen=None):
@@ -77,8 +80,8 @@ def options_rows(items):
             raise ValueError("exit before entry")
         x=row(t['session'],t['symbol'],'Options',t.get('track') or 'Unrecorded',start,max(times),
               sum(cents(f['pnl']) for f in fills),(t.get('plan') or {}).get('regime'),t.get('exit_reason'))
-        for key in ('entry_latency_ms','mfe_per_contract','mae_per_contract'):
-            x[key]=t.get(key)
+        x['entry_latency_ms']=t.get('entry_latency_ms')
+        x.update(option_exit(t))
         yield x
 
 
@@ -129,12 +132,14 @@ def ratio(v):
     return '—' if v is None else f'{v:.2f}'
 
 
-def read(connect,root):
+def read(connect,root,*,detailed=False):
     if root not in (*OPTIONS,*FUTURES):
         raise ValueError('symbol')
     rows=[]
     samples=[]
     skipped=Counter()
+    timing=[]
+    context_count=0
     with closing(connect()) as db:
         local=db.__class__.__module__=='sqlite3'
         ph='?' if local else '%s'
@@ -155,15 +160,21 @@ def read(connect,root):
                 snapshot=json.loads(body)
                 rows.extend(future_rows(root,day,snapshot))
                 samples.extend(patterns(day,snapshot.get('bars',[])))
+                if detailed:
+                    context_count+=sum(isinstance(d,dict) and isinstance(d.get('cash_context_audit'),dict)
+                                       for d in (snapshot.get('parity') or {}).get('decisions',[]))
         else:
             sql="SELECT body FROM qd_paper_trade WHERE state IN ('CLOSED','SKIPPED') ORDER BY session DESC,id LIMIT 2501"
             items=[json.loads(x[0]) for x in db.execute(sql)]
             if len(items)>2500:
                 raise ValueError('coverage exceeded')
-            items=[t for t in items if t.get('symbol')==root]
+            items=[t for t in items if t.get('symbol')==root and t.get('replay') is not True
+                   and t.get('demo') is not True and (t.get('plan') or {}).get('demo') is not True]
             skipped.update(t.get('reason') or 'Unrecorded' for t in items if t['state']=='SKIPPED')
             rows.extend(options_rows(items))
-    return rows,dict(skipped),samples
+            if detailed:
+                timing=[option_timing(t) for t in items]
+    return (rows,dict(skipped),samples,timing,context_count) if detailed else (rows,dict(skipped),samples)
 
 
 STYLE="""<style>
@@ -288,19 +299,25 @@ def panel(connect):
     root=st.selectbox('Instrument',('MES','MNQ',*OPTIONS),key='quality_symbol')
     @st.cache_data(ttl=300,max_entries=10,show_spinner=False)
     def snapshot(symbol,_connect,identity):
-        return read(_connect,symbol)
+        return read(_connect,symbol,detailed=True)
     if '_quality_identity' not in st.session_state:
         from secrets import token_hex
         st.session_state['_quality_identity']=token_hex(12)
     try:
-        rows,skips,samples=snapshot(root,connect,st.session_state['_quality_identity'])
+        rows,skips,samples,timing,context_count=snapshot(root,connect,st.session_state['_quality_identity'])
     except Exception:
         st.warning('Archive unavailable, incomplete or inconsistent. Metrics withheld.')
         return
-    if not rows:
-        st.info('No verified closed trades for this selection.')
+    if not rows and not timing:
+        st.info('No verified closed trades or terminal candidates for this selection.')
         return
-    if root in FUTURES:
+    dates=sorted({r['day'] for r in rows}|{t['day'] for t in timing if t.get('day')},reverse=True)
+    selected=st.selectbox('Session',['All loaded sessions',*dates],key='quality_date')
+    if selected!='All loaded sessions':
+        rows=[r for r in rows if r['day']==selected]
+        timing=[t for t in timing if t['day']==selected]
+    skips=dict(Counter(t['reason'] for t in timing if t['state']=='SKIPPED')) if root in OPTIONS else skips
+    if root in FUTURES and rows:
         books=groups(rows,'book')
         common=set.intersection(*(set(groups(books[k],'day')) for k in BOOKS))
         matched=[r for r in rows if r['day'] in common]
@@ -312,7 +329,10 @@ def panel(connect):
     choice=st.selectbox('Strategy',['All simulations',*sorted(groups(rows,'strategy'))])
     if choice!='All simulations':
         rows=[t for t in rows if t['strategy']==choice]
+        timing=[t for t in timing if t['strategy']==choice]
+        skips=dict(Counter(t['reason'] for t in timing if t['state']=='SKIPPED')) if root in OPTIONS else skips
     st.html(render(rows,skips))
+    st.html(STYLE+'<section class="ql">'+package(rows,timing,context_count)+'</section>')
     if samples:
         with st.expander('Underlying moves and earlier chart matches · all saved bars in scope'):
             st.html(STYLE+'<div class="ql">'+study(samples)+'</div>')
@@ -374,3 +394,4 @@ def study(samples):
                    [[d,t.astimezone(ET).strftime('%H:%M'),ref,f'{x:+.1f} bp',f'{y:+.1f} bp']
                     for d,t,ref,x,y in sorted(results,reverse=True)])
     return out
+

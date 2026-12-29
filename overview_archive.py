@@ -7,6 +7,7 @@ import json
 import secrets
 import streamlit as st
 from market_session import ET, calendar, rth_bounds
+from hedge_context import ROOTS, align, native_legs, read_book_returns
 
 SYMBOLS = ("SPX", "SPY", "QQQ")
 # Provenance: decision_flow.build_decision -> validate_exposure (Tradytics, by strike,
@@ -78,7 +79,7 @@ def project(symbol, day, scans, decisions, cutoff):
                        number(leg.get("cvd")),f.get("compressed"),f.get("breakout"),f.get("sweep"),
                        number(s.get("price")),s.get("source"),number(f.get("proxy_composite")),
                        [(label, number((item.get("gamma_levels") or {}).get(k))) for label,k in
-                        (("call wall","call_wall"),("put wall","put_wall"),("flip","flip"))] if t else []])
+                        (("call wall","call_wall"),("put wall","put_wall"),("flip","flip"))] if t else [], item.get("model"), stamp(s.get("at")), native_legs(symbol,s,seen)])
     return dict(start=lo,end=hi,unidentified=len(scans)-len(events),missing=sum(e[2] is None for e in events),events=sorted(events,key=lambda x:x[0]),scopes=sorted(scopes))
 
 
@@ -103,7 +104,7 @@ def _slice(_db, _journal, identity, symbol, day, start, end):
 
 
 @st.cache_data(ttl=60, max_entries=36, show_spinner=False)
-def archive(_journal, identity, symbol, day):
+def archive(_journal, identity, symbol, day, hedge=False):
     try:
         if symbol not in SYMBOLS or not _journal:
             return {}
@@ -143,7 +144,15 @@ def archive(_journal, identity, symbol, day):
                             and price and price>0 and stamp(sig.get("at")) and
                             stamp(sig["at"])<=stamp(row[0])<=int(datetime.now(ET).timestamp()*1000)):
                         peers[peer]=dict(price=price,stamp="Saved · "+datetime.fromisoformat(sig["at"]).astimezone(ET).strftime("%H:%M ET"))
-        return dict(snap,peers=peers)
+        result=dict(snap,peers=peers)
+        if hedge:
+            try:
+                book=read_book_returns(_journal,day,op,end,ROOTS[symbol][1])
+                result["hedge"]=align(symbol,snap["events"],book)
+            except Exception:
+                result["hedge"]=align(symbol,snap["events"],{})
+                result["hedgeIssue"]="Micro futures book archive unavailable; native evidence only."
+        return result
     except Exception:
         return {"issue":"Archive unavailable or coverage limit reached"}
 
@@ -185,7 +194,7 @@ def history_component(journal,ticker,last):
     offset=st.session_state.get("overview_offset",0)
     try:
         dates=days(str(last))
-        snap=archive(journal,sha256(str(journal.dsn or journal.path).encode()).hexdigest(),ticker,dates[offset])
+        snap=archive(journal,sha256(str(journal.dsn or journal.path).encode()).hexdigest(),ticker,dates[offset], bool(st.session_state.get("price_hedge_context",False)))
         output=dict(snap,dates=dates,offset=offset,asof=int(datetime.now(ET).timestamp()*1000))
     except Exception:
         output={"issue":"Calendar or journal unavailable"}
@@ -196,3 +205,4 @@ def history_component(journal,ticker,last):
     component,_=_board(_asset_revision())
     component(data={"archiveOnly":True,"ticker":ticker,"channel":channel(ticker),"history":output},
               height=1,tab_index=-1,key="overview_dates",default=None,on_change=change)
+

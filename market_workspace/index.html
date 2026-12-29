@@ -73,6 +73,7 @@
               <label class="switch" data-intraday><input type="checkbox" name="overview_overlays">Levels &amp; VWAP</label>
               <label class="switch" data-intraday><input type="checkbox" name="price_more_levels">Show more levels</label>
               <label class="switch" data-intraday><input type="checkbox" name="price_gamma_markers">Gamma brake / amplifier</label>
+              <label class="switch" data-intraday><input type="checkbox" name="price_hedge_context">Futures / GEX relationship</label>
               <label class="switch" data-intraday><input type="checkbox" name="price_kli_zones">Key Level Intelligence</label>
               <label class="switch"><input type="checkbox" name="price_ema">EMA 9 and 21</label>
             </div>
@@ -142,6 +143,7 @@
         <div id="noBars" class="empty" hidden></div>
         <div id="notice" role="status" hidden></div>
       </div>
+      <div id="hedgeReadout" class="hedgeReadout" role="status" hidden></div>
       <div id="profileDetail" class="card" tabindex="0" role="region" aria-label="Volume profile and market structure" hidden></div>
       <div class="plotFooter">
         <span id="chartSource"></span>
@@ -155,6 +157,7 @@
   <section id="intraday" class="card">
     <div class="bar"><h2><b class="glyph">▂▅▇</b> Intraday GEX <span id="gxTitle"></span></h2>
       <span class="grow"></span><select id="gxScope" aria-label="Saved expiration scope"></select>
+      <select id="gxModel" aria-label="Saved GEX model version"></select>
       <select id="gxDay" aria-label="Session"></select><div class="seg" id="gxRange"></div>
     </div>
     <div id="gxBody"><div id="gxPlot"></div><aside><div id="gxStats"></div><div id="gxInsight"></div></aside></div>
@@ -255,6 +258,7 @@
 <script src="plotly.min.js"></script>
 <script src="bubbles.js"></script>
 <script src="profile.js"></script>
+<script src="hedge_context.js"></script>
 <script src="chart.js"></script>
 <script src="studies.js"></script>
 <script src="filters.js"></script>
@@ -262,3 +266,4 @@
 <script src="overview.js"></script>
 <script src="desk.js"></script>
 </body></html>
+
