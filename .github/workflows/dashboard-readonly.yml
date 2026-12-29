@@ -1,0 +1,52 @@
+name: Dashboard read-only regression
+on:
+  pull_request:
+    paths:
+      - 'market_workspace/**'
+      - 'market_board.py'
+      - 'overview_archive.py'
+      - 'terminal_charts.py'
+      - 'profit_quality.py'
+      - 'quality_insights.py'
+      - 'hedge_context.py'
+      - 'tests/test_hedge_context.*'
+      - 'tests/test_quality_insights.py'
+      - '.github/workflows/dashboard-readonly.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qd_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: qd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qd_test -d qd_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+      SCHWAB_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m pytest -q -rs tests/test_hedge_context.py tests/test_quality_insights.py tests/test_profit_quality.py tests/test_overview_archive.py tests/test_market_board.py
+      - run: node --test tests/test_hedge_context.js
+      - run: python tests_futures_lab.py
+      - run: python -m pytest -q -rs
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH=. python tests/market_board_browser.py
