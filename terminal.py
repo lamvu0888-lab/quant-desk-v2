@@ -329,6 +329,12 @@ def main():
             from research_schedule import research_allowed, deferred
             if not research_allowed(datetime.now(UTC)) and not (
                     page == "Learning" and learning_view in ("Session evidence", "Time-of-Day Learning")):
+                # Keep navigation and workspace mode usable without constructing
+                # provider contexts or running research during the active session.
+                st.sidebar.segmented_control("Workspace mode", ["Live", "Preview"], key="desk_mode")
+                if page == "Learning" and learning_view == "Options models":
+                    header(page)
+                    st.markdown(f'<span class="qd-ticker">{esc(ticker)}</span>', unsafe_allow_html=True)
                 deferred(st)
                 st.info("Open Learning → Session evidence for saved worker reports, or Time-of-Day Learning for a cached summary.")
                 return
