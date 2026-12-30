@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import os
+import uuid
 
 from futures_lab import worker, parity
 from futures_lab.engine import SPEC, STRATEGIES, pnl
@@ -98,10 +100,9 @@ class NoElapsedTimeExit(unittest.TestCase):
             worker.execute_exits("MES",b,book("MES",now),now,OPEN,CLOSE)
             self.assertEqual(b["trades"][NAME][0]["exit_reason"],"time")
 
-    def test_fast_path_durable_hold_and_exit_both_books(self):
+    def exercise_durable(self,j):
         for root in SPEC:
-            with self.subTest(root=root), TemporaryDirectory() as tmp:
-                j=Journal(path=Path(tmp)/"paper.sqlite",dsn="")
+            with self.subTest(root=root):
                 b,at=filled(root)
                 b["parity"],_=filled(root,enhanced=True)
                 coord=Coordinator(fast_exits=True)
@@ -122,6 +123,28 @@ class NoElapsedTimeExit(unittest.TestCase):
                     self.assertEqual(t["exit_execution_path"],"fast-250ms")
                     self.assertEqual(t["exit_reason"],"target")
                     self.assertFalse(b["positions"])
+
+    def test_fast_path_durable_hold_and_exit_both_books(self):
+        with TemporaryDirectory() as tmp:
+            self.exercise_durable(Journal(path=Path(tmp)/"paper.sqlite",dsn=""))
+
+    def test_disposable_postgres(self):
+        dsn=os.getenv("QUANT_DESK_TEST_PG_DSN")
+        if not dsn:
+            self.skipTest("requires disposable PostgreSQL")
+        import psycopg
+        from psycopg.conninfo import conninfo_to_dict,make_conninfo
+        from psycopg import sql
+        config=conninfo_to_dict(dsn)
+        if config.get("host") not in ("localhost","127.0.0.1","::1") or config.get("dbname")!="qd_test":
+            self.skipTest("requires isolated local qd_test")
+        database="qd_fut_exit_"+uuid.uuid4().hex
+        with psycopg.connect(dsn,autocommit=True) as admin:
+            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database)))
+            try:
+                self.exercise_durable(Journal(dsn=make_conninfo(dsn,dbname=database)))
+            finally:
+                admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database)))
 
     def test_mode_and_entry_controls_unchanged(self):
         b,at=filled("MES")
