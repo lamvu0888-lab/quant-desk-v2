@@ -1,0 +1,50 @@
+name: Futures elapsed exit regression
+on:
+  pull_request:
+    paths:
+      - 'futures_lab/worker.py'
+      - 'tests/test_futures_no_time_exit.py'
+      - '.github/workflows/futures-no-time-exit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: qd_test
+          POSTGRES_PASSWORD: isolated_test_only
+          POSTGRES_DB: qd_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qd_test -d qd_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright duckdb 'mcp==1.29.0' 'httpx==0.28.1'
+      - name: Focused futures paper exit and disposable PostgreSQL
+        env:
+          QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+        run: |
+          python -m pytest -q -rs tests/test_futures_no_time_exit.py tests/test_futures_fast_execution.py tests/test_futures_parity.py tests/test_globex.py tests/test_futures_performance.py tests/test_futures_time_performance.py tests/test_futures_position_tables.py tests/test_paper_worker_handoff.py tests/test_paper_dashboard.py
+      - run: python -m py_compile futures_lab/worker.py tests/test_futures_no_time_exit.py
+      - run: python tests_futures_lab.py
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH=. python tests/market_board_browser.py
+      - name: Full repository suite including existing disposable PostgreSQL tests
+        env:
+          QUANT_DESK_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+          SCHWAB_TEST_PG_DSN: postgresql://qd_test:isolated_test_only@127.0.0.1:5432/qd_test
+        run: python -m pytest -q -rs
