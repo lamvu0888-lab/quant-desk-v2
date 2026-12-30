@@ -103,7 +103,11 @@ def project(ctx, read, decision):
         from warning_history import archive
         try:
             session = str(ctx.session)
-            saved = archive(ctx.journal, ctx.ticker, ctx.now, session=session)
+            if hasattr(ctx, "overview_prices") and getattr(ctx.journal, "dsn", None):
+                from overview_reads import historical_warning
+                saved = historical_warning(ctx.journal, ctx.ticker, session, ctx.now)
+            else:
+                saved = archive(ctx.journal, ctx.ticker, ctx.now, session=session)
             if session in saved:
                 source, bars = saved[session]
                 prior = evaluate(bars, session, ctx.now)

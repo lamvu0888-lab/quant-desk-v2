@@ -90,6 +90,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
       layout.shapes.push({type:'line',x0:0,x1:1,y0:price,y1:price,xref:'paper',yref:'y',line:guide});
     }
   }
+  let lastPaint=null;
   async function paint(){
     const width=viewer.clientWidth,height=viewer.clientHeight;
     if(!data||!width||!height)return;
@@ -101,10 +102,11 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
       profile.update(data,0);
       $('hedgeReadout').hidden=true;
       if(chart.data)window.Plotly.purge(chart);
-      current=rendered=null;
+      current=rendered=lastPaint=null;
       legend.replaceChildren();hideLegend();notice.hidden=true;
       bubbles.filter([],data,[0,0],-1,width);
-      $('noBars').textContent= !window.Plotly||next===undefined?'Chart update pending. Refresh the dashboard.':
+      $('noBars').textContent= !window.Plotly?'Loading price chart…':
+        next===undefined?'Chart update pending. Refresh the dashboard.':
         'Waiting for completed '+data.interval+' candles';
       return;
     }
@@ -163,8 +165,15 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
     shiftLabels(layout,y,height);
     layout.shapes||=[];pinLines(layout,row);
     const bind=!chart.data;
-    await Plotly.react(chart,traces,layout,{responsive:false,displaylogo:false,displayModeBar:false,
-      scrollZoom:true,doubleClick:false,showTips:false});
+    // Compare complete display inputs after filtering. Never reuse the
+    // mutable objects owned by Plotly or suppress changed candles/markers.
+    const signature=JSON.stringify([layout,traces]);
+    if(bind||signature!==lastPaint){
+      lastPaint=null;
+      await Plotly.react(chart,traces,layout,{responsive:false,displaylogo:false,displayModeBar:false,
+        scrollZoom:true,doubleClick:false,showTips:false});
+      lastPaint=signature;
+    }
     rendered=snapshot;
     profile.draw(chart,profileWidth);
     if(bind){
@@ -191,6 +200,7 @@ function createChart({$,buttons,bubbles,tradeKey,pick}) {
   }
   function changed(ev){
     if(updating||!current||!chart._fullLayout)return;
+    lastPaint=null;
     const keys=Object.keys(ev);
     const xChanged=keys.some(k=>/^xaxis\d*\.(range|autorange)/.test(k));
     const yChanged=keys.some(k=>/^yaxis\.(range|autorange)/.test(k));

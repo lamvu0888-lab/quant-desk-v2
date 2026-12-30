@@ -72,9 +72,11 @@ def resources():
 
 
 @st.cache_resource(ttl=90, max_entries=4, show_spinner=False)
-def journal_resource(path, dsn):
+def journal_resource(path, dsn, *, overview=False):
     try:
-        return Journal(path=path, dsn=dsn)
+        # The remote worker owns schema setup. A chart must not open a
+        # connection and issue DDL on each 90-second resource cache miss.
+        return Journal(path=path, dsn=dsn, initialize=not (overview and dsn))
     except Exception:
         return None
 
@@ -178,6 +180,7 @@ def go_to(page):
 
 
 def refresh():
+    st.session_state.pop("_overview_start", None)
     registry = resources()
     if registry["store"]:
         registry["store"].refresh(st.session_state["desk_ticker"])
@@ -475,7 +478,8 @@ def main():
         st.info("Set SCHWAB_CLIENT_ID and SCHWAB_CLIENT_SECRET privately, then run AUTHORIZE_SCHWAB_SPX.cmd.")
     journal = None
     if not preview and page in ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
-        journal = journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"), config_value(local, "MONITOR_JOURNAL_DSN"))
+        journal = journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
+                                   config_value(local, "MONITOR_JOURNAL_DSN"), overview=page == "Overview")
 
     fast_quotes = bool(not paused and page in WEBULL_CHART_PAGES and
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
@@ -486,7 +490,12 @@ def main():
     # Briefly drain the opt-in peer queue after close without waiting one
     # minute per batch. The feed store still enforces each endpoint's TTL.
     closed_overview = page == "Overview" and refresh_seconds == 60
-    warming = closed_overview and st.session_state.get("flow_warming", False)
+    def needs_fast_poll():
+        from overview_reads import warming as starting
+        scope = (ticker, price_provider, expiry_mode, dte, str(active_session(datetime.now(UTC))))
+        return starting(st.session_state, scope, time.monotonic()) or st.session_state.get("flow_warming", False)
+
+    warming = closed_overview and needs_fast_poll()
     if warming:
         refresh_seconds = 2
 
@@ -507,7 +516,9 @@ def main():
             st.session_state["_qd_chart_scope"] = (ctx.ticker, str(ctx.session), ctx.scope, ctx.price_provider, ctx.preview)
             PAGES[page](ctx)
             return
-        ctx, _ = route_price(ctx, selected_provider)
+        ctx, routed = route_price(ctx, selected_provider)
+        if page == "Overview":
+            ctx.overview_prices = routed
         with st.container(key="qd_feed_status"):
             st.caption(f"Using {ctx.price_provider} {ticker} price data." +
                        (f" {ctx.price_fallback}" if ctx.price_fallback else ""))
@@ -522,7 +533,7 @@ def main():
             symbol_bar(ctx, show_scope=page != "Contracts")
         st.session_state["_qd_chart_scope"] = (ctx.ticker, str(ctx.session), ctx.scope, ctx.price_provider, ctx.preview)
         PAGES[page](ctx)
-        if closed_overview and warming != st.session_state.get("flow_warming", False):
+        if closed_overview and warming != needs_fast_poll():
             st.rerun(scope="app")
 
     with st.container(key="qd_live_workspace"):

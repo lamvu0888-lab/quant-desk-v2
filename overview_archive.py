@@ -194,8 +194,18 @@ def history_component(journal,ticker,last):
     offset=st.session_state.get("overview_offset",0)
     try:
         dates=days(str(last))
-        snap=archive(journal,sha256(str(journal.dsn or journal.path).encode()).hexdigest(),ticker,dates[offset], bool(st.session_state.get("price_hedge_context",False)))
-        output=dict(snap,dates=dates,offset=offset,asof=int(datetime.now(ET).timestamp()*1000))
+        args = (sha256(str(journal.dsn or journal.path).encode()).hexdigest(),
+                ticker, dates[offset], bool(st.session_state.get("price_hedge_context",False)))
+        if journal.dsn and not st.session_state.get("desk_paused", False):
+            from overview_reads import history
+            snap, pending = history.poll(args, lambda: archive(journal, *args), 60)
+        else:
+            snap, pending = archive(journal, *args), False
+        if pending:
+            output = {"loading": True, "request": secrets.token_hex(8)}
+        else:
+            output = dict(snap or {"issue": "Archive unavailable"}, dates=dates,
+                          offset=offset, asof=int(datetime.now(ET).timestamp()*1000))
     except Exception:
         output={"issue":"Calendar or journal unavailable"}
     def change():

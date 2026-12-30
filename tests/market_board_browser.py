@@ -314,7 +314,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         check_filter_submit(browser, Path(tmp), snapshots)
         payload = json.dumps(snapshots, allow_nan=False).replace("<", r"\u003c")
-        tag = '<script src="plotly.min.js">'
+        tag = '<script src="bubbles.js">'
         markup = preview.read_text(encoding="utf-8").replace(
             tag, f'<script type="application/json" id="sampleData">{payload}</script>{tag}')
         preview.write_text(markup, encoding="utf-8")
