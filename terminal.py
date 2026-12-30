@@ -72,11 +72,9 @@ def resources():
 
 
 @st.cache_resource(ttl=90, max_entries=4, show_spinner=False)
-def journal_resource(path, dsn, *, overview=False):
+def journal_resource(path, dsn):
     try:
-        # The remote worker owns schema setup. A chart must not open a
-        # connection and issue DDL on each 90-second resource cache miss.
-        return Journal(path=path, dsn=dsn, initialize=not (overview and dsn))
+        return Journal(path=path, dsn=dsn)
     except Exception:
         return None
 
@@ -478,8 +476,11 @@ def main():
         st.info("Set SCHWAB_CLIENT_ID and SCHWAB_CLIENT_SECRET privately, then run AUTHORIZE_SCHWAB_SPX.cmd.")
     journal = None
     if not preview and page in ("Overview", "Chart Matches", "Market Warnings", "Movement Detector", "Trade Plan", "Forecast", "Positioning", "Learning", "Contracts"):
-        journal = journal_resource(config_value(local, "MONITOR_JOURNAL_PATH"),
-                                   config_value(local, "MONITOR_JOURNAL_DSN"), overview=page == "Overview")
+        path = config_value(local, "MONITOR_JOURNAL_PATH")
+        dsn = config_value(local, "MONITOR_JOURNAL_DSN")
+        # The remote worker owns schema setup. The Overview handle opens
+        # no connection on creation. Keep SQLite bootstrap and other views.
+        journal = Journal(path=path, dsn=dsn, initialize=False) if page == "Overview" and dsn else journal_resource(path, dsn)
 
     fast_quotes = bool(not paused and page in WEBULL_CHART_PAGES and
                        (webull and price_provider == "Webull" or schwab and price_provider == "Schwab"))
