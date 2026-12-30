@@ -56,3 +56,27 @@ def test_cold_polling_is_bounded_and_restarts_on_symbol_change():
     assert warming(state, "SPY", 12)
     assert not warming(state, "SPY", 13)
     assert warming(state, "SPX", 13)
+
+
+def test_chart_levels_have_no_future_or_cross_ticker_leakage(monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    from types import SimpleNamespace
+    import overview_reads
+    import kli_levels
+    now = datetime(2026,12,30,15,tzinfo=timezone.utc)
+    reads = Reads()
+    monkeypatch.setattr(overview_reads, "overlays", reads)
+    def load(request, cutoff):
+        assert not hasattr(request, "webull_store")
+        return [SimpleNamespace(at=cutoff, label=request.ticker)]
+    monkeypatch.setattr(kli_levels, "_sessions", load)
+    ctx = SimpleNamespace(journal=SimpleNamespace(dsn="test"), ticker="SPY", session=now.date())
+    try:
+        assert not overview_reads.session_levels(ctx, now)
+        next(iter(reads.entries.values()))[1].result(timeout=2)
+        assert overview_reads.session_levels(ctx, now)[0].label == "SPY"
+        assert not overview_reads.session_levels(ctx, now-timedelta(seconds=1))
+        ctx.ticker="QQQ"
+        assert not overview_reads.session_levels(ctx, now)
+    finally:
+        reads.pool.shutdown()

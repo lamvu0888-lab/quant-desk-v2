@@ -64,8 +64,8 @@ def markers(journal, ticker, day):
 
 def historical_warning(journal, ticker, day, now):
     from warning_history import archive
-    key = ("warning", identity(journal), ticker, day, int(now.timestamp()) // 60)
-    result, _ = overlays.poll(key, lambda: archive(journal, ticker, now, session=day), 60)
+    key = ("warning", identity(journal), ticker, day)
+    result, _ = overlays.poll(key, lambda: archive(journal, ticker, now, session=day), 300, 30)
     return deepcopy(result) if result else {}
 
 
@@ -75,3 +75,14 @@ def warming(state, scope, now):
     if state.get(key, (None,))[0] != scope:
         state[key] = (scope, now)
     return now - state[key][1] < 12
+
+
+def session_levels(ctx, cutoff):
+    """Only precomputed levels for this chart. Keep all live gates synchronous."""
+    from kli_levels import _sessions
+    if not getattr(ctx.journal, "dsn", None):
+        return _sessions(ctx, cutoff)
+    request = SimpleNamespace(ticker=ctx.ticker, session=ctx.session, journal=ctx.journal)
+    key = ("levels", identity(ctx.journal), ctx.ticker, str(ctx.session))
+    levels, _ = overlays.poll(key, lambda: _sessions(request, cutoff), 60, 10)
+    return [level for level in levels or () if level.at <= cutoff]

@@ -473,7 +473,7 @@
         if(payload.history.loading){
           if(pollCount<15){
             pollTimer=setTimeout(()=>post('setComponentValue',{dataType:'json',
-              value:{ticker:payload.ticker,poll:++pollCount}}),Math.min(3000,600+pollCount*400));
+              value:{ticker:payload.ticker,poll:++pollCount,request:payload.history.request}}),Math.min(3000,600+pollCount*400));
           }else{
             bus?.postMessage({issue:'History unavailable. Refresh to retry.'});
             pollCount=0;

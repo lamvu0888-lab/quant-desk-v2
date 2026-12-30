@@ -590,7 +590,9 @@ def price_panel(ctx, read):
             kli_zones = reference["zones"]
         elif read["bars_ready"]:
             from kli_levels import discover_levels
-            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
+            from overview_reads import session_levels
+            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"),
+                                        session_reader=session_levels)
     price_options = dict(
         bars=rows, levels=chart_levels, studies=studies, kli_zones=kli_zones, oscillator=settings["chart_oscillator"],
         levels_by_close=levels_by_close, chart_type=chart_type, overlays=overlays and not daily,
