@@ -9,6 +9,7 @@ import re
 from . import evidence_store_r5 as evidence
 
 KIND="futures_lab_session_v1"
+EXIT_POLICY="structural-session-only-v1"
 def quote(root,body,now,contract,*,diagnostics=None):
     """Only exact active quarterly contract, fresh two-sided sized tick-aligned book."""
     def stage(name):
@@ -96,14 +97,14 @@ def execute_pending(root,s,book,now,opened,closed,*,path="scan-15s"):
             s["positions"][name]=dict(**p,contract=book["contract"],filled_at=book["at"],fill_source=book["source"],
                 execution_path=path,paper_decided_at=now.isoformat(),
                 signal_to_decision_ms=round((now-time_of(sig["seen_at"])).total_seconds()*1000),
-                execution_quote_observed_at=book.get("observed"))
+                execution_quote_observed_at=book.get("observed"),exit_policy=EXIT_POLICY)
         else:
             record_decision(root,s,name,sig,now,"rejected","risk/price gate")
             reject(s,"risk/price gate")
         del s["pending"][name]
 
 def execute_exits(root,s,book,now,opened,closed,*,path="scan-15s"):
-    """Same stop/target/time rules; only exact fresh executable prices."""
+    """Structural stop/target and session cutoff for new fills; legacy fills unchanged."""
     if s["mode"]!="PAPER_ONLY" or s.get("real_trading") is not False:
         raise ValueError("paper-only invariant")
     if not opened<=now<closed or not book:
@@ -113,8 +114,11 @@ def execute_exits(root,s,book,now,opened,closed,*,path="scan-15s"):
     for name,p in list(s["positions"].items()):
         if not book or not same_contract(root,p["contract"],book["contract"]) or time_of(book["at"])<=time_of(p["filled_at"]): continue
         px=book["bid"] if p["side"]==1 else book["ask"]
+        # Old or unknown policies retain the exit rules in force when filled.
+        # Keep the cutoff's canonical "time" reason for existing ledger/R5 consumers.
+        legacy_timeout=(p.get("exit_policy")!=EXIT_POLICY and now-time_of(p["filled_at"])>=timedelta(minutes=30))
         reason=("stop" if p["side"]*(px-p["stop"])<=0 else "target" if p["side"]*(px-p["target"])>=0 else
-                "time" if now>=closed-timedelta(minutes=5) or now-time_of(p["filled_at"])>=timedelta(minutes=30) else None)
+                "time" if now>=closed-timedelta(minutes=5) or legacy_timeout else None)
         if reason:
             s["trades"][name].append(dict(**p,exit=px,exit_at=book["at"],exit_reason=reason,pnl=pnl(root,p,px),
                 exit_decided_at=now.isoformat(),exit_execution_path=path,
