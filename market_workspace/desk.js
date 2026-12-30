@@ -309,7 +309,28 @@
     pin=(!item||item.key===pin?.key)?null:item;
     mark();chart.selection(pin);notify(pin?.title||'Selection cleared');
   }
+  // The hidden archive bridge has no charts. In the visible board, paint
+  // quotes and levels immediately and draw the latest snapshot on load.
+  let loadingPlot=false;
+  function loadPlot(){
+    if(window.Plotly||loadingPlot)return;
+    loadingPlot=true;
+    const script=document.createElement('script');
+    script.src='plotly.min.js';
+    script.onload=()=>{
+      if(!data)return;
+      chart.setData(data,false,pin);
+      studies.update(data);
+    };
+    script.onerror=()=>{
+      loadingPlot=false;
+      $('noBars').hidden=false;
+      $('noBars').textContent='Chart library unavailable. Retry with Refresh feeds.';
+    };
+    document.head.append(script);
+  }
   function render(newData) {
+    loadPlot();
     const key=[newData.ticker,newData.provider,newData.mode,newData.session,newData.scope,newData.premium,newData.orderType,newData.smartFlow.watch].join('|');
     const reset=key!==identity;
     if(reset){bubbles.close();identity=key;pin=null;tapeType='All';lastLadder='';lastTape='';lastLevels='';$('trades').scrollTop=0;}
@@ -419,16 +440,17 @@
     parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...payload},'*');
   }
   if(embedded && !$('sampleData')) {
-    let bus, key, saved, owner;
+    let bus, key, saved, owner, pollTimer, pollCount=0;
     function connect(payload){
       const id=payload.channel||payload.archiveChannel;
       if(key===id)return;
+      clearTimeout(pollTimer);pollCount=0;
       bus?.close();bus=null;key=id;saved=null;
       if(!id||!window.BroadcastChannel)return;
       bus=new BroadcastChannel(id);
       bus.onmessage=({data:msg})=>{
         if(owner){
-          if(msg==='ready')bus.postMessage(owner.history);
+          if(msg==='ready'){if(!owner.history.loading)bus.postMessage(owner.history);}
           else if(Number.isInteger(msg)&&msg>=0&&msg<20)
             post('setComponentValue',{dataType:'json',value:{ticker:owner.ticker,offset:msg}});
         }else if(data&&data.archiveChannel===key&&msg&&typeof msg==='object'){
@@ -447,7 +469,19 @@
       if(payload.archiveOnly){
         owner=payload;
         $('desk').hidden=true;
-        bus?.postMessage(payload.history);
+        clearTimeout(pollTimer);
+        if(payload.history.loading){
+          if(pollCount<15){
+            pollTimer=setTimeout(()=>post('setComponentValue',{dataType:'json',
+              value:{ticker:payload.ticker,poll:++pollCount,request:payload.history.request}}),Math.min(3000,600+pollCount*400));
+          }else{
+            bus?.postMessage({issue:'History unavailable. Refresh to retry.'});
+            pollCount=0;
+          }
+        }else{
+          pollCount=0;
+          bus?.postMessage(payload.history);
+        }
         return;
       }
       if(saved){payload.archive=saved;if(!saved.offset)payload.peers=saved.peers}

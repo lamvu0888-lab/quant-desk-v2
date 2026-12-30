@@ -206,8 +206,17 @@ def check_filter_submit(browser, path, data):
         page.evaluate("""data => document.querySelector('iframe').contentWindow.postMessage(
             {type:'streamlit:render',args:{data}}, '*')""", snapshot)
 
+    # A background history poll must not start a second chart runtime.
+    render({"archiveOnly": True, "ticker": "SPY", "channel": "test-archive",
+            "history": {"loading": True, "request": "one"}})
+    page.wait_for_function("() => events.length === 1")
+    assert page.evaluate("events.pop()") == {"ticker": "SPY", "poll": 1, "request": "one"}
+    assert frame.locator("script[src='plotly.min.js']").count() == 0
+    page.reload()
+    frame = page.frames[1]
     render(data["SPY"]["5m"])
     frame.wait_for_selector("#chart .boxlayer path.box")
+    assert frame.locator("script[src='plotly.min.js']").count() == 1
     menu = frame.locator("#priceFilters")
     frame.locator("#filterToggle").click()
     premium = menu.locator("[name=premium]")
@@ -314,7 +323,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         check_filter_submit(browser, Path(tmp), snapshots)
         payload = json.dumps(snapshots, allow_nan=False).replace("<", r"\u003c")
-        tag = '<script src="plotly.min.js">'
+        tag = '<script src="bubbles.js">'
         markup = preview.read_text(encoding="utf-8").replace(
             tag, f'<script type="application/json" id="sampleData">{payload}</script>{tag}')
         preview.write_text(markup, encoding="utf-8")

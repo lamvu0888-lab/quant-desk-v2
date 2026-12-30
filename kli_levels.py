@@ -333,7 +333,7 @@ def _sessions(ctx, cutoff):
     return levels
 
 
-def discover_levels(ctx, read, *, spot, asof=None, include_external=True):
+def discover_levels(ctx, read, *, spot, asof=None, include_external=True, session_reader=None):
     from v3_provenance import simulated_context
     from terminal_data import chart_buckets, same_ticker, source_stamp
     from desk_analytics import realized_regime
@@ -355,7 +355,7 @@ def discover_levels(ctx, read, *, spot, asof=None, include_external=True):
     extras.extend(Level(l.label,l.price,"price structure",at,54,ctx.price_provider)
                   for l in read.get("levels",[]) if (at:=time_or_none(l.as_of)) and at<=cutoff)
     if include_external:
-        extras.extend(_sessions(ctx,cutoff))
+        extras.extend((session_reader or _sessions)(ctx, cutoff))
     if include_external and ctx.ticker not in INDEX_SYMBOLS:
         dark = ctx.get("dark_levels",symbol=ctx.ticker,window=5,limit=30)
         receipt = _receipt(dark,cutoff)

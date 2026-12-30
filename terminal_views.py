@@ -572,8 +572,15 @@ def price_panel(ctx, read):
             chart_levels.append((label, strike, TEAL if net > 0 else VIOLET))
     levels_by_close = intraday_levels(candles, ctx.session, ctx.now) if OPENING in studies or ANCHOR in studies else {}
     from contract_plan_view import pinned_positions
-    paper_positions = pinned_positions(ctx, all_tracks=True) if not daily and not ctx.preview else ()
-    if paper_positions is None:
+    pending = False
+    if not daily and not ctx.preview and not ctx.paused and getattr(ctx.journal, "dsn", None):
+        from overview_reads import markers
+        paper_positions, pending = markers(ctx.journal, ctx.ticker, ctx.session)
+    else:
+        paper_positions = pinned_positions(ctx, all_tracks=True) if not daily and not ctx.preview else ()
+    if pending:
+        notes.append("Refreshing paper position markers…")
+    elif paper_positions is None:
         notes.append("Paper position markers unavailable from this journal.")
     kli_zones = []
     if show_kli and not daily and rows:
@@ -583,7 +590,9 @@ def price_panel(ctx, read):
             kli_zones = reference["zones"]
         elif read["bars_ready"]:
             from kli_levels import discover_levels
-            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"))
+            from overview_reads import session_levels
+            kli_zones = discover_levels(ctx, read, spot=ctx.quote().get("price"),
+                                        session_reader=session_levels)
     price_options = dict(
         bars=rows, levels=chart_levels, studies=studies, kli_zones=kli_zones, oscillator=settings["chart_oscillator"],
         levels_by_close=levels_by_close, chart_type=chart_type, overlays=overlays and not daily,
@@ -704,7 +713,7 @@ def overview(ctx):
     from market_board import PROFILE_SWITCHES, render_market_board
     from workspace_data import workspace_payload
 
-    read = read_workspace(ctx)
+    read = read_workspace(ctx, prices=getattr(ctx, "overview_prices", None))
     decision, _ = dashboard_decision(ctx, read)
     prints, prints_feed, timeframe, price_options, controls = price_panel(ctx, read)
     settings = controls["values"]
