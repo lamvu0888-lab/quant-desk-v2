@@ -12,6 +12,7 @@ from decision_engine import ENTRY_STATES
 from decision_flow import apply_model_gate, build_decision, finalize_contract, get_hedge, model_summary
 from desk_analytics import FIVE_MINUTES, MINUTE, candles_on
 from early_flow import EARLY
+import paper_scan_timing as timing
 from ema_trend import TREND_ALERT_AGE, ema_trend
 from market_session import ET, session_state
 from movement_detector import ENTRY_COOLDOWN, MIN_ENTRY_SCORE, early_price_move
@@ -128,7 +129,7 @@ def process_scan(journal, ctx, read, *, check_move=True):
                          check_move=check_move, paper_only=False)
 
 
-def process_paper_scan(journal, ctx, read, *, flags, plan=None, still_allowed=None):
+def process_paper_scan(journal, ctx, read, *, flags, plan=None, still_allowed=None, entry_ready=None):
     """Use the incumbent Original and Early gates with no external delivery dependency.
 
     Callers provide the persisted watchlist permissions for this ticker. A prebuilt
@@ -144,11 +145,12 @@ def process_paper_scan(journal, ctx, read, *, flags, plan=None, still_allowed=No
         return plan
     _, processed = _process_scan(journal, ctx, read, deepcopy(plan),
                                  tuple(flag for flag in flags if flag != "discord"),
-                                 check_move=False, paper_only=True, still_allowed=still_allowed)
+                                 check_move=False, paper_only=True, still_allowed=still_allowed,
+                                 entry_ready=entry_ready)
     return processed
 
 
-def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, still_allowed=None):
+def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, still_allowed=None, entry_ready=None):
     if display_plan(plan) or simulated_context(ctx, read):
         plan["demo"] = True
         return [], plan
@@ -162,11 +164,16 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
         for event in journal.records(symbol,"paper_management",scope=str(ctx.session),limit=24):
             if timedelta(0) <= now-utc(event["origin"]) <= timedelta(minutes=2):
                 alerts.append((event["id"],event["payload"]))
+    def step(stage, fn, *args, **kwargs):
+        if paper_only:
+            return timing.timed(symbol, stage, fn, *args, **kwargs)
+        return fn(*args, **kwargs)
+
     entry_alert = None
     # Candles must be usable for outcomes even when options flow is missing.
     if (read.get("bars_usable", True) and not read["bars"].error and not feed_has_delay(read["bars"]) and read["candles"]
             and not (read["bars"].snapshot and read["bars"].snapshot.meta.get("sandbox"))):
-        for event, outcome in settle_candidates(journal, symbol, read["candles"], now):
+        for event, outcome in step("candidate_settle", settle_candidates, journal, symbol, read["candles"], now):
             payload = event["payload"]
             if tracked_entry(payload) and outcome.get("r") is not None:
                 original = payload["plan"]
@@ -179,11 +186,11 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
                 exit_id = event_id("exit", event["id"])
                 exited = {**notification(finished), "semantic": ["EXIT", finished["direction"], finished["setup"]],
                           "quality": ["data", False], "explanation": f"Tracked setup closed by {outcome['state'].lower()}."}
-                inserted = journal.insert(exit_id, symbol, "decision", plan_scope(finished), now, exited)
+                inserted = step("exit_decision", journal.insert, exit_id, symbol, "decision", plan_scope(finished), now, exited)
                 if (inserted and not paper_only and payload.get("paper_producer") != "standalone"
                         and now - utc(outcome["at"]) <= FIVE_MINUTES):
                     alerts.append((exit_id, exited))
-        settle_hedges(journal, symbol, read["candles"], now)
+        step("hedge_settle", settle_hedges, journal, symbol, read["candles"], now)
     if not market_open:
         return alerts, plan
 
@@ -193,7 +200,7 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
         sample = {k: features.get(k) for k in ("net_pressure","footprint_pressure","velocity","sweep","vwap_distance")}
         sample.update(at=sig["at"], source=sig.get("source"), failed=sig.get("state")=="FAILED MOVE",
                       ema=((plan.get("ema") or {}).get("3m") or {}).get("direction"), regime=plan.get("regime"))
-        journal.insert(event_id("exit-pressure", symbol, sig["at"]), symbol, "exit_pressure", str(ctx.session), now, sample)
+        step("exit_pressure", journal.insert, event_id("exit-pressure", symbol, sig["at"]), symbol, "exit_pressure", str(ctx.session), now, sample)
 
     move_alert = price_alert(journal, ctx, read) if check_move else None
     if move_alert:
@@ -202,9 +209,10 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
     modes = plan.get("confirmation_modes") or {}
     if "paper" in flags and modes.get("status") == "EARLY PAPER CANDIDATE":
         early = {**plan, "status": "ENTER LONG" if plan["direction"] > 0 else "ENTER SHORT"}
-        prior_early = journal.records(symbol, "early_paper_entry", scope=scope, limit=1)
+        prior_early = step("early_last", journal.records, symbol, "early_paper_entry", scope=scope, limit=1)
         if not prior_early or now - utc(prior_early[0]["origin"]) >= ENTRY_COOLDOWN:
-            comparable = journal.records(symbol, "candidate", scope=scope, limit=1200, settled=True)
+            comparable = step("early_history", journal.records, symbol, "candidate",
+                              scope=scope, limit=1200, settled=True)
             validation = performance(paper_records(comparable, before=now, hold=early["hold"], setup=early["setup"]))
             early = apply_model_gate(early, model_summary(read["candles"], early, now), validation)
             if early["status"] in ENTRY_STATES:
@@ -219,19 +227,20 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
                 frozen = strategy_record(early)
                 if paper_only:
                     frozen["paper_producer"] = "standalone"
-                if not journal.record_early(ident, symbol, scope, now, frozen, ENTRY_COOLDOWN):
+                if not step("early_reserve", journal.record_early, ident, symbol, scope, now, frozen, ENTRY_COOLDOWN):
                     modes.update(status="GET READY", reasons=["Early paper setup already recorded or in cooldown."])
                 elif paper_only:
+                    timing.committed(entry_ready, ident)
                     modes["paper_intent_id"] = ident
             else:
                 modes.update(status=early["status"], reasons=early["blocks"] or early["missing"])
         else:
             modes.update(status="GET READY", reasons=["Early paper ticker cooldown."])
 
-    prev = journal.records(symbol, "decision", scope=scope, limit=1)
+    prev = step("decision_last", journal.records, symbol, "decision", scope=scope, limit=1)
     prior = prev[0]["payload"] if prev and prev[0]["payload"].get("session") == str(ctx.session) else {}
     before_key = prior.get("semantic")
-    active = [event for event in journal.records(symbol, "candidate", scope=scope, pending=True, limit=8)
+    active = [event for event in step("active_candidates", journal.records, symbol, "candidate", scope=scope, pending=True, limit=8)
               if tracked_entry(event["payload"])]
     if active:
         plan["active_paper"] = True
@@ -240,14 +249,15 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
     box = plan.get("range_reversal")
     check_entry_evidence(plan)
     if plan["status"] in ENTRY_STATES:
-        last = journal.records(symbol, "candidate", scope=scope, limit=1)
+        last = step("candidate_last", journal.records, symbol, "candidate", scope=scope, limit=1)
         prior_candidate = last[0]["payload"]["plan"] if last else {}
         if prior_candidate.get("entry_bar") == plan["entry_bar"]:
             prior_status = last[0]["payload"]["decision_status"]
             plan["status"] = prior_status if prior_status in ("AVOID", "GET READY") else "WAIT"
             plan["missing"].append("Waiting for a distinct setup after the last recorded candidate.")
         else:
-            prior_rows = journal.records(symbol, "candidate", scope=scope, limit=1200, settled=True)
+            prior_rows = step("original_history", journal.records, symbol, "candidate",
+                              scope=scope, limit=1200, settled=True)
             matching = paper_records(prior_rows, before=now, hold=plan["hold"], setup=plan["setup"])
             validation = performance(matching)
             model = model_summary(read["candles"], plan, now)
@@ -269,12 +279,13 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
                            "paper_only": paper_only or ("paper" in flags and "discord" not in flags)}
                 if paper_only:
                     payload["paper_producer"] = "standalone"
-                inserted, reserved = journal.record_candidate(candidate_id, symbol, scope, now, payload,
+                inserted, reserved = step("original_reserve", journal.record_candidate, candidate_id, symbol, scope, now, payload,
                                                                alert_id=alert_id if is_entry else None,
                                                                cooldown=ENTRY_COOLDOWN)
                 if reserved:
                     entry_alert = alert_id
                     if paper_only:
+                        timing.committed(entry_ready, alert_id)
                         plan["paper_intent_id"] = alert_id
                 elif inserted and is_entry:
                     plan["paper_suppression" if paper_only else "discord_suppression"] = "10-minute ticker/setup cooldown."
@@ -282,7 +293,7 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
     if "contract_recommendation" not in plan:
         plan = finalize_contract(ctx, plan, read)
     if plan["price_context_ready"]:
-        prior_hedge = journal.records(symbol, "hedge", scope=scope, limit=4)
+        prior_hedge = step("hedge_last", journal.records, symbol, "hedge", scope=scope, limit=4)
         preceding = next((row for row in prior_hedge if utc(row["origin"]) <= utc(plan["bar"]) - FIVE_MINUTES
                           and utc(row["origin"]).astimezone(ET).date() == ctx.session
                           and utc(plan["bar"]) - utc(row["origin"]) <= 3 * FIVE_MINUTES), None)
@@ -303,7 +314,7 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
                 left = session_state(now)["minutes_left"] - 1
                 scenarios = hedge_scenarios(snapshot, plan["price"], move, left)
                 if scenarios and (snapshot["complete"] or now - utc(plan["bar"]) >= 2 * MINUTE):
-                    journal.insert(event_id("hedge", scope, symbol, plan["bar"]), symbol, "hedge", scope, now,
+                    step("hedge_write", journal.insert, event_id("hedge", scope, symbol, plan["bar"]), symbol, "hedge", scope, now,
                                    {"bar": plan["bar"], "spot": plan["price"], "snapshot": snapshot, "scenarios": scenarios})
         else:
             snapshot = current["payload"]["snapshot"]
@@ -321,7 +332,7 @@ def _process_scan(journal, ctx, read, plan, flags, *, check_move, paper_only, st
         fingerprint = hashlib.sha256(repr((semantic, reason_key)).encode()).hexdigest()[:10]
         decision_id = event_id("decision", scope, symbol, now.isoformat(), fingerprint)
         payload = {**notification(plan), "semantic": semantic, "quality": reason_key}
-        journal.insert(decision_id, symbol, "decision", scope, now, payload)
+        step("decision_write", journal.insert, decision_id, symbol, "decision", scope, now, payload)
     # The standalone scheduler collects its existing paper-review evidence
     # separately; do not create even a possible Discord transition here.
     if not paper_only and ("history" in flags or "discord" in flags) and plan.get("movement_v3"):

@@ -407,10 +407,7 @@ def scan_plans(scenarios, store, webull, schwab, preference="Auto", now_fn=clock
                 try:
                     from monitor_engine import process_paper_scan
                     original = process_paper_scan(review_journal, ctx, read, flags=ctx.monitor_features, plan=plan,
-                                                  still_allowed=still_allowed)
-                    if entry_ready is not None and original and (original.get("paper_intent_id") or
-                            (original.get("confirmation_modes") or {}).get("paper_intent_id")):
-                        entry_ready.set()
+                                                  still_allowed=still_allowed, entry_ready=entry_ready)
                 except Exception as exc:
                     original_error = True
                     print(f"Original/Early paper scan unavailable for {symbol} ({type(exc).__name__}).", flush=True)

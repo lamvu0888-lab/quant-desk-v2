@@ -11,6 +11,7 @@ import time
 import uuid
 
 import psycopg
+import paper_scan_timing as timing
 
 from adaptive_exits import POLICY
 from chart_match_strategy import NAME as CHART_MATCH, entries_enabled as chart_entries_enabled
@@ -1072,7 +1073,7 @@ class PaperWorker:
         book, now = self.ledger, self.get_now()
         day = now.astimezone(ET).date()
         with book.journal.connection() as db:
-            book.ingest(db)
+            timing.timed("ALL", "ingest", book.ingest, db)
             active = book.rows(db, "WHERE state IN ('OPEN','PENDING')")
             if self._qd8 is not None or self.push:
                 primary = tuple(active)
@@ -1198,6 +1199,7 @@ class PaperWorker:
             if trade["state"] != "PENDING":
                 continue
             track = trade.get("track", BASELINE)
+            checked_ns = None
             try:
                 if (trade["plan"].get("standalone_abc") and
                         (not book.comparison_advisor or not (trade["plan"].get("gemini") or {}).get("plan_id"))):
@@ -1236,7 +1238,10 @@ class PaperWorker:
                         ctx = desk(trade)
                         if tape and trade in pending:
                             ctx.paper_tape = tape
+                        first = "first_fill_check" not in trade
                         trade.setdefault("first_fill_check", stamp(self.get_now()))
+                        if first and trade.get("entry_audit"):
+                            checked_ns = time.monotonic_ns()
                         attempt_entry(trade, ctx, self.webull, False, self.get_now, remaining_risk=available,
                                       available_debit=debit, available_contracts=contracts,
                                       **({"pending_alert": self.push} if self.push else {}))
@@ -1280,6 +1285,10 @@ class PaperWorker:
                 trial = begin_exit_trial(book, db, trade, False, self.get_now(), risk=risk)
                 if trial and trial["state"] == "OPEN":
                     risk.include(trial, self.get_now())
+            if checked_ns is not None:
+                family = ("original" if track == BASELINE else "early" if track == EARLY else
+                          "profile" if track in PROFILE_BOOKS else "rotation" if track in ROTATION_BOOKS else None)
+                timing.report_first(trade, family, checked_ns)
             if self._qd8 is not None:
                 self._qd8.tick((trade,))
             if self.push and trade["state"] in ("OPEN", "SKIPPED"):
