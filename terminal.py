@@ -324,8 +324,12 @@ def main():
                                     key="executor_view", label_visibility="collapsed") == "Mock & costs":
                 page = "Execution Lab"
         if page == "Learning":
-            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Profit quality", "Time-of-Day Learning", "Futures intelligence", "Options models"],
+            learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Profit quality", "Time-of-Day Learning", "Futures intelligence", "Options models", "Market prediction"],
                                          key="learning_view")
+            if learning_view == "Market prediction":
+                from qd_intel.view import render
+                render(st)
+                return
         if page in ("Backtest Lab", "Learning"):
             from research_schedule import research_allowed, deferred
             if not research_allowed(datetime.now(UTC)) and not (
@@ -562,3 +566,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
