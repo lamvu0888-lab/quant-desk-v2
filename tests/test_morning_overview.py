@@ -13,7 +13,7 @@ from test_morning_abc import draft, PLAN, DAY, fake_cash
 from tests.test_openai_postgres import worker_journals
 
 OPEN = rth_bounds(DAY)[0]
-DUE = OPEN - timedelta(minutes=15)
+DUE = OPEN - timedelta(minutes=5)
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def test_same_day_all_charts_remain_pinned_after_open(journal):
         assert plans[ticker]["capture"]["symbol"] == source
     app = demo_app(journal, now)
     assert not app.exception
-    assert "3/3 chart plans by 9:15" in app.caption[0].value and "21/21" in app.caption[0].value
+    assert "3/3 chart plans by 9:25" in app.caption[0].value and "21/21" in app.caption[0].value
     assert "Historical" in app.caption[0].value
     assert [t.label for t in app.tabs] == list(SYMBOLS)
     for node, source in zip(app.get("html"), SYMBOLS.values(), strict=True):
@@ -147,7 +147,7 @@ def test_reject_lookalikes_and_non_premarket(journal):
         db.execute("UPDATE qd_gemini_job SET input=replace(input,'Premarket','Regular session') WHERE symbol='SPY'")
         db.execute("UPDATE qd_gemini_job SET result='{}' WHERE symbol='QQQ'")
     assert not read(journal, DUE)
-    assert "8:45" in demo_app(journal, DUE-timedelta(minutes=25)).caption[0].value
+    assert "9:15" in demo_app(journal, DUE-timedelta(minutes=25)).caption[0].value
     assert "Exchange closed" in demo_app(journal, DUE-timedelta(days=1)).caption[0].value
 
 
@@ -165,7 +165,7 @@ def test_gate_shows_spx_receipt_and_prior_prices_without_faking_publication(jour
     journal.insert("paper_cash_history:SPX:Schwab:"+prior,"SPX","paper_cash_history",prior,end,
                    dict(session=prior,source="Schwab",symbol="SPX",received_at=end.isoformat(),
                         complete=True,label_only=True,bars=bars))
-    journal.insert("abc_chart_capture:"+DAY+":SPX","SPX","abc_chart_capture",DAY,OPEN-40*MIN,dict(expired=True))
+    journal.insert("abc_chart_capture:"+DAY+":SPX","SPX","abc_chart_capture",DAY,OPEN-13*MIN,dict(expired=True))
     journal.insert("abc-wait:"+DAY+":SPX:Premarket","SPX","abc_plan_gate",DAY,DUE+MIN,
                    dict(phase="Premarket", distinct_cash_levels=2, cash_session=prior,
                         reason="Fewer than three distinct eligible cash levels."))

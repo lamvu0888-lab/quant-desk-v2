@@ -171,3 +171,35 @@ def test_unsupported_images_never_sent(journal,kind,stage,images):
         structured(journal,"fake","gpt-6.2-sol","medium",kind,"test",dict(stage=stage),{},"abc",
                    now=PLAN,post=post,chart_images=images)
     post.assert_not_called()
+
+
+def test_capture_window_keeps_context_warm_without_early_cash_job(journal):
+    monitor = ScenarioMonitor(journal, clock=lambda: NOW)
+    monitor.prewarm = Mock()
+    monitor.draft = Mock()
+    try:
+        monitor.premarket(tuple(SYMBOLS), NOW)
+        assert monitor.prewarm.called and not monitor.pending
+        monitor.premarket(tuple(SYMBOLS), NOW+timedelta(minutes=3))
+        assert set(monitor.pending) == set(SYMBOLS)
+    finally:
+        monitor.close()
+
+
+def test_backdrop_uses_only_observed_fresh_dealer_and_preserves_cash_labels(journal):
+    from gemini_strategy import morning_backdrop
+    levels = {"RTH low":100, "RTH high":110, "RTH close":105, "PRE close":106.05}
+    original = levels.copy()
+    for key, age, delay in [("stale",301,0), ("future",-2,0), ("late",10,11), ("preview",5,0)]:
+        at = PLAN-timedelta(seconds=age)
+        journal.insert(key, "SPY", "hedge", "Webull:0", at+timedelta(seconds=delay),
+                       dict(snapshot=dict(gex=50, stamp=at.isoformat(), preview=key=="preview")))
+    view = morning_backdrop(journal, "SPY", levels, PLAN)
+    assert "dealer" not in view
+    assert view["prior_range_from_low"] == {"38.2%":103.82, "50%":105, "61.8%":106.18}
+    assert view["premarket_gap_pct"] == 1
+    journal.insert("valid", "SPY", "hedge", "Webull:0", PLAN,
+                   dict(snapshot=dict(gex=-100, stamp=PLAN.isoformat(), levels={"flip":104})))
+    dealer = morning_backdrop(journal, "SPY", levels, PLAN)["dealer"]
+    assert dealer["gex"] == -100 and dealer["levels"]["flip"] == 104
+    assert levels == original

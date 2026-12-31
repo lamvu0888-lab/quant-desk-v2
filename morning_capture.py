@@ -45,7 +45,7 @@ def _window(now):
 
 
 def _eligible(now, opened):
-    return bool(opened and opened-45*MINUTE <= now < opened-30*MINUTE)
+    return bool(opened and opened-15*MINUTE <= now < opened-10*MINUTE)
 
 
 def _ident(symbol, day):
@@ -81,7 +81,7 @@ def _capture(frames, source, day, received, opened, *, sanitize):
     if not _eligible(received, opened) or not isinstance(frames, list) or len(frames) != len(INTERVALS):
         raise ValueError
     normalized, seen = [], set()
-    previous = max(opened-45*MINUTE, received-15*MINUTE)
+    previous = opened-15*MINUTE
     for interval, frame in zip(INTERVALS, frames):
         if (not isinstance(frame, dict) or set(frame) != {"interval", "captured_at", "image"}
                 or frame["interval"] != interval or not isinstance(frame["captured_at"], str)):
@@ -128,7 +128,7 @@ def submit(journal, now, request):
     try:
         day, opened = _window(now)
         if not _eligible(now, opened):
-            return _error("Capture is open from 8:45 until 9:00 a.m. ET on exchange days.")
+            return _error("Capture is open from 9:15 until 9:20 a.m. ET on exchange days.")
         if (not isinstance(request, dict) or set(request) != {"action", "symbol", "session", "frames"}
                 or request["action"] != "submit" or request["session"] != day):
             return _error(INVALID)
@@ -154,7 +154,7 @@ def load(journal, symbol, day, now):
     """Return validated metadata and images only during today's premarket planning window."""
     try:
         today, opened = _window(now)
-        if symbol not in SYMBOLS or day != today or not opened or not opened-30*MINUTE <= now < opened:
+        if symbol not in SYMBOLS or day != today or not opened or not opened-10*MINUTE <= now < opened:
             return None
         with journal.connection() as db:
             row = db.execute(journal.sql("""SELECT origin,payload FROM qd25_observation

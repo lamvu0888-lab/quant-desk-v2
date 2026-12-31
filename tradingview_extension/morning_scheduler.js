@@ -8,7 +8,7 @@
   const labels = {"5":"5m","10":"10m","15":"15m","60":"1h","120":"2h","240":"4h","1D":"1D"};
   const et = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York", weekday:"short",
     year:"numeric",month:"2-digit",day:"2-digit",hourCycle:"h23",hour:"2-digit",minute:"2-digit",second:"2-digit"});
-  const OPEN = 8*3600+45*60, END = 9*3600-15;
+  const OPEN = 9*3600+15*60, END = 9*3600+20*60-15;
   function clock(time=Date.now()) {
     const p = Object.fromEntries(et.formatToParts(new Date(time)).map(f=>[f.type,f.value]));
     const second = 3600*Number(p.hour)+60*Number(p.minute)+Number(p.second);
@@ -16,13 +16,13 @@
     return {session:p.year+"-"+p.month+"-"+p.day,second,weekday,active:weekday && second>=OPEN && second<END};
   }
 
-  // New York's 08:45 is 12:45 or 13:45 UTC. Resolve the offset on the target
+  // New York's 09:15 is 13:15 or 14:15 UTC. Resolve the offset on the target
   // date, including weekends when the offset changes. The host checks holidays.
   function nextAlarm(now) {
     if (clock(now).active) return now+60000;
     const midnight = Math.floor(now/86400000)*86400000;
-    for (let d=0; d<=4; d++) for (const hour of [12,13]) {
-      const goal = midnight + d*86400000 + (hour*60+45)*60000;
+    for (let d=0; d<=4; d++) for (const hour of [13,14]) {
+      const goal = midnight + d*86400000 + (hour*60+15)*60000;
       if (goal>now && clock(goal).active) return goal;
     }
     return now+3600000;
