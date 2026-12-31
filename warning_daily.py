@@ -88,7 +88,11 @@ def _study(last, bars):
     trend, wide = condition
     label = ("Flat or up" if trend else "Down") + " over 5 sessions · 5-session range " + (
         "above" if wide else "at or below") + " the 20-session average"
-    return dict(available=True, reason="", asof=str(last), reference=bars[-1][2],
+    price = bars[-1][2]
+    backdrop = (f"5 sessions {price/bars[-6][2]-1:+.2%} · 20 sessions {price/bars[-21][2]-1:+.2%}")
+    levels = f"{last} · High {bars[-1][0]:,.2f} · Low {bars[-1][1]:,.2f} · Close {price:,.2f}"
+    return dict(available=True, reason="", asof=str(last), reference=price,
+                backdrop=backdrop, levels=levels,
                 horizon=_dates(future), n=len(bars), condition=label, trials=len(all_events),
                 matches=len(matches), crash=side(0), rally=side(1))
 

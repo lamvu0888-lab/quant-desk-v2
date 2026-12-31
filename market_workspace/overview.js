@@ -40,9 +40,13 @@ const overview=(()=>{
      return '<span class="confirm"><b class="'+tone(t)+'">'+(t>0?'✓':t<0?'×':'—')+'</b> '+k+'</span>';
    }).join('');
    const status=d.mode==='Preview'?'Preview · '+s.status:d.mode==='Paused'?'PAUSED':d.status==='OPEN'?s.status:'Last · '+s.status;
-   const text=wrap('Market Regime','<div class="direction '+tone(side)+'">'+esc(w.structure||s.movement)+'</div>'+
-      line('Directional bias',dir,tone(side))+line('Volatility',s.regime)+line('3-bar persistence',price(w.persistence))+line('Regime confidence','—')+line('Compression',typeof w.compressed==='boolean'?(w.compressed?'Yes':'No'):'—')+
-      '<small>'+esc(last?'Prior '+last[7]+' · '+time(transition[0])+' ET':'Transition unavailable')+'</small>')+
+   const frame=d.warningStrip?.structure;
+   const past=d.warningStrip?.mode?.startsWith('Historical');
+   const headline=frame?(past?'Last session · ':'')+frame.trend:'Awaiting trend';
+   const text=wrap('Market Regime','<div class="direction '+tone(frame?.side)+'">'+esc(headline)+'</div>'+
+      line('Session',frame?frame.phase+' · '+frame.at+' ET':'Waiting')+
+      line('Fast pressure',dir,tone(side))+line('Volatility',s.regime)+line('3-bar persistence',price(w.persistence))+line('Compression',typeof w.compressed==='boolean'?(w.compressed?'Yes':'No'):'—')+
+      '<small>'+esc(last?'Prior fast signal · '+last[7]+' · '+time(transition[0])+' ET':'Transition unavailable')+'</small>')+
     wrap('Signal Status','<div class="setupBox"><div><div class="direction '+tone(s.status==='ENTER LONG'?1:['ENTER SHORT','EXIT','AVOID'].includes(s.status)?-1:0)+'">'+esc(status)+'</div>'+esc(s.setup)+line('Entry score',num(s.score)?price(s.score)+'/100':'—')+'</div><div>'+checks+'</div></div><small>'+esc(s.reason)+'</small>')+
     wrap('Key Levels · '+d.ticker,levels.map(([k,v,c],i)=>'<button class="valueLine" data-guideprice="'+v+'" data-key="'+esc(k)+'" title="'+esc(k)+'"><span>'+esc(k)+'</span><b style="color:'+c+'">'+price(v)+'</b></button>').reduce((a,v,i)=>a+(i===5?'<details><summary>More levels</summary>':'')+v,'')+(levels.length>5?'</details>':'')+(levels.length?'':'Awaiting verified levels'))+
     wrap('Market Internals',line(num(net)?"Net flow · 5m":"Movement flow",cash(net??w.flow),tone(net??w.flow))+line((d.delta?.symbol||'Volume')+' delta',price(cv),tone(cv))+line('IV rank',num(d.ivRank)?price(100*d.ivRank)+'%':'—')+line('Dealer GEX',cash(d.gex),tone(d.gex))+'<small>'+esc(d.scope)+' · '+esc(d.session)+'</small>'+'<small>'+esc((d.delta?.source||'Delta unavailable')+' · Tradytics '+d.health.gamma.state+' '+(d.health.gamma.time||''))+'<br>VIX / breadth / A–D unavailable</small>');

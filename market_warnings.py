@@ -122,12 +122,19 @@ def project(ctx, read, decision):
         daily = outlook(ctx)
     except Exception:
         daily = dict(available=False, reason="Daily history unavailable", horizon="Unavailable")
+    # Dashboard only. The paper snapshot and recorder retain their original contract.
+    try:
+        from warning_structure import describe
+        signal["structure"] = describe(signal, rows, daily, ctx.now)
+    except (TypeError, ValueError, KeyError, IndexError, ArithmeticError, AttributeError):
+        signal["structure"] = None
     return signal, rows, daily
 
 
 def strip(ctx, read, decision):
     signal, _, daily = project(ctx, read, decision)
     return dict(mode=signal["mode"], at=signal["time"], session=signal["session"],
+                structure=signal.get("structure"), backdrop=daily.get("backdrop"), levels=daily.get("levels"),
                 reason=signal["reason"], horizon=daily["horizon"], asof=daily.get("asof"),
                 **{side: dict(score=signal[side], level=level(signal[side]),
                               window=daily.get(side, {}).get("window", "No estimate"))

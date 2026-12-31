@@ -237,6 +237,26 @@ def render(ctx, read, decision):
     signal, rows, daily = project(ctx,read,decision)
     stamp = signal["session"] + (f" · {signal['time']} ET" if signal["time"] else "")
     st.caption(f"{ctx.ticker} · {signal['mode']} · {stamp} · {ctx.scope} · Research only · Scores are not probabilities")
+    structure = signal.get("structure")
+    if structure:
+        scope = "Last session" if signal["mode"].startswith("Historical") else "Session"
+        st.subheader(f"{scope} · {structure['trend']} · {structure['phase']}")
+        st.caption(f"Since {structure['since']} ET · Reviewed at {structure['at']} ET · {structure['spans']}")
+        st.write(structure["session"])
+        if structure["watch"]:
+            st.info("Early watch · " + structure["watch"])
+    if daily.get("backdrop"):
+        st.write(daily["backdrop"])
+        st.caption(daily["levels"])
+    with st.expander("How the session trend changes"):
+        st.write("The first 15 minutes set the opening range. The trend needs agreement "
+                 "at two five-minute checks, including the session mean and, when available, "
+                 "a 30- or 60-minute move. Conflicting evidence puts a trend under review. "
+                 "A reversal passes through neutral. Daily returns provide separate context.")
+        st.caption("Early watches flag a narrowing five-minute range near an unbroken level. "
+                   "A touch, a break of the opposite edge, or the next checkpoint ends the watch. "
+                   "Reviewed on completed minutes. No trade or alert is sent.")
+    st.markdown("**Short-term pressure · completed moves**")
     _meters(signal)
     if not signal["available"]:
         st.info(signal["reason"])
