@@ -33,18 +33,9 @@ def parse(raw):
 
 
 def render(st):
-    st.subheader("Market prediction")
-    st.caption("SHADOW · Historical research only · No order eligibility or paper strategy changes")
-    file = st.file_uploader("Open a private Quant Desk research snapshot",type=["json"],
-                            key="qd_intel_upload",max_upload_size=1)
-    if not file:
-        st.info("No snapshot loaded. Run the separate research worker on completed sessions. The viewer reads the selected file in memory.")
-        st.code("python -m qd_intel --sqlite ARCHIVE --days YYYY-MM-DD --out review.json")
-        return
-    try:
-        show(st,parse(file.getvalue()))
-    except (ValueError,TypeError,KeyError,AttributeError,IndexError,RecursionError,OverflowError):
-        st.warning("Unsupported or malformed research snapshot. Use an unmodified report up to 512 KiB.")
+    """Dashboard footnote. Offline JSON parsing remains available to research tools."""
+    st.caption("The model uses recent prices and volatility. Provider changes and missing prices "
+               "are excluded from returns. Existing rally and crash alerts remain independent.")
 
 
 def show(st,doc):
