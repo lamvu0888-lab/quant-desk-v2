@@ -1,10 +1,10 @@
 # Market prediction and regime intelligence
 
-Open **Labs → AI learning → Market prediction** and select a private JSON report. The report shows its source, generation time and historical cutoff. A snapshot does not update itself. A missing file, missing history or unavailable feature carries no directional vote. All estimates are for research. No output authorizes an order or changes a strategy, alert, risk limit, ABC plan, executor or paper position.
+Open **Labs → AI learning → Market prediction** in Live mode. Forecasts appear automatically. The page reads a shared in-memory batch every 20 seconds while visible. This display timer never starts a scan, trains a model or queries the database. A stale warning identifies older observations. No files or commands are required. See the prospective collector section for coverage and limitations. Trading and alerts remain unchanged.
 
-## Runtime and resource boundaries
+## Offline research only
 
-The only terminal change adds a review choice and a lazy return inside the Learning branch. Opening Market Overview performs no new processing. The viewer imports standard-library modules only, accepts a report up to 512 KiB and reads it in memory. It has no refresh loop, feed, journal handle, fitting code or remote file fetch. Streamlit uploads pass through the host, so only use the viewer on a trusted instance. Do not commit reports.
+The following commands are optional for historical studies. They are independent of the automatic dashboard.
 
 Run the one-shot worker in a separate process, preferably on an offline workstation or NAS with archived inputs. No new hosted process, dependency, queue, job, credential or storage allocation is configured. The worker pins common math thread pools to one. For resource isolation do not run training on the dashboard or paper host. The local file is atomically replaced. Choose a dedicated output file outside the checkout.
 
@@ -73,7 +73,7 @@ Run `python -m pytest -q tests/test_qd_intel.py` and `PYTHONPATH=. OPENBLAS_NUM_
 
 ## Prospective collector • follow-up to #135
 
-The offline worker and file uploader above remain independent. The hosted Live dashboard also starts a cached daemon once per process for the designated database. It continues while that app process stays awake. It cannot guarantee uninterrupted service across sleep, restarts or host throttling. No new service or trading worker release. Set QD_SHADOW_ENABLED to 0 and restart the app to disable. Other databases are off unless the administrator sets it to 1. Use an isolated journal for tests.
+The offline worker is independent of the dashboard. The hosted Live dashboard also starts a cached daemon once per process for the designated database. It continues while that app process stays awake. It cannot guarantee uninterrupted service across sleep, restarts or host throttling. No new service or trading worker release. Set QD_SHADOW_ENABLED to 0 and restart the app to disable. Other databases are off unless the administrator sets it to 1. Use an isolated journal for tests.
 
 * Once at startup, then every five minutes at second 47 on XNYS sessions. Futures start at 06:30 ET with validated Schwab bid/ask midpoints from the last 30 seconds before each minute. These are quotes, never fills. SPX/SPY/QQQ use completed v3_scan candles during cash hours. Windows reset at the open. Reject stale clocks, simulated data, mismatched futures contracts and invalid bars. A missing observation never implies a zero return.
 * Store only as-issued rows under qd_prediction_shadow_1. The key wraps after 35 calendar days and replaces only older days in its own slot. A maximum of one off-grid startup forecast per symbol per day is retained. No backfill. A row without forecasts is an observation only. The issued timestamp may trail the origin by nearly a minute, so the effective look-ahead is shorter. Compare with the exact target minute on the same instrument and provider, censor missing outcomes and analyze premarket separately. Exclude off-grid starts from five-minute evaluation. A close forecast can remain unscored if no final bar was recorded.

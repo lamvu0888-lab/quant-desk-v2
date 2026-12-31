@@ -1,41 +1,74 @@
-"""Display a copy of the most recent background cycle, without fetching or fitting."""
+"""Live shadow display. Timed reruns read memory only, with no market or journal IO."""
 from datetime import datetime
 import time
-from market_session import ET
+from market_session import ET, rth_bounds
+from . import SYMBOLS
 
 
 def render(st,status):
-    st.subheader("Live shadow forecasts")
-    st.caption("Research only · No orders or alert changes · Five-minute schedule while the host is awake")
-    if not status:
-        st.info("No collector attached yet. Open Live mode on the configured host.")
-        return
-    st.button("Refresh saved view",key="qd_intel_refresh")
+    @st.fragment(run_every=20)
+    def current_batch():
+        draw(st,status,time.time())
+    current_batch()
+
+
+def draw(st,status,now):
+    st.subheader("Market prediction")
+    st.caption("SHADOW · Forecasts every 5 minutes while the host is awake · Automatic display updates")
     if status.get("error"):
-        st.warning("Last collection skipped. Waiting for the next scheduled check.")
+        st.warning("Last collection skipped. The next check will run automatically.")
     current=status.get("rows",{})
-    display=[]
-    for sym,row in current.items():
-        f=row["forecasts"].get("15")
-        display.append({"Symbol":sym,"ET":datetime.fromtimestamp(row["asof"],ET).strftime("%b %d %H:%M"),
-            "Window":row["session"],"Source":row["source"],"Usable returns":row["n"],
-            "Regime":row.get("state","No estimate"),**{k:(f"{100*f[h]:.1f}%" if f else "—")
-            for k,h in (("15m down","down"),("Range","flat"),("15m up","up"))}})
-    if not display:
-        st.info("Waiting for eligible completed observations.")
+    local=datetime.fromtimestamp(now,ET)
+    try:
+        bounds=rth_bounds(local.date().isoformat())
+    except Exception:
+        bounds=None
+    pre=bool(bounds and now<bounds[0].timestamp())
+    closed=not bounds or now>=bounds[1].timestamp()
+    if closed:
+        st.caption("Cash market closed or calendar unavailable. Any estimates below are historical.")
+    elif pre:
+        st.caption("Premarket · MES and MNQ use Schwab midquotes. SPX, SPY and QQQ start building history at 9:30 a.m. ET.")
+    else:
+        st.caption("Cash session · Forecasts need about 30 minutes of recent observations after the open.")
+    if not current:
+        if not status:
+            st.info("Waiting for the Live collector. This panel updates automatically in Live mode.")
+        elif not closed:
+            st.info("Waiting for eligible observations from the journal.")
         return
-    if time.time()-min(r["asof"] for r in current.values())>380:
-        st.warning("Stale snapshot. Check the observation time before reviewing it.")
+    if now-min(row["asof"] for row in current.values())>380:
+        st.warning("Stale snapshot. The times below refer to the last available observations.")
+    latest=max(row["asof"] for row in current.values())
+    st.caption(datetime.fromtimestamp(latest,ET).strftime("Latest observation · %b %d, %I:%M %p ET"))
+    display=[]
+    for sym in SYMBOLS:
+        row=current.get(sym)
+        if row is None:
+            continue
+        f=row["forecasts"].get("15")
+        display.append({"Symbol":sym,**{k:(f"{100*f[h]:.1f}%" if f else "—")
+            for k,h in (("Up","up"),("Range","flat"),("Down","down"))}})
+    st.markdown("**15-minute outlook**")
     st.table(display)
-    st.caption("Latest batch only. MES and MNQ use sampled midquotes. Cash prices start after the open. "
-               "The model skips provider switches. Probabilities are uncalibrated.")
-    with st.expander("Forecast horizons and downside risk"):
-        details=[]
-        for sym,row in current.items():
+    missing=[s for s in SYMBOLS if s not in current and not (pre and s in ("SPY","SPX","QQQ"))]
+    if missing and not closed:
+        st.caption("Waiting for fresh observations · "+" · ".join(missing))
+    st.caption("A dash means insufficient data or time left. Estimates are experimental and never trigger orders.")
+    for sym,row in current.items():
+        state=row.get("state","No estimate")
+        with st.expander(f"{sym} · {state}"):
+            stamp=datetime.fromtimestamp(row["asof"],ET).strftime("%I:%M %p ET")
+            st.caption(f"{stamp} · {row['source']} · {row['n']} of 30 usable returns")
+            details=[]
             for horizon,f in row["forecasts"].items():
-                details.append({"Symbol":sym,"Horizon":horizon,"Range ± bp":f["band_bp"],
-                    "Down":f["down"],"Range":f["flat"],"Up":f["up"],"End ≥1% lower":f["loss_1pct"]})
-        if details:
-            st.dataframe(details,hide_index=True)
-        st.caption("Fractions from 0 to 1. The last column estimates a terminal decline, "
-                   "not the chance of touching a barrier or a market crash. Rounded zeros can hide rare risks.")
+                label=horizon+"m" if horizon.isdigit() else horizon.title()
+                risk=100*f["loss_1pct"]
+                details.append({"Time":label,"Up":f"{100*f['up']:.1f}%","Down":f"{100*f['down']:.1f}%",
+                                "Loss ≥1%":"<0.01%" if risk<.01 else f"{risk:.2f}%"})
+            if details:
+                st.table(details)
+                st.caption("Loss ≥1% means ending at least 1% below the starting price. "
+                           "Brief dips can recover before the horizon ends. Jump risk may be understated.")
+            else:
+                st.caption("No eligible forecast in this window.")

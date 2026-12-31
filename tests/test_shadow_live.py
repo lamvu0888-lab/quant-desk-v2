@@ -105,3 +105,19 @@ def test_insert_once():
         for body in ("first","duplicate"):
             db.execute(l.SAVE,("test","MES",l.KIND,DAY,l.iso(T),body))
         assert db.execute("SELECT payload FROM qd25_observation").fetchone()==("first",)
+
+
+def test_automatic_display_without_upload():
+    from streamlit.testing.v1 import AppTest
+    app=AppTest.from_string("""import streamlit as st
+import time
+from qd_intel.panel import render
+from qd_intel import view
+row=dict(asof=time.time(),session="premarket",source="/MESH27",n=30,
+         forecasts={"15":dict(up=.4,flat=.2,down=.4,loss_1pct=.002)})
+render(st,dict(rows={"MES":row}))
+view.render(st)
+""").run()
+    assert not app.exception and len(app.table)==2
+    assert not app.get("file_uploader") and not app.button and not app.code
+    assert "MES" in app.table[0].value["Symbol"].tolist()
