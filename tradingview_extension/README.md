@@ -2,7 +2,7 @@
 
 ## Scheduled morning charts
 
-See [Morning chart setup](../MORNING_CHARTS.md) to test all 21 views locally, pair the Windows host and enable the 8:45 a.m. ET schedule. Automatic collection starts disabled. It uses a dedicated visible window and leaves the manual Plan button available.
+See [Morning chart setup](../MORNING_CHARTS.md) to test all 21 views locally, pair the Windows host and enable the 9:15 a.m. ET schedule. Automatic collection starts disabled. It uses a dedicated visible window and leaves the manual Plan button available.
 
 ## Installation and rollback
 

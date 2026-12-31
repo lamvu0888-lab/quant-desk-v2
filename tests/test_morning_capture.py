@@ -14,7 +14,7 @@ from tests.test_openai_postgres import worker_journals
 
 
 M = timedelta(minutes=1)
-NOW = datetime(2026, 12, 14, 8, 55, tzinfo=ET)
+NOW = datetime(2026, 12, 14, 9, 17, tzinfo=ET)
 DAY = "2026-12-14"
 
 
@@ -47,8 +47,8 @@ def exercise(journal):
     assert submit(journal, NOW+M, data) == reply
     assert not submit(journal, NOW+M, batch())["ok"]
     assert len(journal.records("SPX", KIND)) == 1
-    assert load(journal, "SPX", DAY, NOW+4*M) is None
-    meta, images = load(journal, "SPX", DAY, NOW+5*M)
+    assert load(journal, "SPX", DAY, NOW+2*M) is None
+    meta, images = load(journal, "SPX", DAY, NOW+3*M)
     assert len(meta["digest"]) == 64 and meta["session"] == DAY
     assert meta["symbol"] == "SPREADEX:SPX" and meta["intervals"] == list(INTERVALS)
     assert meta["captured_at"] == NOW.astimezone(timezone.utc).isoformat()
@@ -59,18 +59,18 @@ def exercise(journal):
         assert b"private" not in raw and len(raw) <= MAX_JPEG_BYTES
         with Image.open(BytesIO(raw)) as im:
             assert im.size == (960,540) and im.format == "JPEG"
-    assert not load(journal, "QQQ", DAY, NOW+5*M)
-    assert not load(journal, "SPX", "2026-12-11", NOW+5*M)
+    assert not load(journal, "QQQ", DAY, NOW+3*M)
+    assert not load(journal, "SPX", "2026-12-11", NOW+3*M)
     assert submit(journal, NOW, batch("QQQ"))["received"] == ["SPX","QQQ"]
     assert submit(journal, NOW, batch("SPY"))["received"] == ["SPX","SPY","QQQ"]
-    assert cleanup(journal, NOW+34*M) == 0
-    assert load(journal, "SPX", DAY, NOW+34*M) == (meta, images)
-    assert not load(journal, "SPX", DAY, NOW+35*M)
+    assert cleanup(journal, NOW+12*M) == 0
+    assert load(journal, "SPX", DAY, NOW+12*M) == (meta, images)
+    assert not load(journal, "SPX", DAY, NOW+13*M)
     journal.insert("not-ours", "SPX", KIND, DAY, NOW, {"keep":True})
     journal.insert("abc_plan", "SPX", "gemini_scan", DAY, NOW, {"keep":True})
-    assert cleanup(journal, NOW+35*M) == 3
-    assert cleanup(journal, NOW+36*M) == 0
-    assert not load(journal, "SPX", DAY, NOW+5*M)
+    assert cleanup(journal, NOW+13*M) == 3
+    assert cleanup(journal, NOW+14*M) == 0
+    assert not load(journal, "SPX", DAY, NOW+3*M)
     assert journal.records("SPX", "gemini_scan")[0]["payload"] == {"keep":True}
     rows = journal.records("SPX", KIND)
     assert any(r["payload"] == {"keep":True} for r in rows)
@@ -86,11 +86,11 @@ def test_postgres_roundtrip(worker_journals):
 
 
 @pytest.mark.parametrize("instant,eligible", [
-    ("2026-12-14T13:44:59+00:00", False), ("2026-12-14T13:45:00+00:00", True),
-    ("2026-12-14T13:59:59+00:00", True), ("2026-12-14T14:00:00+00:00", False),
-    ("2026-07-13T12:45:00+00:00", True), ("2026-07-13T13:01:00+00:00", False),
-    ("2026-11-27T13:55:00+00:00", True), ("2026-11-26T13:55:00+00:00", False),
-    ("2026-12-13T13:55:00+00:00", False),
+    ("2026-12-14T14:14:59+00:00", False), ("2026-12-14T14:15:00+00:00", True),
+    ("2026-12-14T14:19:59+00:00", True), ("2026-12-14T14:20:00+00:00", False),
+    ("2026-07-13T13:15:00+00:00", True), ("2026-07-13T13:21:00+00:00", False),
+    ("2026-11-27T14:17:00+00:00", True), ("2026-11-26T14:17:00+00:00", False),
+    ("2026-12-13T14:17:00+00:00", False),
 ])
 def test_exchange_clock(journal, instant, eligible):
     now = datetime.fromisoformat(instant)
@@ -111,8 +111,8 @@ def test_invalid_batch(journal, bad):
 @pytest.mark.parametrize("bad", [
     {"interval":"10"}, {"interval":5}, {"image":PREFIX+"?"}, {"image":jpeg((540,960))},
     {"image":jpeg(fmt="PNG")}, {"image":PREFIX + base64.b64encode(b"x"*(MAX_JPEG_BYTES+1)).decode()},
-    {"captured_at":"2026-12-14T13:55:01Z"}, {"captured_at":"2026-12-14T13:44:59Z"},
-    {"captured_at":"2026-12-14T13:30:00Z"}, {"captured_at":"2026-12-14T13:54:00"},
+    {"captured_at":"2026-12-14T14:17:01Z"}, {"captured_at":"2026-12-14T14:14:59Z"},
+    {"captured_at":"2026-12-14T13:30:00Z"}, {"captured_at":"2026-12-14T14:16:00"},
     {"captured_at":"2026-12-14T08:53:00-05:00"}, {"note":"private"},
 ])
 def test_bad_frame_rejects_whole_batch(journal, bad):
@@ -128,7 +128,7 @@ def test_reject_reused_or_out_of_order_frames(journal, fault):
     data = batch()
     frame = data["frames"][1]
     if fault == "unsorted":
-        frame["captured_at"] = "2026-12-14T13:54:00Z"
+        frame["captured_at"] = "2026-12-14T14:16:00Z"
     else:
         frame["image"] = data["frames"][0]["image"]
         if fault == "metadata":
@@ -145,11 +145,11 @@ def test_revalidate_and_clean_stale_data_on_restart(journal):
     row["payload"]["digest"] = "0"*64
     with journal.connection() as db:
         db.execute("UPDATE qd25_observation SET payload=? WHERE id=?", (json.dumps(row["payload"]), row["id"]))
-    assert not load(journal, "SPX", DAY, NOW+5*M)
+    assert not load(journal, "SPX", DAY, NOW+3*M)
     tomorrow = NOW+timedelta(days=1)
     assert submit(journal, tomorrow, batch(at=tomorrow))["ok"]
     assert cleanup(journal, tomorrow) == 1
-    assert load(journal, "SPX", "2026-12-15", tomorrow+5*M)
+    assert load(journal, "SPX", "2026-12-15", tomorrow+3*M)
 
 
 def test_do_not_leak_storage_errors():
@@ -157,8 +157,8 @@ def test_do_not_leak_storage_errors():
     journal.connection.side_effect = journal.insert.side_effect = RuntimeError("private")
     for result in (status(journal, NOW), status(journal, NOW+600*M), submit(journal, NOW, batch())):
         assert not result["ok"] and "private" not in result["reason"]
-    assert load(journal, "SPX", DAY, NOW+5*M) is None
-    assert cleanup(journal, NOW+35*M) == 0
+    assert load(journal, "SPX", DAY, NOW+3*M) is None
+    assert cleanup(journal, NOW+13*M) == 0
 
 
 @pytest.mark.parametrize("ticker", ["SPY","QQQ","SPX"])
@@ -166,7 +166,7 @@ def test_exact_etf_alias_but_spx_always_spreadex(journal,ticker):
     data = dict(batch(ticker),symbol="BATS:"+ticker)
     assert submit(journal,NOW,data)["ok"] == (ticker!="SPX")
     if ticker=="SPX":
-        assert not load(journal,ticker,DAY,NOW+5*M)
+        assert not load(journal,ticker,DAY,NOW+3*M)
     else:
-        assert load(journal,ticker,DAY,NOW+5*M)[0]["symbol"] == "BATS:"+ticker
+        assert load(journal,ticker,DAY,NOW+3*M)[0]["symbol"] == "BATS:"+ticker
         assert not submit(journal,NOW,batch(ticker))["ok"]

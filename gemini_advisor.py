@@ -190,6 +190,16 @@ class OpenAIAdvisor:
         prompt = PLAN_PROMPT if kind == "plan" else REVIEW_PROMPT
         attachments, meta = {}, None
         if kind == "plan" and data.get("stage") == "Premarket" and data.get("symbol") in ("SPY","QQQ","SPX"):
+            prompt += (
+                " Start with daily and 4h/2h/1h structure when visible, then compare prior cash range, "
+                "overnight and premarket gap or balance. Use 15/10/5m only for timing. Explain which "
+                "scenario leads, what would overturn it and where to wait. Use backdrop as context only. "
+                "Check clustering near prior-range Fibonacci references, midpoint, gamma flip and walls. "
+                "Dealer positioning estimates hedge sensitivity, never actual orders or market direction. "
+                "Consider vanna/charm only with supporting inputs. Missing dealer data is unknown. "
+                "Do not double count correlated levels or assume premarket flow confirms an entry. "
+                "Summarize the dominant regime and biggest conflict in risk_factor."
+            )
             # A confirmed HTTP image-format rejection may use the ordinary text
             # fallback on the next scheduled retry. Never retry uncertain delivery.
             fallback = bool(data.get("_without_charts"))

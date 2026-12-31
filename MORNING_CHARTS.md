@@ -1,6 +1,6 @@
 # Morning TradingView charts for the A/B/C plan
 
-On US exchange days, the extension opens one visible window at **8:45 a.m. New York time**. It collects 5m, 10m, 15m, 1h, 2h, 4h and daily price charts for each of three symbols. Uploads must arrive before 9 a.m. The hosted paper planner starts at 9 a.m. and aims to publish before **9:15 a.m. ET**. Missing cash history, service delays, budget limits and retries can delay or prevent publication.
+On US exchange days, the extension opens one visible window at **9:15 a.m. New York time**. It collects 5m, 10m, 15m, 1h, 2h, 4h and daily price charts for each of three symbols. Uploads must arrive before 9:20 a.m. The hosted paper planner starts at 9:20 a.m. and aims to publish before **9:25 a.m. ET**. Missing cash history, service delays, budget limits and retries can delay or prevent publication.
 
 | Plan | TradingView request | Accepted image labels |
 | --- | --- | --- |
@@ -9,6 +9,10 @@ On US exchange days, the extension opens one visible window at **8:45 a.m. New Y
 | QQQ | NASDAQ:QQQ | NASDAQ:QQQ or BATS:QQQ with the NASDAQ by Cboe One badge |
 
 All seven frames in a set must show the same venue. The ETF feed depends on the signed-in account. Enable collection only if your permissions cover unattended collection and AI processing for the displayed feeds. The Spreadex chart provides indicative overnight context. The planner takes trigger, invalidation and target prices exclusively from validated cash levels. A fresh capture cannot prove that candles are current.
+
+The planner starts with daily and hourly structure, then checks shorter intervals for timing. The card shows the prior regular session’s 38.2%, 50% and 61.8% levels measured from its low when the range is available. Dealer estimates come from the latest eligible same-symbol journal snapshot observed within five minutes of the draft. The card shows the scope and time or flags missing coverage. Neither set of references supplies order prices.
+
+**Upgrading from the 8:45 schedule** requires the updated Windows host file `morning_capture.py` in the registered installation folder and a reload of the updated unpacked extension. Keep the existing pairing and private settings. Coordinate this update with the hosted worker and dashboard release. Verify the popup shows 9:15 and run the local test before the session.
 
 ## Set up one Windows PC
 
@@ -22,12 +26,12 @@ All seven frames in a set must show the same venue. The ETF feed depends on the 
 
 ## Each morning
 
-Keep the PC awake, unlocked, online and signed in with the correct browser profile open by 8:44 a.m. ET. Leave the chart window visible until collection finishes. Avoid moving the tab, changing its symbol, adding tabs to the capture window or minimizing it. A sleeping PC cannot capture. Opening the browser late can still work before the cutoff if time remains. The extension checks for exchange holidays and stops starting work at 8:59:45.
+Keep the PC awake, unlocked, online and signed in with the correct browser profile open by 9:14 a.m. ET. Leave the chart window visible until collection finishes. Avoid moving the tab, changing its symbol, adding tabs to the capture window or minimizing it. A sleeping PC cannot capture. Opening the browser late can still work before the cutoff if time remains. The extension checks for exchange holidays and stops starting work at 9:19:45.
 
 - **Extension** shows local test results separately from the morning upload count. Acknowledgment of 3/3 sets means the journal received all 21 frames.
 - **Quant Desk → Market Overview → ChatGPT · Premarket A/B/C** sits below the live board. Switch among SPX, SPY and QQQ there. The panel opens on the current ticker and keeps each original morning plan through the end of the New York day. Check the publication time, chart source, last capture time and cash source. Each scenario includes its explanation. Active scenarios also show the trigger, invalidation, target, flow requirement and planned hold. A Wait has no entry trigger or trade target.
 - **Wait** cards show observation points separately. A and B use the nearest levels above and below the last premarket close, falling back to the prior regular-session close. C uses the premarket low and high, or the prior regular-session low and high when premarket prices are unavailable. These are conditional references derived by Quant Desk. They never create or modify a paper order.
-- **Coverage by 9:15 a.m. ET** counts only validated plans with a complete seven-chart receipt in the published result. A late publication can increase the chart count but cannot improve the on-time count. A cash-only plan is labeled separately. For missing charts, check the extension's upload count and last error. For missing plans, check the worker status and the latest attempt in Trade Plan. Yesterday's plans never fill today's gaps.
+- **Coverage by 9:25 a.m. ET** counts only validated plans with a complete seven-chart receipt in the published result. A late publication can increase the chart count but cannot improve the on-time count. A cash-only plan is labeled separately. For missing charts, check the extension's upload count and last error. For missing plans, check the worker status and the latest attempt in Trade Plan. Yesterday's plans never fill today's gaps.
 - **Trade Plan → Strategy details and history → ChatGPT A/B/C** shows the latest revision and paper decisions. The Overview panel reads the saved morning publications independently of the price chart. It does not send another AI request or change the revision used by paper trading.
 - **Costs and privacy**. Charts attach to the existing OpenAI API plan request per symbol. Image input adds billable tokens under existing shared limits. An explicit image rejection can lead to a text-only retry. Uncertain delivery stops automatic resubmission. The manual Plan button remains separate. The new capture reads price-pane and axis pixels only. Drawings rendered there are included. The browser stores short status messages. The journal stores cleaned JPEGs temporarily. The worker checks about every five minutes and removes image payloads after the regular open, catching up after downtime. Published plan metadata remains. Database backups and provider retention policies may retain information longer.
 - **Troubleshooting**. Failed identity, interval, blank or layout checks usually mean the chart needs attention. Verify the feed name, sign-in, chart settings and access. Avoid hidden windows and multi-chart layouts. If a host check fails, confirm the installed ID and folder, database network access, and the paired login. Rerun the installer after moving the folder or changing extension ID. Each new registration replaces the previous ID.
