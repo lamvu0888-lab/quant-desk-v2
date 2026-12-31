@@ -18,7 +18,7 @@ for (const f of ["content.js","axis_capture.js"]) {
 const days=["SPX","SPY","QQQ"];
 const intervals=["5","10","15","60","120","240","1D"];
 const sample=interval=>"data:image/jpeg;base64,"+Buffer.from([255,216,255,intervals.indexOf(interval),255,217]).toString("base64");
-const goodTime="2026-12-15T13:45:00Z";
+const goodTime="2026-12-15T14:15:00Z";
 
 function browser(options={}) {
   let time=Date.parse(options.start||goodTime);
@@ -85,7 +85,7 @@ function browser(options={}) {
           listeners.change({morningEnabled:{newValue:false}},"local");
         }
         if (options.failure && (!options.once || captured.length===1)) return {ok:false,reason:options.failure};
-        if (options.late) time=Date.parse("2026-12-15T13:59:45Z");
+        if (options.late) time=Date.parse("2026-12-15T14:19:45Z");
         const source=options.venue ? options.venue(req) : req.symbol;
         return {ok:true,source,image:options.image||sample(req.interval),capturedAt:new FakeDate(time-(options.stale?60000:0)).toISOString()};
       },
@@ -166,7 +166,7 @@ for (const options of [{},{newTab:true},{redirect:"https://example.org/"},{image
     assert.match(b.storage.morningTest.message,options.image?/3\/21.*same image/:/21\/21.*locally/);
   }
 }
-const collision=browser({start:"2026-12-15T13:44Z",interrupt:true});
+const collision=browser({start:"2026-12-15T14:14Z",interrupt:true});
 assert((await collision.message("QD_MORNING_TEST_ALL")).ok);
 assert.match(collision.storage.morningTest.message,/priority/);
 assert.equal(collision.windows.length,2);
@@ -175,10 +175,10 @@ assert.equal(collision.submissions.length,3);
 assert.match(collision.storage.morningReport.message,/3\/3/);
 
 for (const [start,goal] of [
-  ["2026-03-06T15:00Z","2026-03-09T12:45Z"],
-  ["2026-10-31T14:34Z","2026-11-02T13:45Z"],
-  ["2026-12-15T13:44Z","2026-12-15T13:45Z"],
-  ["2026-12-15T13:59:45Z","2026-12-16T13:45Z"]
+  ["2026-03-06T15:00Z","2026-03-09T13:15Z"],
+  ["2026-10-31T14:34Z","2026-11-02T14:15Z"],
+  ["2026-12-15T14:14Z","2026-12-15T14:15Z"],
+  ["2026-12-15T14:19:45Z","2026-12-16T14:15Z"]
 ]) {
   const b=browser({start});
   await b.fire("startup");

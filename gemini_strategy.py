@@ -14,7 +14,7 @@ from v3_provenance import display_plan, live_record
 from market_session import ET, calendar, rth_bounds, session_state
 from movement_detector import ENTRY_COOLDOWN, MIN_ENTRY_SCORE
 from research_journal import plan_scope
-from terminal_data import positive, time_or_none
+from terminal_data import numeric, positive, time_or_none
 from trade_validation import paper_records, performance
 
 
@@ -150,6 +150,37 @@ def assess(plan, read, daily, now, *, defer_contract=False):
             "status": "ENTER LONG" if side > 0 else "ENTER SHORT"}, []
 
 
+def morning_backdrop(journal, symbol, levels, now):
+    """Reference data stays outside the set of executable cash labels."""
+    view = {"reference_only": True}
+    low, high = positive(levels.get("RTH low")), positive(levels.get("RTH high"))
+    if low and high and high > low:
+        view["prior_range_from_low"] = {label: round(low + (high-low)*ratio, 2)
+            for label, ratio in (("38.2%", .382), ("50%", .5), ("61.8%", .618))}
+    prior, pre = positive(levels.get("RTH close")), positive(levels.get("PRE close"))
+    if prior and pre:
+        view["premarket_gap_pct"] = round(100*(pre/prior-1), 3)
+    try:
+        for row in journal.records(symbol, "hedge", limit=6):
+            payload = row["payload"]
+            snap = payload.get("snapshot") or {}
+            stamp, received = time_or_none(snap.get("stamp")), time_or_none(row.get("origin"))
+            if (display_plan(payload) or display_plan(snap) or not stamp or not received
+                    or not now-FIVE_MINUTES <= stamp <= received <= now
+                    or numeric(snap.get("gex")) is None):
+                continue
+            dealer = {key: numeric(snap.get(key)) for key in
+                      ("gex", "gamma_shares_per_point", "vanna_shares_per_iv_point", "charm_shares_per_day")}
+            dealer["levels"] = {k: positive((snap.get("levels") or {}).get(k))
+                                for k in ("flip", "call_wall", "put_wall")}
+            dealer.update(stamp=stamp.isoformat(), scope=row.get("scope"), model=snap.get("model"))
+            view["dealer"] = dealer
+            break
+    except Exception as exc:
+        print(f"Optional morning hedge unavailable ({type(exc).__name__}).", flush=True)
+    return view
+
+
 class ScenarioMonitor:
     def __init__(self, journal, clock=None, webull=None, schwab=None):
         self.ai_allowed = None  # Standalone worker supplies a live authorization callback.
@@ -263,6 +294,9 @@ class ScenarioMonitor:
         self.prewarm(symbols,now)
         self.drain()
         for symbol in symbols:
+            # Keep warming broker references while the extension collects all 21 frames.
+            if symbol in ("SPX", "SPY", "QQQ") and now < bounds[0] - 10*MINUTE:
+                continue
             if now >= self.next_pre.get(symbol, now) and symbol not in self.pending:
                 self.next_pre[symbol] = now + timedelta(minutes=2)
                 self.pending[symbol] = self.pool.submit(self.draft,symbol,str(day),now)
@@ -307,6 +341,8 @@ class ScenarioMonitor:
             snap = dict(session=day,symbol=symbol,as_of=now.isoformat(),spot=spot,levels=levels,
                         source=context["PRE" if "PRE close" in levels else "RTH"]["source"],
                         sessions=context,stage="Premarket",reason="Scheduled premarket draft")
+            if symbol in ("SPX", "SPY", "QQQ"):
+                snap["backdrop"] = morning_backdrop(self.journal, symbol, levels, now)
             return self.publish_request(snap,latest,now,rth_bounds(day)[0])
         rth = context.get("RTH", {})
         evidence = dict(cash_session=(rth.get("start") or "")[:10], distinct_cash_levels=len(set(levels.values())),
