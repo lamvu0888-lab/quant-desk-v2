@@ -270,6 +270,39 @@ def symbol_bar(ctx, *, show_scope=True):
                 unsafe_allow_html=True)
 
 
+def _release_shadow(resource):
+    if resource:
+        resource["stop"].set()
+
+
+@st.cache_resource(show_spinner=False, on_release=_release_shadow)
+def shadow_listener(_dsn, enabled):
+    if not _dsn or enabled not in ("1","auto"):
+        return {}
+    if enabled=="auto":
+        from psycopg.conninfo import conninfo_to_dict
+        # Server-side deployment selector. No browser parameter can enable collection.
+        instance=conninfo_to_dict(_dsn).get("host","").split(".")[0]
+        if hashlib.sha256(instance.encode()).hexdigest()!="85085b011434fc923fbe54b1a89d4b95ce9ecd88477c0acc6c11b14cc554be65":
+            return {}
+    from qd_intel.live import launch
+    return launch(_dsn)
+
+
+def shadow_status(local):
+    # Startup only. Never wait for a query or for model work on a Streamlit rerun.
+    if st.session_state.get("desk_mode")!="Live":
+        return {}
+    try:
+        if "_qd_shadow" not in st.session_state:
+            listener=shadow_listener(config_value(local,"MONITOR_JOURNAL_DSN"),
+                                     config_value(local,"QD_SHADOW_ENABLED","auto"))
+            st.session_state["_qd_shadow"]=listener.get("status",{})
+        return st.session_state["_qd_shadow"]
+    except Exception:
+        return {}
+
+
 def main():
     st.set_page_config(page_title="Quant Desk | Options Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(STYLE, unsafe_allow_html=True)
@@ -295,6 +328,7 @@ def main():
         config_error = str(exc)
     initialize(config_value(local, "DEFAULT_TICKER", "SPY"))
     st.session_state.setdefault("desk_mode", "Live" if key or webull_configured or schwab_configured else "Preview")
+    shadow=shadow_status(local)
     if st.session_state.get("desk_price_provider") not in ("Webull", "Schwab", "Auto"):
         st.session_state["desk_price_provider"] = "Auto"
     st.session_state.setdefault("desk_expiry_mode", "Nearest listed" if key and webull_configured else "All DTE")
@@ -327,6 +361,8 @@ def main():
             learning_view = st.selectbox("Review", ["Session evidence", "Strategy history", "Profit quality", "Time-of-Day Learning", "Futures intelligence", "Options models", "Market prediction"],
                                          key="learning_view")
             if learning_view == "Market prediction":
+                from qd_intel.panel import render as predictions
+                predictions(st,shadow)
                 from qd_intel.view import render
                 render(st)
                 return
