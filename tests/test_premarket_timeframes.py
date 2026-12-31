@@ -163,6 +163,10 @@ def test_prewarm_and_later_context_do_not_delay_or_requeue_paid_plan(tmp_path,mo
         assert start.wait(1)
         clock[0]=opened-30*MINUTE
         scan_plans(monitor,None,None,None,now_fn=lambda:clock[0], watchlist=fresh_watch())
+        # #134 holds the three chart-backed drafts until 09:20 ET.
+        assert "SPY" not in monitor.pending
+        clock[0]=opened-10*MINUTE
+        scan_plans(monitor,None,None,None,now_fn=lambda:clock[0], watchlist=fresh_watch())
         job=monitor.pending["SPY"].result(timeout=1)
         assert job["state"]=="queued" and job["input"]["stage"]=="Premarket"
         data=job["input"]
