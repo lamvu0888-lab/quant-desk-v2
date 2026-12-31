@@ -200,9 +200,18 @@
         <span class="wrail"><i style="width:${num(score)?score:0}%"></i></span>
         <span class="wdate">${key==='crash'?'−':'+'}2% timing · ${esc(item.window)}</span></span>`;
     };
-    box.innerHTML=`<span class="wlabel"><b>Market warnings ${offline?'':'↗'}</b><span>${esc(tag)}</span></span>
+    const frame=w.structure;
+    const trend=frame?(w.mode?.startsWith('Historical')?'Last session · ':'Session · ')+frame.trend+' since '+frame.since+' ET · '+frame.phase:'';
+    const full=frame||w.backdrop?`<span class="wpicture">
+        ${frame?`<b>${esc(trend)}</b><span>${esc(frame.spans)}</span>`:''}
+        ${w.backdrop?`<span>${esc(w.backdrop)}</span>`:''}
+        ${frame?.watch?`<strong>Early watch · ${esc(frame.watch)}</strong>`:''}
+        ${w.levels?`<span>${esc(w.levels)}</span>`:''}
+        ${frame?`<span>${esc(frame.session)}</span>`:''}
+      </span>`:'';
+    box.innerHTML=`<span class="wlabel"><b>Market warnings ${offline?'':'↗'}</b><span>Fast pressure · ${esc(tag)}</span></span>
       ${meter('crash','Crash')}${meter('rally','Rally')}
-      <span class="wlabel"><b>3-session study · ${esc(w.asof||'No close')}</b><span>${esc(w.horizon)}</span></span>`;
+      <span class="wlabel"><b>3-session study · ${esc(w.asof||'No close')}</b><span>${esc(w.horizon)}</span></span>${full}`;
     box.title="Intraday pressure points, not probabilities. Date estimates use a separate close-based study. "+(w.reason||'');
   }
 
