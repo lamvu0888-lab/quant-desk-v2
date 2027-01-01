@@ -1,6 +1,16 @@
 """Quant Desk with integrated decision research and Discord monitoring."""
 from __future__ import annotations
 
+# Cloud terminal entry is intentionally closed during the local migration.
+# Keep this gate before every provider, authentication, and journal import.
+if __name__ == "__main__":
+    import streamlit as st
+
+    st.set_page_config(page_title="Quant Desk maintenance")
+    st.title("Quant Desk maintenance")
+    st.info("The cloud terminal is temporarily paused while the local dashboard is verified.")
+    st.stop()
+
 from gemini_advisor import plans_enabled
 from ticker_workspace import select as choose_ticker, initialize, favorites_panel, monitoring_form
 from instrument_universe import FUTURES
